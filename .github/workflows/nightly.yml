@@ -56,9 +56,8 @@ jobs:
         GITHUB_SHA=$(git rev-parse HEAD)
         export GITHUB_SHA
         export GITHUB_REF=refs/heads/dev
-        args=(--out .ci-out/snapshots --cargo-test .ci-out/cargo-test.log --coverage-producer llvm-cov)
-        [ ! -f .ci-out/lcov.info ] || args+=(--coverage .ci-out/lcov.info --coverage-format lcov)
-        molci snapshot "${args[@]}" ${TRACK:+"$TRACK"}
+        molci snapshot --out .ci-out/snapshots --cargo-test .ci-out/cargo-test.log \
+          --coverage .ci-out/lcov.info --coverage-format lcov --coverage-producer llvm-cov ${TRACK:+"$TRACK"}
     - name: Conformance snapshot
       if: ${{ !cancelled() }}
       run: |
