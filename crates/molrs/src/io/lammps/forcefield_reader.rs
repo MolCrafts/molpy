@@ -1031,6 +1031,8 @@ fn pair_sub(
 /// `lj/cut` + `coul/long/pme` with the Coulomb cutoff and constant, its Ewald
 /// parameters left for the caller (the `kspace_style` states an accuracy).
 /// Any other `lj/cut/coul/…` Coulomb (`debye`, `dsf`, `wolf`, …) is refused.
+/// `buck/coul/cut` / `buck/coul/long cutoff [coulomb_cutoff]` is likewise
+/// `buck` + `coul/cut` / `coul/long/pme`.
 ///
 /// `lj/charmm/coul/charmm inner outer [inner2 outer2]` maps to `lj/charmm` +
 /// `coul/charmm` with LAMMPS's switching cutoffs (the Coulomb pair the LJ
@@ -1104,6 +1106,31 @@ fn require_pair_style(
             }
         };
         return Ok(PairLine::LjCut { lj, coul });
+    }
+    if let Some(kind) = name.strip_prefix("buck/coul/") {
+        let nums = numbers()?;
+        let Some(&buck) = nums.first() else {
+            return Err(format!(
+                "{}: pair_style {name} takes `cutoff [coulomb_cutoff]`",
+                where_()
+            ));
+        };
+        let cut = nums.get(1).copied().or(Some(buck));
+        let coul = match kind {
+            "cut" => Coul::Cut(cut),
+            "long" => Coul::Long(cut),
+            _ => {
+                return Err(format!(
+                    "{}: unsupported pair_style `{name}` (of the buck Coulomb styles molrs \
+                     reads `buck/coul/cut` and `buck/coul/long`)",
+                    where_()
+                ));
+            }
+        };
+        return Ok(PairLine::Styles {
+            subs: vec![pair_sub(reg, "buck", &rest[1..2], where_)?],
+            coul,
+        });
     }
     if matches!(name, "coul/cut" | "coul/long" | "coul/charmm") {
         return Err(format!(
