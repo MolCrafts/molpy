@@ -23,7 +23,7 @@ example `mp.io.lammps.LammpsDumpReader(path)` and
 The format-specific force-field classes use `read(source)` and
 `write(sink, forcefield)`. GROMACS and AMBER readers also expose
 `read_system(source)` for a force field and its typed frame. LAMMPS data
-coefficients are read with `LammpsForcefieldReader().read_data_coeffs(frame)`.
+coefficients are read with `LammpsForcefieldReader().read_data_coeffs(frame, cutoff=10, special_lj=(0, 0, 0.5), special_coul=(0, 0, 1/1.2), tail=False)`.
 
 For a record, `MrecFile.sections()` lists its sections and `frame()`,
 `system()`, `meta()` and `forcefield()` read them. `MrecReader` accesses its

@@ -642,7 +642,14 @@ mod codecs {
             _ => {}
         }
         let s = ff.def_style(cat, &spec.name, style).unwrap();
-        let row = sample(spec);
+        let mut row = sample(spec);
+        if spec.name == "class2" {
+            for group in crate::ff::ir::class2::groups(cat) {
+                for f in &group.fields {
+                    row.set(&f.name, if f.dim.energy == 0 { 1.25 } else { 0.0 });
+                }
+            }
+        }
         let x = vec![0.0, 0.0, 0.0, 1.5, 0.1, 0.0, 2.1, 1.4, 0.2, 3.4, 1.7, 1.1];
         let types = ["A", "B", "B", "A"];
         let frame = match cat {
@@ -738,7 +745,11 @@ mod codecs {
                     .unwrap_or_else(|| panic!("{what}: no type {name} read"));
                 assert!(got.same_parameters(p), "{what} {name}: {got:?} != {p:?}");
             }
-            continue_energy(&what, &ff, &back, &frame);
+            if what == "improper class2" {
+                assert!(PotentialCompiler::new(&back).compile(&frame).is_err());
+            } else {
+                continue_energy(&what, &ff, &back, &frame);
+            }
         }
     }
 
@@ -769,54 +780,20 @@ mod codecs {
         );
     }
 
-    /// `class2` carries its cross-term lines at zero; a non-zero cross term
-    /// is refused by name, in an include and in a data file.
     #[test]
-    fn class2_cross_terms_are_written_at_zero_and_refused_otherwise() {
-        for name in ["angle", "dihedral"] {
-            let spec = builtin_styles()
-                .into_iter()
-                .find(|s| s.category == name && s.name == "class2")
-                .unwrap();
-            let (ff, frame) = one_style(&spec);
-            let text = include(&ff, &frame);
-            let keywords: &[&str] = if name == "angle" {
-                &["bb", "ba"]
-            } else {
-                &["mbt", "ebt", "at", "aat", "bb13"]
-            };
-            for k in keywords {
-                assert!(
-                    text.lines().any(|l| l.split_whitespace().nth(2) == Some(k)),
-                    "{name} class2 `{k}` line missing:\n{text}"
-                );
-            }
-            let nonzero = text.replacen(
-                &format!("{} 0 ", keywords[0]),
-                &format!("{} 3.5 ", keywords[0]),
-                1,
-            );
-            let err = LammpsForcefieldReader::new()
-                .read(nonzero.as_bytes())
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("cross term"), "{err}");
-            // The data file: the cross-term sections, read back.
-            let labels = TypeLabels::from_frame(&frame).unwrap();
-            let data = crate::io::writer::written_with(|b| {
-                LammpsForcefieldWriter::new(&labels).write_data_coeffs(b, &ff)
-            })
-            .unwrap();
-            let heading = if name == "angle" {
-                "BondBond Coeffs"
-            } else {
-                "MiddleBondTorsion Coeffs"
-            };
-            assert!(data.contains(heading), "{data}");
-            let back = LammpsForcefieldReader::new()
-                .read_data_sections(&data, &Default::default(), "real")
-                .unwrap();
-            assert!(back.get_style(name, "class2").is_some(), "{data}");
+    fn class2_include_override_preserves_independent_groups() {
+        let text = b"special_bonds lj/coul 0 0 1\nangle_style class2\nangle_coeff A-B-C 100 2 3 4\nangle_coeff A-B-C bb 3.5 1 2\nangle_coeff A-B-C ba 1 2 3 4\nangle_coeff A-B-C bb -4.5 2 1\nangle_coeff A-B-C 110 0 0 0\n";
+        let ff = LammpsForcefieldReader::new().read(&text[..]).unwrap();
+        let style = ff.get_style("angle", "class2").unwrap();
+        let p = style.type_params("A-B-C").unwrap();
+        for (key, value) in [
+            ("theta0", 110.0),
+            ("bb_m", -4.5),
+            ("bb_r1", 2.0),
+            ("bb_r2", 1.0),
+            ("ba_n2", 2.0),
+        ] {
+            assert_eq!(p.get(key).unwrap().as_num(), Some(value));
         }
     }
 

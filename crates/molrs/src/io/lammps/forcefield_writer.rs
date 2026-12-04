@@ -9,7 +9,7 @@ use crate::ff::ir::{
 };
 use crate::ff::style_registry::Registry;
 use crate::io::lammps::drude::{drude_note, drude_springs_as_bonds};
-use crate::io::lammps::forcefield_reader::{CROSS_TERM_SECTIONS, LAMMPS_CMAP_DIM, LAMMPS_CMAP_MAX};
+use crate::io::lammps::forcefield_reader::{LAMMPS_CMAP_DIM, LAMMPS_CMAP_MAX};
 use crate::io::lammps::units::{LammpsUnitConverter, parse_lammps_units_style};
 use crate::io::writer::{ForceFieldWriteError, ForceFieldWriter, put_text};
 use molrs::core::{TypeLabels, TypeName};
@@ -117,6 +117,36 @@ fn render(tokens: &[Token], precision: usize) -> String {
         .join(" ")
 }
 
+/// Imported rows are numbered by the data file, including types with no
+/// topology instances. A fragment uses these IDs even on an empty frame.
+fn source_id(ty: &TypeDef, key: &str) -> Result<Option<u32>, ForceFieldWriteError> {
+    let Some(value) = ty.params.get(key) else {
+        return Ok(None);
+    };
+    let id = value
+        .as_num()
+        .filter(|v| v.fract() == 0.0 && (1.0..=u32::MAX as f64).contains(v))
+        .ok_or_else(|| format!("type {}: invalid {key} {value:?}", ty.name))?;
+    Ok(Some(id as u32))
+}
+
+fn source_inventory(ff: &ForceField, category: &str) -> bool {
+    ff.get_styles(category).iter().any(|s| {
+        s.defs()
+            .types()
+            .iter()
+            .any(|t| t.params.get("lammps_type_id").is_some())
+    })
+}
+
+fn lossless(tokens: &[Token]) -> String {
+    tokens
+        .iter()
+        .map(|t| t.value().to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// A bonded type category the writer emits coefficients for.
 #[derive(Clone, Copy)]
 struct Bonded {
@@ -215,7 +245,11 @@ impl PairRow<'_> {
         let coeffs = codec
             .write(spec, &self.ty.params, units)
             .map_err(|e| at(e.into()))?;
-        Ok(render(&coeffs.values, precision))
+        Ok(if self.ty.params.get("lammps_type_id").is_some() {
+            lossless(&coeffs.values)
+        } else {
+            render(&coeffs.values, precision)
+        })
     }
 }
 
@@ -599,6 +633,32 @@ impl<'a> LammpsForcefieldWriter<'a> {
         ff: &'f ForceField,
         kind: Bonded,
     ) -> Result<Vec<Resolved<'f>>, ForceFieldWriteError> {
+        if source_inventory(ff, kind.category) {
+            let mut rows = BTreeMap::new();
+            for style in ff.get_styles(kind.category) {
+                for ty in style.defs().types() {
+                    let id = source_id(ty, "lammps_type_id")?.ok_or_else(|| {
+                        format!("{} type {} has no source ID", kind.category, ty.name)
+                    })? as usize;
+                    if rows
+                        .insert(
+                            id,
+                            Resolved {
+                                kind,
+                                id,
+                                label: id.to_string(),
+                                style,
+                                ty,
+                            },
+                        )
+                        .is_some()
+                    {
+                        return Err(format!("duplicate {} source ID {id}", kind.category).into());
+                    }
+                }
+            }
+            return Ok(rows.into_values().collect());
+        }
         let labels = self.block_labels(kind.block);
         if labels.is_empty() {
             return Ok(Vec::new());
@@ -657,6 +717,7 @@ impl<'a> LammpsForcefieldWriter<'a> {
         &self,
         ff: &'f ForceField,
     ) -> Result<Vec<PairRow<'f>>, ForceFieldWriteError> {
+        let source = source_inventory(ff, "pair");
         if !ff.get_styles("pair").iter().any(|s| typed(s)) {
             return Ok(Vec::new());
         }
@@ -669,10 +730,19 @@ impl<'a> LammpsForcefieldWriter<'a> {
         let mut rows: BTreeMap<(usize, usize), PairRow<'f>> = BTreeMap::new();
         for style in ff.get_styles("pair") {
             for ty in style.defs().types() {
-                let (Some(&i), Some(&j)) = (
+                let (i, j) = if source {
+                    let i = source_id(ty, "lammps_type_id")?
+                        .ok_or_else(|| format!("pair type {} lacks a source ID", ty.name))?;
+                    (
+                        i as usize,
+                        source_id(ty, "lammps_jtype_id")?.unwrap_or(i) as usize,
+                    )
+                } else if let (Some(&i), Some(&j)) = (
                     ids.get(ty.endpoints[0].as_str()),
                     ids.get(ty.endpoints[1].as_str()),
-                ) else {
+                ) {
+                    (i, j)
+                } else {
                     continue;
                 };
                 let (key, labels) = if i <= j {
@@ -680,6 +750,9 @@ impl<'a> LammpsForcefieldWriter<'a> {
                 } else {
                     ((j, i), (ty.endpoints[1].as_str(), ty.endpoints[0].as_str()))
                 };
+                if source && rows.contains_key(&key) {
+                    return Err(format!("duplicate pair source IDs {i} {j}").into());
+                }
                 rows.entry(key).or_insert(PairRow {
                     ids: key,
                     labels,
@@ -793,7 +866,9 @@ impl<'a> LammpsForcefieldWriter<'a> {
         let every_pair = rows.len() == n_labels * (n_labels + 1) / 2;
         if let (2, Some(vdw), Some(coul)) = (
             styles.len(),
-            find("lj/cut").or_else(|| find("buck").filter(|_| every_pair)),
+            find("lj/cut")
+                .or_else(|| find("lj/class2").filter(|_| find("coul/long/pme").is_some()))
+                .or_else(|| find("buck").filter(|_| every_pair)),
             find("coul/cut").or_else(|| find("coul/long/pme")),
         ) {
             let style_line = if opts.skip_pair_style {
@@ -924,7 +999,13 @@ impl<'a> LammpsForcefieldWriter<'a> {
     ) -> Result<(), ForceFieldWriteError> {
         for row in rows {
             let nums = row.coeffs(reg, units, self.options.precision)?;
-            let (i, j) = row.labels;
+            let ids;
+            let (i, j) = if row.ty.params.get("lammps_type_id").is_some() {
+                ids = (row.ids.0.to_string(), row.ids.1.to_string());
+                (ids.0.as_str(), ids.1.as_str())
+            } else {
+                row.labels
+            };
             if hybrid {
                 let (spec, _) = codec_of(reg, "pair", row.style.name())?;
                 lines.push(format!("pair_coeff {i} {j} {} {nums}\n", lammps_name(spec)));
@@ -964,6 +1045,23 @@ impl<'a> LammpsForcefieldWriter<'a> {
         let p = self.options.precision;
         lines.push(format!("{}_style {}\n", kind.category, style_line(&subs)));
         for (r, (name, c)) in used.iter().zip(&coeffs) {
+            if name == "class2"
+                && let Some(missing) = crate::ff::ir::class2::groups(kind.category)
+                    .find(|group| !c.extra.iter().any(|(k, _)| *k == group.keyword))
+            {
+                return Err(format!(
+                    "{} type {}: runnable class2 include requires {}",
+                    kind.heading, r.label, missing.section
+                )
+                .into());
+            }
+            let numbers = |v: &[Token]| {
+                if r.ty.params.get("lammps_type_id").is_some() {
+                    lossless(v)
+                } else {
+                    render(v, p)
+                }
+            };
             let sub = if hybrid {
                 format!("{name} ")
             } else {
@@ -973,14 +1071,14 @@ impl<'a> LammpsForcefieldWriter<'a> {
                 "{}_coeff {} {sub}{}\n",
                 kind.category,
                 r.label,
-                render(&c.values, p)
+                numbers(&c.values)
             ));
             for (keyword, values) in &c.extra {
                 lines.push(format!(
                     "{}_coeff {} {sub}{keyword} {}\n",
                     kind.category,
                     r.label,
-                    render(values, p)
+                    numbers(values)
                 ));
             }
         }
@@ -995,9 +1093,13 @@ impl<'a> LammpsForcefieldWriter<'a> {
         reg: &Registry,
         units: &UnitScale,
     ) -> Result<(), ForceFieldWriteError> {
+        let rows = self.resolve_pairs(ff)?;
+        let pairij = rows
+            .iter()
+            .any(|r| r.ty.params.get("lammps_jtype_id").is_some());
         let mut section = Vec::new();
-        for row in self.resolve_pairs(ff)? {
-            if row.ids.0 != row.ids.1 {
+        for row in rows {
+            if !pairij && row.ids.0 != row.ids.1 {
                 return Err(format!(
                     "pair type `{}` is an explicit cross pair; a data-file Pair Coeffs \
                      section holds self pairs only (write it through the *.ff include)",
@@ -1006,9 +1108,28 @@ impl<'a> LammpsForcefieldWriter<'a> {
                 .into());
             }
             let nums = row.coeffs(reg, units, self.options.precision)?;
-            section.push(format!("{} {nums}\n", row.ids.0));
+            let (i, j) = row.ids;
+            section.push(if pairij {
+                format!("{i} {j} {nums}\n")
+            } else {
+                format!("{i} {nums}\n")
+            });
         }
-        push_data_section(lines, "Pair Coeffs", section);
+        let header = if pairij {
+            "PairIJ Coeffs"
+        } else {
+            "Pair Coeffs"
+        };
+        let heading = if ff.get_style("pair", "lj/class2").is_some() {
+            if ff.get_style("pair", "coul/long/pme").is_some() {
+                format!("{header} # lj/class2/coul/long")
+            } else {
+                format!("{header} # lj/class2")
+            }
+        } else {
+            header.to_owned()
+        };
+        push_data_section(lines, &heading, section);
         Ok(())
     }
 
@@ -1020,6 +1141,7 @@ impl<'a> LammpsForcefieldWriter<'a> {
         reg: &Registry,
         units: &UnitScale,
     ) -> Result<(), ForceFieldWriteError> {
+        let original = source_inventory(ff, kind.category);
         let used = self.resolve(ff, kind)?;
         let coeffs = used
             .iter()
@@ -1027,7 +1149,13 @@ impl<'a> LammpsForcefieldWriter<'a> {
             .collect::<Result<Vec<_>, _>>()?;
         let subs = distinct(coeffs.iter().map(|(name, _)| name.as_str()));
         let hybrid = subs.len() > 1;
-        let p = self.options.precision;
+        let numbers = |v: &[Token]| {
+            if original {
+                lossless(v)
+            } else {
+                render(v, self.options.precision)
+            }
+        };
         let mut section = Vec::new();
         let mut cross: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         for (r, (name, c)) in used.iter().zip(&coeffs) {
@@ -1036,7 +1164,7 @@ impl<'a> LammpsForcefieldWriter<'a> {
             } else {
                 String::new()
             };
-            section.push(format!("{} {sub}{}\n", r.id, render(&c.values, p)));
+            section.push(format!("{} {sub}{}\n", r.id, numbers(&c.values)));
             for (keyword, values) in &c.extra {
                 if hybrid {
                     return Err(format!(
@@ -1049,7 +1177,7 @@ impl<'a> LammpsForcefieldWriter<'a> {
                 cross
                     .entry(keyword)
                     .or_default()
-                    .push(format!("{} {}\n", r.id, render(values, p)));
+                    .push(format!("{} {}\n", r.id, numbers(values)));
             }
         }
         // The `# style` comment is how `read_data_coeffs` (and LAMMPS's own
@@ -1057,11 +1185,9 @@ impl<'a> LammpsForcefieldWriter<'a> {
         // falls back to `harmonic`.
         let heading = format!("{} # {}", kind.heading, style_hint(&subs));
         push_data_section(lines, &heading, section);
-        for (heading, category, keyword) in CROSS_TERM_SECTIONS {
-            if category == kind.category
-                && let Some(rows) = cross.remove(keyword)
-            {
-                push_data_section(lines, heading, rows);
+        for group in crate::ff::ir::class2::groups(kind.category) {
+            if let Some(rows) = cross.remove(group.keyword) {
+                push_data_section(lines, group.section, rows);
             }
         }
         Ok(())
@@ -2707,7 +2833,17 @@ angle_coeff HA-CT-HA charmm 35.500000 108.400000 5.400000 1.802000
             ..Default::default()
         };
         let back = LammpsForcefieldReader::new()
-            .read_data_sections(&data, &maps, "real")
+            .read_data_sections(
+                &data,
+                &maps,
+                "real",
+                10.0,
+                crate::ff::ir::SpecialBonds {
+                    lj: [0.0, 0.0, 0.5],
+                    coul: [0.0, 0.0, 1.0 / 1.2],
+                },
+                false,
+            )
             .unwrap();
         let angles = |ff: &ForceField, style: &str| -> Vec<TypeDef> {
             ff.get_style("angle", style)

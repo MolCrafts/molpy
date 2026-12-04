@@ -151,6 +151,7 @@ impl<'a> PotentialCompiler<'a> {
         frame: &Frame,
         neighbors: Option<&Neighbors>,
     ) -> Result<Potentials, CompileError> {
+        self.ff.require_uncoupled("molrs compiler", None)?;
         let reg = self.registry();
         let pairing = self.pairing(&reg, frame)?;
         let candidates = match &pairing {
@@ -168,6 +169,7 @@ impl<'a> PotentialCompiler<'a> {
         frame: &Frame,
         candidates: CandidatePairs,
     ) -> Result<Potentials, CompileError> {
+        self.ff.require_uncoupled("molrs compiler", None)?;
         let reg = self.registry();
         let pairing = Pairing {
             lj: SpecialWeights::default(),
@@ -264,6 +266,7 @@ impl<'a> PotentialCompiler<'a> {
         &self,
         frame: &Frame,
     ) -> Result<Vec<(ForceTerm, SpecialWeights)>, CompileError> {
+        self.ff.require_uncoupled("molrs compiler", None)?;
         let reg = self.registry();
         let pairing = self.pairing(&reg, frame)?;
         let none = SpecialWeights::default();

@@ -222,6 +222,11 @@ pub(crate) fn check_style(
         None => {
             // Tier 1 by the spec's expression alone.
             if spec.expression.is_none() {
+                // A codec can describe a force field for an external engine.
+                // Evaluation still requires a kernel (RegisteredStyle::form).
+                if spec.lammps.codec().is_some() {
+                    return Ok(());
+                }
                 return Err(IrError::NoKernel {
                     category: category.name.to_string(),
                     style,

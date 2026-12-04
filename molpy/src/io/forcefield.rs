@@ -122,7 +122,7 @@ impl PyLammpsForcefieldReader {
     /// ``* Type Labels`` section gave it, else by the id itself. A section's
     /// ``# style`` comment selects the style (an accelerator suffix removed);
     /// a section without one is ``harmonic`` (bonded) or ``lj/cut`` (pair,
-    /// cutoff 10.0 in the file's units).
+    /// with the supplied cutoff).
     ///
     /// Parameters
     /// ----------
@@ -131,6 +131,12 @@ impl PyLammpsForcefieldReader {
     /// units : str, optional
     ///     The unit style the coefficients are in; the one the file's title
     ///     line stated when omitted.
+    /// cutoff : float
+    ///     Pair cutoff in the input length unit.
+    /// special_lj, special_coul : sequence of float
+    ///     LJ and Coulomb weights for 1-2, 1-3 and 1-4 neighbors.
+    /// tail : bool
+    ///     Effective pair_modify tail setting.
     ///
     /// Returns
     /// -------
@@ -142,9 +148,23 @@ impl PyLammpsForcefieldReader {
     ///     A frame with no ``* Coeffs`` sections, a ``units`` that disagrees
     ///     with the file's, a malformed type-label inventory, an unsupported
     ///     hinted style, or a malformed coefficient row.
-    #[pyo3(signature = (frame, units = None))]
-    fn read_data_coeffs(&self, frame: &PyFrame, units: Option<&str>) -> PyResult<PyForceField> {
-        read_into(frame.with_frame(|f| self.inner.read_data_coeffs(f, units))?)
+    #[pyo3(signature = (frame, units=None, *, cutoff, special_lj, special_coul, tail))]
+    fn read_data_coeffs(
+        &self,
+        frame: &PyFrame,
+        units: Option<&str>,
+        cutoff: f64,
+        special_lj: [f64; 3],
+        special_coul: [f64; 3],
+        tail: bool,
+    ) -> PyResult<PyForceField> {
+        let special = molrs::ff::ir::SpecialBonds {
+            lj: special_lj,
+            coul: special_coul,
+        };
+        read_into(
+            frame.with_frame(|f| self.inner.read_data_coeffs(f, units, cutoff, special, tail))?,
+        )
     }
 
     /// Read a LAMMPS ``fix cmap`` file (CHARMM's 24×24 grids) into a force

@@ -1050,6 +1050,7 @@ impl OpenmmXmlWriter {
             )
             .into());
         }
+        ff.require_uncoupled("OpenMM XML", None)?;
         let ends = Endpoints::new(ff);
         let mut sections = Out {
             charges: system.map_or(Charges::Types, |t| t.charges),

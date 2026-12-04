@@ -50,7 +50,9 @@ pub const CMAP_GRID: &str = "grid";
 ///
 /// [`ForceField::merge`]: crate::ff::forcefield::ForceField::merge
 pub fn is_unpriced_column(column: &str) -> bool {
-    ANNOTATION_COLUMNS.contains(&column) || PROVENANCE_COLUMNS.contains(&column)
+    matches!(column, "lammps_type_id" | "lammps_jtype_id")
+        || ANNOTATION_COLUMNS.contains(&column)
+        || PROVENANCE_COLUMNS.contains(&column)
 }
 
 /// Whether a style-table column is a parameter: not `name`, an endpoint, or
