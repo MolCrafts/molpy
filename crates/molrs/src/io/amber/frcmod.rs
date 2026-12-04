@@ -359,6 +359,7 @@ impl AmberFrcmodWriter {
 impl AmberFrcmodWriter {
     /// The file's text: what [`write`](ForceFieldWriter::write) puts into its sink.
     fn text(&self, ff: &ForceField) -> Result<String, ForceFieldWriteError> {
+        ff.require_uncoupled("AMBER frcmod", None)?;
         Self::check_declarations(ff)?;
         let mut sections: [Vec<String>; 6] = Default::default();
         for style in ff.styles() {

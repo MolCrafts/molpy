@@ -201,6 +201,18 @@ impl Style {
         self.defs.arity()
     }
 
+    /// The class-II type identified by its original LAMMPS data-file ID. For
+    /// pair styles this selects the self row, including a PairIJ diagonal.
+    pub fn get_type_by_source_id(&self, id: u32) -> Option<&TypeDef> {
+        self.defs.types().iter().find(|row| {
+            row.params.get("lammps_type_id").and_then(|v| v.as_num()) == Some(f64::from(id))
+                && row
+                    .params
+                    .get("lammps_jtype_id")
+                    .is_none_or(|v| v.as_num() == Some(f64::from(id)))
+        })
+    }
+
     /// The atom type named `name`, when this is an atom style.
     pub fn get_atomtype(&self, name: &str) -> Option<&TypeDef> {
         if self.category() != "atom" {
@@ -802,6 +814,56 @@ impl Pricing {
 }
 
 impl ForceField {
+    /// Refuse a primary-only representation of a class-II field with active cross terms
+    /// or a volumetric LJ tail. The LAMMPS codec handles these terms directly.
+    pub(crate) fn require_uncoupled(
+        &self,
+        target: &str,
+        category: Option<&str>,
+    ) -> Result<(), crate::ff::ir::IrError> {
+        for style in self.styles() {
+            if category.is_some_and(|c| c != style.category()) {
+                continue;
+            }
+            let refuse = |row: &str, reason: String| crate::ff::ir::IrError::OutOfImage {
+                from: format!("{} {}", style.category(), style.name()),
+                to: target.into(),
+                type_: row.into(),
+                reason,
+            };
+            if style.name() == "class2" {
+                for group in crate::ff::ir::class2::groups(style.category()) {
+                    for row in style.defs().types() {
+                        if group.active(&row.params) {
+                            return Err(refuse(
+                                &row.name,
+                                format!("active {} cross term", group.section),
+                            ));
+                        }
+                    }
+                }
+            }
+            if style.name() == "lj/class2"
+                && let Some(row) = style
+                    .defs()
+                    .types()
+                    .iter()
+                    .find(|r| r.params.get("lj_cutoff").is_some())
+            {
+                return Err(refuse(&row.name, "per-pair LJ cutoff".into()));
+            }
+            if style.name() == "lj/class2"
+                && style
+                    .params()
+                    .get("tail")
+                    .is_some_and(|v| v.as_num() != Some(0.0))
+            {
+                return Err(refuse("", "class2 LJ tail correction".into()));
+            }
+        }
+        Ok(())
+    }
+
     pub fn new(name: &str) -> Self {
         Self {
             name: name.to_owned(),

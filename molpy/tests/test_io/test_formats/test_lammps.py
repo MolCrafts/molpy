@@ -20,7 +20,14 @@ import molpy as mp
 
 def _read_lammps_data_coeffs(path: Path, units: str | None = None):
     frame = mp.io.read_lammps_data(path)
-    return mp.io.lammps.LammpsForcefieldReader().read_data_coeffs(frame, units)
+    return mp.io.lammps.LammpsForcefieldReader().read_data_coeffs(
+        frame,
+        units,
+        cutoff=10,
+        special_lj=(0, 0, 0.5),
+        special_coul=(0, 0, 1 / 1.2),
+        tail=False,
+    )
 
 
 def _section_rows(text: str, heading: str) -> list[list[str]]:

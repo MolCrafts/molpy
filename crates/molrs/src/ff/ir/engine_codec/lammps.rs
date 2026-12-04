@@ -9,7 +9,7 @@
 //! | `dihedral charmm` | `K n d w` | `n` and `d` are integers to LAMMPS |
 //! | `dihedral harmonic`, `improper cvff` | `K d n` | `d` = ±1 and `n` integers |
 //! | `improper periodic` | `cvff` `K d n` | AMBER's phase 0° / 180° as LAMMPS's sign |
-//! | `angle class2`, `dihedral class2` | `class2` and its cross-term lines | LAMMPS needs the `bb`/`ba` (`mbt`/`ebt`/`at`/`aat`/`bb13`) lines, written at zero: the IR has no cross terms |
+//! | `angle class2`, `dihedral class2` | `class2` and its cross-term lines | LAMMPS needs the `bb`/`ba` (`mbt`/`ebt`/`at`/`aat`/`bb13`) lines, stored as named parameters on the type row |
 //! | `pair lj/cut` | `lj/cut` | `shift` is `pair_modify shift`; `n`, `m` only 12-6 |
 //! | `pair lj/charmm` | `lj/charmm/coul/charmm` | the 1-4 pair, the two switching cutoffs |
 //! | `pair lj/class2` | `lj/class2` | LAMMPS always mixes it `sixthpower` |
@@ -384,123 +384,38 @@ impl LammpsCodec for PeriodicAsCvffCodec {
     }
 }
 
-// ── class2: the cross-term lines at zero ────────────────────────────────────
+// ── bonded class2 ───────────────────────────────────────────────────────────
 
-/// A class2 cross-term line: its keyword, its number of values, and which
-/// of them are force constants (the rest are reference geometries).
-struct CrossTerm {
-    keyword: &'static str,
-    values: usize,
-    constants: &'static [usize],
-}
+pub(crate) struct Class2Codec;
+codec!(CLASS2 = Class2Codec, None);
 
-fn zero_cross_lines(terms: &[CrossTerm]) -> Vec<(&'static str, Vec<Token>)> {
-    terms
-        .iter()
-        .map(|t| (t.keyword, vec![Token::Int(0); t.values]))
-        .collect()
-}
-
-fn check_zero_cross_line(
-    spec: &StyleSpec,
-    terms: &[CrossTerm],
-    keyword: &str,
-    values: &[&str],
-) -> Result<(), String> {
-    let term = terms
-        .iter()
-        .find(|t| t.keyword == keyword)
-        .ok_or_else(|| format!("{}: no `{keyword}` coefficient line", what(spec)))?;
-    if values.len() != term.values {
-        return Err(format!(
-            "{} `{keyword}` takes {} coefficients, got {}",
-            what(spec),
-            term.values,
-            values.len()
-        ));
-    }
-    for &i in term.constants {
-        let v = number(keyword, values[i])?;
-        if v != 0.0 {
-            return Err(format!(
-                "{} `{keyword}` coefficient {} = {v}: a class2 cross term, which the \
-                 force-field IR has no form for (only a zero one reads)",
-                what(spec),
-                i + 1
-            ));
+impl LammpsCodec for Class2Codec {
+    fn write(
+        &self,
+        spec: &StyleSpec,
+        params: &Params,
+        units: &UnitScale,
+    ) -> Result<LammpsCoeffs, String> {
+        let mut extra = Vec::new();
+        for group in crate::ff::ir::class2::groups(&spec.category) {
+            if group.fields.iter().any(|f| params.get(&f.name).is_some()) {
+                let values = group
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        let v = value(spec, f, params)?;
+                        if !v.is_finite() {
+                            return Err(format!("{} is not finite", f.name));
+                        }
+                        Ok(positional::token(f, v, units))
+                    })
+                    .collect::<Result<_, String>>()?;
+                extra.push((group.keyword, values));
+            }
         }
-    }
-    for raw in values {
-        number(keyword, raw)?;
-    }
-    Ok(())
-}
-
-const ANGLE_CROSS: [CrossTerm; 2] = [
-    // bb M r1 r2
-    CrossTerm {
-        keyword: "bb",
-        values: 3,
-        constants: &[0],
-    },
-    // ba N1 N2 r1 r2
-    CrossTerm {
-        keyword: "ba",
-        values: 4,
-        constants: &[0, 1],
-    },
-];
-
-const DIHEDRAL_CROSS: [CrossTerm; 5] = [
-    // mbt A1 A2 A3 r2
-    CrossTerm {
-        keyword: "mbt",
-        values: 4,
-        constants: &[0, 1, 2],
-    },
-    // ebt B1 B2 B3 C1 C2 C3 r1 r3
-    CrossTerm {
-        keyword: "ebt",
-        values: 8,
-        constants: &[0, 1, 2, 3, 4, 5],
-    },
-    // at D1 D2 D3 E1 E2 E3 theta1 theta2
-    CrossTerm {
-        keyword: "at",
-        values: 8,
-        constants: &[0, 1, 2, 3, 4, 5],
-    },
-    // aat M theta1 theta2
-    CrossTerm {
-        keyword: "aat",
-        values: 3,
-        constants: &[0],
-    },
-    // bb13 N r1 r3
-    CrossTerm {
-        keyword: "bb13",
-        values: 3,
-        constants: &[0],
-    },
-];
-
-pub(crate) struct AngleClass2Codec;
-codec!(
-    /// `theta0 K2 K3 K4`, and `bb`/`ba` lines at zero.
-    ANGLE_CLASS2 = AngleClass2Codec,
-    None
-);
-
-impl LammpsCodec for AngleClass2Codec {
-    fn write(
-        &self,
-        spec: &StyleSpec,
-        p: &Params,
-        units: &UnitScale,
-    ) -> Result<LammpsCoeffs, String> {
         Ok(LammpsCoeffs {
-            values: positional::write(spec, p, units)?,
-            extra: zero_cross_lines(&ANGLE_CROSS),
+            values: positional::write(spec, params, units)?,
+            extra,
         })
     }
 
@@ -508,8 +423,8 @@ impl LammpsCodec for AngleClass2Codec {
         positional::read(spec, values)
     }
 
-    fn extra_keywords(&self) -> &'static [&'static str] {
-        &["bb", "ba"]
+    fn accepts_extra(&self, spec: &StyleSpec, keyword: &str) -> bool {
+        crate::ff::ir::class2::groups(&spec.category).any(|g| g.keyword == keyword)
     }
 
     fn parse_extra(
@@ -517,49 +432,17 @@ impl LammpsCodec for AngleClass2Codec {
         spec: &StyleSpec,
         keyword: &str,
         values: &[&str],
-        _: &mut Params,
+        params: &mut Params,
     ) -> Result<(), String> {
-        check_zero_cross_line(spec, &ANGLE_CROSS, keyword, values)
-    }
-}
-
-pub(crate) struct DihedralClass2Codec;
-codec!(
-    /// `K1 phi1 K2 phi2 K3 phi3`, and `mbt`/`ebt`/`at`/`aat`/`bb13` lines at
-    /// zero.
-    DIHEDRAL_CLASS2 = DihedralClass2Codec,
-    None
-);
-
-impl LammpsCodec for DihedralClass2Codec {
-    fn write(
-        &self,
-        spec: &StyleSpec,
-        p: &Params,
-        units: &UnitScale,
-    ) -> Result<LammpsCoeffs, String> {
-        Ok(LammpsCoeffs {
-            values: positional::write(spec, p, units)?,
-            extra: zero_cross_lines(&DIHEDRAL_CROSS),
-        })
-    }
-
-    fn read(&self, spec: &StyleSpec, values: &[&str]) -> Result<Params, String> {
-        positional::read(spec, values)
-    }
-
-    fn extra_keywords(&self) -> &'static [&'static str] {
-        &["mbt", "ebt", "at", "aat", "bb13"]
-    }
-
-    fn parse_extra(
-        &self,
-        spec: &StyleSpec,
-        keyword: &str,
-        values: &[&str],
-        _: &mut Params,
-    ) -> Result<(), String> {
-        check_zero_cross_line(spec, &DIHEDRAL_CROSS, keyword, values)
+        let group = crate::ff::ir::class2::groups(&spec.category)
+            .find(|g| g.keyword == keyword)
+            .ok_or_else(|| format!("{}: unknown group {keyword}", what(spec)))?;
+        let names: Vec<_> = group.fields.iter().map(|f| f.name.as_ref()).collect();
+        let fields = parse_named(spec, &names, values)?;
+        for (key, v) in fields.iter() {
+            params.set(key, v.clone());
+        }
+        Ok(())
     }
 }
 
@@ -733,14 +616,50 @@ impl LammpsCodec for LjClass2Codec {
         p: &Params,
         units: &UnitScale,
     ) -> Result<LammpsCoeffs, String> {
+        let mut values = positional::write(spec, p, units)?;
+        if let Some(v) = p.get("lj_cutoff") {
+            let cutoff = v
+                .as_num()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .ok_or("lj_cutoff must be nonnegative and finite")?;
+            values.push(Token::Real(units.apply(cutoff, ParamDimension::LENGTH)));
+        }
         Ok(LammpsCoeffs {
-            values: positional::write(spec, p, units)?,
+            values,
             extra: Vec::new(),
         })
     }
 
     fn read(&self, spec: &StyleSpec, values: &[&str]) -> Result<Params, String> {
+        if values.len() == 3 {
+            let p = parse_named(spec, &["epsilon", "sigma", "lj_cutoff"], values)?;
+            if p.get("lj_cutoff")
+                .and_then(|v| v.as_num())
+                .is_some_and(|v| v < 0.0)
+            {
+                return Err("lj_cutoff must be nonnegative".into());
+            }
+            return Ok(p);
+        }
         positional::read(spec, values)
+    }
+
+    fn check_style(&self, spec: &StyleSpec, style: &Params) -> Result<(), String> {
+        positional::check_style_except(spec, style, &["tail"])
+    }
+
+    fn pair_modify(&self, spec: &StyleSpec, style: &Params) -> Result<Vec<String>, String> {
+        let mut args = positional::pair_modify(self.fixed_mixing(), spec, style)?;
+        args.extend(["mix".into(), "sixthpower".into()]);
+        if let Some(tail) = style.get("tail") {
+            let yes = match tail.as_num() {
+                Some(0.0) => "no",
+                Some(1.0) => "yes",
+                _ => return Err("pair lj/class2: tail must be 0 or 1".into()),
+            };
+            args.extend(["tail".into(), yes.into()]);
+        }
+        Ok(args)
     }
 
     fn fixed_mixing(&self) -> Option<&'static str> {
