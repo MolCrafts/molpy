@@ -11,6 +11,8 @@
 //!   `fillSymbols` -- the explicit species conversions
 //!   (`molrs::core::Element`).
 //! - [`Box`] -- the periodic cell (Rust's `SimBox`), built from a [`Cell`].
+//! - `cellWithBoundary` -- a cell's atoms with their copies on its faces,
+//!   edges and corners, as a crystal viewer draws them.
 //! - the regions -- the geometric solids and their composition.
 //! - [`TriMesh`] -- triangle surfaces.
 //! - [`NeighborList`] (self) / [`NeighborQuery`] (cross) -- neighbor search,
@@ -36,23 +38,27 @@ use wasm_bindgen::JsValue;
 use molrs_ffi::FfiError;
 
 pub(crate) mod block;
+pub(crate) mod boundary;
 pub(crate) mod element;
 pub(crate) mod frame;
 pub(crate) mod mesh;
 pub(crate) mod nd_array;
 pub(crate) mod neighbors;
 pub(crate) mod region;
+pub(crate) mod replicate;
 pub(crate) mod schema;
 pub(crate) mod simbox;
 pub(crate) mod topology;
 
 pub use block::Block;
+pub use boundary::cell_with_boundary;
 pub use element::{covalent_radius, fill_atomic_numbers, fill_symbols};
 pub use frame::Frame;
 pub use mesh::TriMesh;
 pub use nd_array::NDArray;
 pub use neighbors::{NeighborList, NeighborQuery, Neighbors};
 pub use region::*;
+pub use replicate::replicate_cell;
 pub use schema::*;
 pub use simbox::{Box, Cell};
 pub use topology::Topology;
