@@ -84,10 +84,9 @@ needed.
 ## Bulk crystals from a CIF
 
 A crystal is a `mp.builder.Lattice`: a `mp.Box` unit cell plus basis sites in
-fractional coordinates. A CIF gives you the asymmetric unit and its space
-group's operators; `mp.io.read_cif` keeps the operators in
-`frame.meta["symops"]` and `Lattice.from_cif` expands every atom by them into
-the whole conventional cell:
+fractional coordinates. A CIF lists the asymmetric unit and its space group's
+operators; `mp.io.read_cif` expands every site by them and returns the whole
+conventional cell, and `Lattice.from_frame` makes that cell a lattice:
 
 ```python
 from pathlib import Path
@@ -119,18 +118,27 @@ Cl1 Cl 0.5 0.5 0.5
 """)
 
 frame = mp.io.read_cif(Path("NaCl.cif"))  # a path, not a bare str
-salt = mp.builder.Lattice.from_cif(frame)
-assert len(salt.basis) == 8  # 4 Na + 4 Cl per conventional cell
+assert frame["atoms"].n_rows == 8  # 4 Na + 4 Cl per conventional cell
+salt = mp.builder.Lattice.from_frame(frame)
 
-crystal = salt.build(repeats=(4, 4, 4))
-frame = crystal.to_frame()
-frame.box = salt.supercell((4, 4, 4))
+frame = salt.crystal((4, 4, 4))  # 512 atoms on salt.supercell((4, 4, 4))
+assert list(frame.meta["symops"]) == ["x,y,z"]
+mp.io.write_cif(Path("NaCl_444.cif"), frame)  # a crystal CIF: fractional sites, P1
 ```
 
+`crystal(repeats)` is the whole cells as a frame: the atoms on the supercell
+box, stating P1, so `write_cif` writes a crystal CIF that VESTA and `read_cif`
+read back as that cell; a basis that is not one cell's sites (a site
+outside `[0, 1)`, one species twice on a position) is refused, naming the
+site. `build(region, repeats=...)` is the atoms alone (an
+`Atomistic`), for clipping by a region or editing before a box is set.
+
 The cell is the file's own box, so a triclinic cell keeps its orientation:
-`box.h` holds the lattice vectors as columns. `from_cif` raises `ValueError`
-rather than guess when the frame has no box, when the file has no operator
-loop (it does not assume P1; list `x,y,z` for a P1 structure), or when a site
+`box.h` holds the lattice vectors as columns. A file with no operator loop is
+expanded by the space group it names (Hall or Hermann–Mauguin symbol, or
+number); one that states no symmetry at all is read as the sites it lists.
+`from_frame` works on any reader's unit cell (POSCAR, XSF, …) and
+raises `ValueError` when the frame has no cell or `element`, or when an atom
 is partially occupied, since a lattice places one atom per site.
 
 To cut a cluster or slab instead of a block of whole cells, pass a region;

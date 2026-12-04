@@ -708,7 +708,9 @@ impl<'a> LammpsForcefieldWriter<'a> {
     /// `lj/cut` + `coul/cut` (`coul/long/pme`) is `lj/cut/coul/cut`
     /// (`lj/cut/coul/long`), which keeps LAMMPS's mixing on the LJ rows (a
     /// `hybrid` with a `pair_coeff * * coul/cut` wildcard marks every cross
-    /// pair as explicit). One style is `pair_style <name> <cutoff>`; one
+    /// pair as explicit), and `buck` + the same Coulomb styles is
+    /// `buck/coul/cut` (`buck/coul/long`) when `buck` states every pair (it
+    /// does not mix). One style is `pair_style <name> <cutoff>`; one
     /// typed style beside a Coulomb style is a `hybrid/overlay` of the two,
     /// the Coulomb one on `* *` — refused when the typed style would mix an
     /// unlike pair, which the overlay leaves unmixed; several typed styles
@@ -782,24 +784,31 @@ impl<'a> LammpsForcefieldWriter<'a> {
             return self.push_pair_coeffs(lines, reg, &rows, false, units);
         }
 
-        // lj/cut + its Coulomb: LAMMPS's combined `lj/cut/coul/<cut|long>`.
-        if let (2, Some(lj), Some(coul)) = (
+        // A van der Waals style + its Coulomb: LAMMPS's combined
+        // `lj/cut/coul/<cut|long>` or `buck/coul/<cut|long>`. `buck` does not
+        // mix, so its combined style needs every pair stated; a `buck` missing
+        // an unlike pair stays the `hybrid/overlay` below, whose Coulomb `* *`
+        // row covers that pair.
+        let n_labels = self.block_labels("atoms").len();
+        let every_pair = rows.len() == n_labels * (n_labels + 1) / 2;
+        if let (2, Some(vdw), Some(coul)) = (
             styles.len(),
-            find("lj/cut"),
+            find("lj/cut").or_else(|| find("buck").filter(|_| every_pair)),
             find("coul/cut").or_else(|| find("coul/long/pme")),
         ) {
             let style_line = if opts.skip_pair_style {
                 None
             } else {
-                let mut cuts = args(lj)?;
+                let mut cuts = args(vdw)?;
                 cuts.extend(args(coul)?);
                 Some(format!(
-                    "pair_style lj/cut/{} {}\n",
+                    "pair_style {}/{} {}\n",
+                    lammps_name(codecs[vdw].0),
                     lammps_name(codecs[coul].0),
                     render(&cuts, opts.precision)
                 ))
             };
-            push_pair_header(lines, style_line, modify(lj)?);
+            push_pair_header(lines, style_line, modify(vdw)?);
             return self.push_pair_coeffs(lines, reg, &rows, false, units);
         }
 
@@ -1869,6 +1878,82 @@ pair_coeff c3 c3 0.107800 3.397710
             vec!["pair_modify pair lj/cut mix arithmetic".to_owned()],
             "{text}"
         );
+    }
+
+    /// `buck` stating every pair beside a Coulomb style is LAMMPS's combined
+    /// `buck/coul/long` (and reads back as `buck` + `coul/long/pme`); a
+    /// `buck` missing an unlike pair stays the `hybrid/overlay`, whose
+    /// `* * coul/long` row is what covers that pair.
+    #[test]
+    fn buck_beside_coulomb_is_combined_only_when_every_pair_is_stated() {
+        let labels = labels_of(&[("atoms", &["li", "o"])]);
+        let buck = |a: f64, rho: f64, c: f64| Params::from_iter([("a", a), ("rho", rho), ("c", c)]);
+        let ff_of = |cross: bool| {
+            let mut ff = ForceField::new("oxide");
+            ff.set_units("real");
+            ff.set_special_bonds(crate::ff::ir::SpecialBonds::EXCLUDE_12_13);
+            let style = ff
+                .def_style("pair", "buck", Params::from_iter([("cutoff", 9.0)]))
+                .unwrap();
+            style.def_type("li", &["li"], buck(0.0, 1.0, 0.0)).unwrap();
+            style
+                .def_type("o", &["o"], buck(22764.0, 0.149, 27.88))
+                .unwrap();
+            if cross {
+                style
+                    .def_type("li-o", &["li", "o"], buck(426.48, 0.3, 0.0))
+                    .unwrap();
+            }
+            ff.def_style(
+                "pair",
+                "coul/long/pme",
+                Params::from_iter([("cutoff", 12.0)]),
+            )
+            .unwrap();
+            ff
+        };
+        let write = |ff: &ForceField| LammpsForcefieldWriter::new(&labels).written(ff).unwrap();
+        let num = |params: &Params, key: &str| params.get(key).and_then(|v| v.as_num()).unwrap();
+
+        let text = write(&ff_of(true));
+        assert_eq!(
+            lines_starting_with(&text, "pair_style"),
+            vec!["pair_style buck/coul/long 9.000000 12.000000".to_owned()],
+            "{text}"
+        );
+        assert!(!text.contains("hybrid"), "{text}");
+        // Read back as the two styles, each with its own cutoff, and every
+        // pair's A, rho, C as written.
+        let back = LammpsForcefieldReader::new().read(text.as_bytes()).unwrap();
+        let buck_back = back.get_style("pair", "buck").expect(&text);
+        let coul_back = back.get_style("pair", "coul/long/pme").expect(&text);
+        assert!(
+            (num(buck_back.params(), "cutoff") - 9.0).abs() < 1e-9,
+            "{text}"
+        );
+        assert!(
+            (num(coul_back.params(), "cutoff") - 12.0).abs() < 1e-9,
+            "{text}"
+        );
+        for (i, j, abc) in [
+            ("li", None, [0.0, 1.0, 0.0]),
+            ("o", None, [22764.0, 0.149, 27.88]),
+            ("li", Some("o"), [426.48, 0.3, 0.0]),
+        ] {
+            let pair = buck_back
+                .get_pairtype(i, j)
+                .unwrap_or_else(|| panic!("{i}-{j:?}: {text}"));
+            for (key, want) in ["a", "rho", "c"].iter().zip(abc) {
+                assert!(
+                    (num(&pair.params, key) - want).abs() < 1e-9,
+                    "{i}-{j:?} {key}: {text}"
+                );
+            }
+        }
+
+        let text = write(&ff_of(false));
+        assert!(text.contains("pair_style hybrid/overlay buck"), "{text}");
+        assert!(text.contains("pair_coeff * * coul/long"), "{text}");
     }
 
     /// A declared rule is written as declared, in both branches.

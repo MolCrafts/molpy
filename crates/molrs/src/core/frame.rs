@@ -862,7 +862,7 @@ impl Frame {
 /// The row references of block `name` into blocks of the same frame, as
 /// `(column, target)` — declared `targets` honoured, absolute targets and
 /// undeclared handles left out.
-fn local_reference_targets(name: &str, block: &Block) -> Vec<(String, String)> {
+pub(crate) fn local_reference_targets(name: &str, block: &Block) -> Vec<(String, String)> {
     let declared: Vec<(&str, &str)> = block.targets().collect();
     crate::core::schema::relation_endpoints(name, |k| block.contains_key(k), &declared)
         .into_iter()

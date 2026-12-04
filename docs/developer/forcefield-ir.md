@@ -1149,7 +1149,7 @@ A `StyleSpec` carries `lammps: LammpsForm`:
 | `pair lj/cut` | `epsilon sigma`; `shift` as `pair_modify shift yes`; only 12-6 |
 | `pair lj/charmm` + `coul/charmm` | `lj/charmm/coul/charmm inner outer [inner2 outer2]`, `epsilon sigma epsilon14 sigma14` |
 | `pair lj/class2` | `epsilon sigma`, mixing always `sixthpower` (LAMMPS's `init_one`) |
-| `pair coul/cut`, `coul/long/pme` | the Coulomb half of `lj/cut/coul/cut` / `lj/cut/coul/long` (or of a `hybrid/overlay` with another style, the Coulomb on `* *`); `delta ≠ 0`, `dielectric ≠ 1` and stated Ewald parameters refused |
+| `pair coul/cut`, `coul/long/pme` | the Coulomb half of `lj/cut/coul/cut` / `lj/cut/coul/long`, or of `buck/coul/cut` / `buck/coul/long` when the force field states a `buck` row for every type pair (`buck` does not mix, so a missing pair keeps the two styles apart); otherwise of a `hybrid/overlay` with another style, the Coulomb on `* *`. `delta ≠ 0`, `dielectric ≠ 1` and stated Ewald parameters refused. The reader splits `buck/coul/*` back into `buck` + the Coulomb style |
 | `cmap charmm` | `fix cmap` and its grid file |
 | `drude harmonic` | the DRUDE package's core-shell spring: `bond_style harmonic` `K 0` (`K = k`, both unhalved, `r0 = 0`); the data writer writes the `drudes` rows as `Bonds` rows of the same labels. `alpha` and `thole` go to a comment of the include, for the input's `pair_style thole` / `fix drude` |
 | `dihedral rb`, MMFF, UFF, `thole`, `coul/tt` | none |

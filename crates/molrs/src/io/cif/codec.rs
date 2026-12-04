@@ -5,8 +5,8 @@ use crate::io::{Sink, SinkWriter, Source};
 use crate::core::Cell;
 use crate::io::frame_columns::insert_column;
 use crate::io::invalid_data;
-use molrs::core::MetaValue;
 use molrs::core::keys;
+use molrs::core::{MetaValue, SpaceGroup};
 use std::collections::HashMap;
 use std::io::{BufRead, Result, Seek, Write};
 
@@ -39,6 +39,12 @@ fn parse_float(token: &str) -> Option<F> {
     strip_esd(token).parse::<F>().ok()
 }
 
+/// Two symmetry images of a site closer than this along every fractional
+/// axis are one atom. CIFs print fractional coordinates to 4–6 decimals, so
+/// a site on a special position (`0.3333` for ⅓) lands within ~1e-4 of its
+/// images; 1e-3 is a few mÅ in a typical cell.
+const SITE_TOLERANCE: F = 1e-3;
+
 /// Data names whose values are the symmetry-operator triplets: core CIF 1.0
 /// (`_symmetry_equiv_pos_as_xyz`), core CIF 1.1 / 2.0
 /// (`_space_group_symop_operation_xyz`) and their DDL2 (mmCIF) spellings.
@@ -56,6 +62,22 @@ const SPACE_GROUP_TAGS: &[&str] = &[
     "_space_group_name_H-M_alt",
     "_space_group.name_H-M_alt",
     "_symmetry.space_group_name_H-M",
+];
+
+/// Data names whose value is the Hall symbol, in the same four dialects.
+const HALL_TAGS: &[&str] = &[
+    "_symmetry_space_group_name_Hall",
+    "_space_group_name_Hall",
+    "_space_group.name_Hall",
+    "_symmetry.space_group_name_Hall",
+];
+
+/// Data names whose value is the *International Tables* group number.
+const NUMBER_TAGS: &[&str] = &[
+    "_symmetry_Int_Tables_number",
+    "_space_group_IT_number",
+    "_space_group.IT_number",
+    "_symmetry.Int_Tables_number",
 ];
 
 /// Is `key` one of `tags`? CIF data names are case-insensitive.
@@ -243,6 +265,10 @@ struct FrameInProgress {
     symops: Option<Vec<String>>,
     /// The first Hermann–Mauguin symbol the block states.
     space_group: Option<String>,
+    /// The first Hall symbol the block states.
+    hall: Option<String>,
+    /// The first *International Tables* number the block states.
+    group_number: Option<String>,
     /// Per-atom column name → list of token values, in row order.
     atom_cols: HashMap<String, Vec<String>>,
 }
@@ -260,19 +286,31 @@ impl FrameInProgress {
             meta: MetaMap::new(),
             symops: None,
             space_group: None,
+            hall: None,
+            group_number: None,
             atom_cols: HashMap::new(),
         }
     }
 
-    /// Keep a key-value symmetry tag: the space-group symbol, or a lone
-    /// operator written as a tag instead of a one-row loop. The first
-    /// statement wins; a placeholder (`?`, `.`) states nothing.
+    /// Keep a key-value symmetry tag: the space-group symbol, Hall symbol
+    /// or number, or a lone operator written as a tag instead of a one-row
+    /// loop. The first statement wins; a placeholder (`?`, `.`) states
+    /// nothing.
     fn set_symmetry(&mut self, key: &str, value: &str) {
         if is_placeholder(value) {
             return;
         }
-        if is_tag(key, SPACE_GROUP_TAGS) && self.space_group.is_none() {
-            self.space_group = Some(value.trim().to_string());
+        let first = |slot: &mut Option<String>| {
+            if slot.is_none() {
+                *slot = Some(value.trim().to_string());
+            }
+        };
+        if is_tag(key, SPACE_GROUP_TAGS) {
+            first(&mut self.space_group);
+        } else if is_tag(key, HALL_TAGS) {
+            first(&mut self.hall);
+        } else if is_tag(key, NUMBER_TAGS) {
+            first(&mut self.group_number);
         } else if is_tag(key, SYMOP_TAGS) && self.symops.is_none() {
             self.symops = Some(vec![value.to_string()]);
         }
@@ -320,6 +358,7 @@ impl FrameInProgress {
 
         let mut atoms = Block::new();
         let mut frame = Frame::new();
+        let block = self.name.clone();
         if !self.name.is_empty() {
             frame.meta.insert("title", self.name);
         }
@@ -330,6 +369,11 @@ impl FrameInProgress {
                 .iter()
                 .map(|(key, value)| (key.clone(), value.clone())),
         );
+        let stated = StatedGroup {
+            hall: self.hall,
+            name: self.space_group.clone(),
+            number: self.group_number,
+        };
         if let Some(symbol) = self.space_group {
             frame.meta.insert(keys::SPACE_GROUP, symbol);
         }
@@ -392,6 +436,7 @@ impl FrameInProgress {
             &["_atom_site_fract_z", "_atom_site.fract_z"],
         )?;
 
+        let fractional = !(cartn_x.is_some() && cartn_y.is_some() && cartn_z.is_some());
         let (xs, ys, zs): (Vec<F>, Vec<F>, Vec<F>) =
             if let (Some(x), Some(y), Some(z)) = (&cartn_x, &cartn_y, &cartn_z) {
                 (x.clone(), y.clone(), z.clone())
@@ -444,6 +489,10 @@ impl FrameInProgress {
             atoms
                 .insert("element", arr, Some(valid))
                 .map_err(invalid_data)?;
+        } else if let Some(species) = string_column(&self.atom_cols, &["_atom_site_label"])
+            .and_then(|labels| labels.iter().map(|l| species_from_label(l)).collect())
+        {
+            insert_column(&mut atoms, "element", species)?;
         }
         if let Some(names) = string_column(
             &self.atom_cols,
@@ -502,7 +551,59 @@ impl FrameInProgress {
 
         frame.simbox = simbox;
 
+        // A crystal (sites in fractional coordinates) is read as its unit
+        // cell. A Cartesian model (mmCIF) is the deposited model itself and
+        // keeps its operators verbatim.
+        if fractional {
+            let refuse = |e: String| invalid_data(format!("CIF block '{block}': {e}"));
+            if let Some(group) = stated.group(&frame).map_err(refuse)? {
+                frame = group.expand_frame(&frame, SITE_TOLERANCE).map_err(refuse)?;
+            }
+        }
+
         Ok(frame)
+    }
+}
+
+/// What a block states about its space group besides an operator loop.
+struct StatedGroup {
+    hall: Option<String>,
+    name: Option<String>,
+    number: Option<String>,
+}
+
+impl StatedGroup {
+    /// The group the block states, as VESTA reads it: the operator loop
+    /// (already in `frame.meta`) when there is one, else the Hall symbol,
+    /// else the Hermann–Mauguin symbol (its number when the symbol names no
+    /// group), else the number — the last three from the table of settings,
+    /// an R lattice's axes from the cell. `None` when the block states no
+    /// symmetry at all: its sites are read as listed.
+    ///
+    /// # Errors
+    ///
+    /// An operator, Hall symbol or name that does not resolve.
+    fn group(&self, frame: &Frame) -> std::result::Result<Option<SpaceGroup>, String> {
+        if frame.meta.get(keys::SYMOPS).is_some() {
+            return SpaceGroup::from_frame(frame).map(Some);
+        }
+        if let Some(hall) = &self.hall {
+            return SpaceGroup::from_hall(hall).map(Some);
+        }
+        let cell = frame.simbox.as_ref();
+        let by_number = || {
+            self.number
+                .as_deref()
+                .map(|n| SpaceGroup::from_name(n, cell))
+                .transpose()
+        };
+        match &self.name {
+            Some(name) => match SpaceGroup::from_name(name, cell) {
+                Ok(group) => Ok(Some(group)),
+                Err(e) => by_number().map_err(|_| e.clone())?.map(Some).ok_or(e),
+            },
+            None => by_number(),
+        }
     }
 }
 
@@ -580,6 +681,28 @@ fn string_column(map: &HashMap<String, Vec<String>>, keys: &[&str]) -> Option<Ve
 
 /// Is `token` one of CIF's placeholders: `.` ("not applicable"), `?`
 /// ("unknown"), or empty?
+/// The species a core-CIF site label starts with, by the convention the
+/// label follows when `_atom_site_type_symbol` is absent (`Si`, `C12`,
+/// `O1W`, `Ca2`): the leading letters, a two-letter symbol written with its
+/// second letter lowercase. `None` when they name no element.
+fn species_from_label(label: &str) -> Option<String> {
+    let letters: Vec<char> = label
+        .chars()
+        .take_while(char::is_ascii_alphabetic)
+        .collect();
+    let first = *letters.first()?;
+    if !first.is_ascii_uppercase() {
+        return None;
+    }
+    let lookup =
+        |sym: String| molrs::core::Element::by_symbol(&sym).map(|e| e.symbol().to_string());
+    letters
+        .get(1)
+        .filter(|c| c.is_ascii_lowercase())
+        .and_then(|&second| lookup(format!("{first}{second}")))
+        .or_else(|| lookup(first.to_string()))
+}
+
 fn is_placeholder(token: &str) -> bool {
     matches!(token.trim(), "." | "?" | "")
 }
@@ -761,18 +884,32 @@ fn handle_loop<R: BufRead>(src: &mut LineSource<R>, frame: &mut FrameInProgress)
 ///   [`keys::SPACE_GROUP`](crate::core::keys::SPACE_GROUP) (a string). The
 ///   mmCIF `_symmetry_equiv.pos_as_xyz` and `_symmetry.space_group_name_H-M`
 ///   are read too. [`CifWriter`] writes both back.
+/// - A crystal is read as its unit cell, as VESTA reads it: when the sites
+///   are fractional, every site is expanded by the group the block states
+///   ([`SpaceGroup::expand_frame`](crate::core::SpaceGroup::expand_frame)),
+///   each image a copy of its site's row, a site listed twice kept once,
+///   and the frame then states P1 (`symops` is `["x,y,z"]`, no space-group
+///   symbol), so writing it and reading it back gives the same cell. The
+///   group is the operator loop; without one, the Hall symbol
+///   (`_space_group_name_Hall`, …), else the Hermann–Mauguin symbol, else
+///   the number (`_space_group_IT_number`, `_symmetry_Int_Tables_number`),
+///   resolved against the 230 groups' settings
+///   ([`SpaceGroup::from_name`](crate::core::SpaceGroup::from_name):
+///   origin choice 1 unless stated, an R lattice's axes from the cell). A
+///   block stating none of them is read as the sites it lists. A Cartesian
+///   model (mmCIF) is the deposited model and keeps its operators verbatim.
 /// - Atom-site columns: `label`, `type_symbol`, `fract_x/y/z`, `Cartn_x/y/z`,
-///   `occupancy`, `B_iso_or_equiv`.
+///   `occupancy`, `B_iso_or_equiv`. Without `type_symbol`, the species is
+///   the element the `label` starts with (`Si`, `C12`, `Ca2`), when every
+///   label names one.
 /// - Comments (`#`) and blank lines.
 /// - Multi-line strings (`;...;`) are recognised and skipped when they appear
 ///   as a column value — their content is preserved as a single token.
 /// - Quoted strings (`'...'`, `"..."`).
 /// - Special values `?` and `.` (treated as empty).
 ///
-/// Out of scope: full CIF dictionary validation, `save_` blocks, `loop_`
-/// nesting, and applying the symmetry operators. The atoms are exactly the
-/// sites the file lists (the asymmetric unit, for most crystal CIFs); the
-/// operators ride along in the metadata for a caller that expands them.
+/// Out of scope: full CIF dictionary validation, `save_` blocks and `loop_`
+/// nesting.
 pub struct CifReader<R: BufRead> {
     src: LineSource<R>,
     index: Option<Vec<FrameOffset>>,
@@ -857,7 +994,16 @@ pub fn write_cif<'a>(sink: impl Into<Sink<'a>>, frame: &Frame) -> Result<()> {
 }
 
 /// Write a Frame as a single CIF data block. Cell parameters come from
-/// `frame.simbox`; atoms from the `atoms` block (Cartesian or fractional).
+/// `frame.simbox`; atoms from the `atoms` block.
+///
+/// A frame that states P1 on a fully periodic cell (see [`crystal_cell`])
+/// is a crystal's unit cell and is written as one: fractional sites
+/// (`_atom_site_fract_*`) and the `x,y,z` operator loop, the form VESTA and
+/// other crystallographic tools read, and the form this reader reads back as
+/// the same unit cell. Every other frame — no symmetry stated, operators
+/// beyond the identity (a Cartesian model's own), or no periodic cell — is
+/// written as listed, in Cartesian sites (`_atom_site_Cartn_*`): nothing
+/// here assumes P1 for a frame that does not state it.
 fn write_frame_to<W: Write>(writer: &mut W, frame: &Frame) -> Result<()> {
     crate::io::null_cells::refuse_null_cells(frame, "atoms", &["x", "y", "z"])?;
     // Every door writes through here, so every door checks here.
@@ -894,13 +1040,15 @@ fn write_frame_to<W: Write>(writer: &mut W, frame: &Frame) -> Result<()> {
         writeln!(writer, "_cell_angle_gamma {:.6}", gamma)?;
     }
     write_symmetry(writer, frame)?;
+    let cell = crystal_cell(frame);
     writeln!(writer)?;
     writeln!(writer, "loop_")?;
     writeln!(writer, "_atom_site_label")?;
     writeln!(writer, "_atom_site_type_symbol")?;
-    writeln!(writer, "_atom_site_Cartn_x")?;
-    writeln!(writer, "_atom_site_Cartn_y")?;
-    writeln!(writer, "_atom_site_Cartn_z")?;
+    let axis = if cell.is_some() { "fract" } else { "Cartn" };
+    for c in ["x", "y", "z"] {
+        writeln!(writer, "_atom_site_{axis}_{c}")?;
+    }
 
     let xs = atoms
         .get("x")
@@ -931,6 +1079,11 @@ fn write_frame_to<W: Write>(writer: &mut W, frame: &Frame) -> Result<()> {
             )
         })?;
 
+    let xyz = Array2::from_shape_fn((n, 3), |(i, k)| [xs, ys, zs][k][[i]]);
+    let sites = match cell {
+        Some(simbox) => simbox.to_frac(xyz.view()),
+        None => xyz,
+    };
     for i in 0..n {
         let label = match labels {
             Some(c) if name_valid.is_none_or(|valid| valid[i]) => c[[i]].clone(),
@@ -945,13 +1098,57 @@ fn write_frame_to<W: Write>(writer: &mut W, frame: &Frame) -> Result<()> {
             "{} {} {:.6} {:.6} {:.6}",
             label,
             sym,
-            xs[[i]],
-            ys[[i]],
-            zs[[i]]
+            sites[(i, 0)],
+            sites[(i, 1)],
+            sites[(i, 2)]
         )?;
     }
     Ok(())
 }
+
+/// The cell of a frame that is a crystal's unit cell: it states P1 (its
+/// [`keys::SYMOPS`] are the identity alone, as the reader leaves a crystal it
+/// expanded), its box is periodic along all three axes, and its sites read
+/// back as themselves — every one inside the cell and no two of one element
+/// on one position, so the reader's expansion keeps each where it is.
+/// `None` for any other frame, including one that states no symmetry at all
+/// and a Cartesian model that states P1 but lists atoms outside its cell or
+/// on top of each other (alternate locations): written as fractional sites,
+/// those would be wrapped and merged on reading.
+fn crystal_cell(frame: &Frame) -> Option<&SimBox> {
+    let simbox = frame.simbox.as_ref()?;
+    if !simbox.pbc().iter().all(|&periodic| periodic) {
+        return None;
+    }
+    frame.meta.get(keys::SYMOPS)?;
+    let group = SpaceGroup::from_frame(frame).ok()?;
+    if group.order() != 1 {
+        return None;
+    }
+    let atoms = frame.get("atoms")?;
+    let column = |name: &str| atoms.get(name).and_then(|c| c.get::<f64>());
+    let (x, y, z) = (column("x")?, column("y")?, column("z")?);
+    let xyz = Array2::from_shape_fn((x.len(), 3), |(i, k)| [x[[i]], y[[i]], z[[i]]][k]);
+    let frac = simbox.to_frac(xyz.view());
+    let species = atoms.get("element").and_then(|c| c.get::<String>());
+    let sites: Vec<([F; 3], Option<&String>)> = frac
+        .rows()
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| ([p[0], p[1], p[2]], species.map(|s| &s[[i]])))
+        .collect();
+    let images = group.expand_sites(sites.iter().cloned(), SITE_TOLERANCE);
+    let reads_back = images.len() == sites.len()
+        && images.iter().all(|(site, image)| {
+            let listed = sites[*site].0;
+            (0..3).all(|k| (image[k] - listed[k]).abs() <= SAME_SITE)
+        });
+    reads_back.then_some(simbox)
+}
+
+/// How far (fractional) a site may move on being read back and still be the
+/// site that was written: rounding, not wrapping (which moves it by ~1).
+const SAME_SITE: F = 1e-9;
 
 /// Write the frame's [`keys::SPACE_GROUP`] and [`keys::SYMOPS`] metadata
 /// back as the `_space_group_name_H-M_alt` tag and the
@@ -1266,16 +1463,158 @@ C1 C 0.1 0.2 0.3
             .collect()
     }
 
+    const IDENTITY: [&str; 1] = ["x,y,z"];
+
+    /// A crystal is read as its unit cell: the general position of P 21/c
+    /// has four images, each a copy of the site's row, and the frame then
+    /// states P1.
     #[test]
-    fn keeps_the_symmetry_operators_and_space_group_verbatim() {
+    fn a_crystal_is_read_as_its_unit_cell() {
         let frame = crate::io::read_cif((P21C_CIF).as_bytes()).unwrap();
+        let atoms = frame.get("atoms").unwrap();
+        assert_eq!(atoms.n_rows(), Some(4));
+        let element = atoms.get("element").unwrap().get::<String>().unwrap();
+        assert!(element.iter().all(|s| s == "C"));
+        assert_eq!(symops(&frame), IDENTITY);
+        assert_eq!(frame.meta.get(keys::SPACE_GROUP), None);
+    }
+
+    /// Rock salt with no operator loop: the four ways a file can name its
+    /// group instead (name, Hall symbol, number, old unbarred name), each
+    /// read as the 8-atom cell.
+    fn salt_named(tag_and_value: &str) -> String {
+        format!(
+            "data_NaCl
+_cell_length_a 5.64
+_cell_length_b 5.64
+_cell_length_c 5.64
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+{tag_and_value}
+loop_
+_atom_site_label
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Na1 0 0 0
+Cl1 0.5 0.5 0.5
+"
+        )
+    }
+
+    #[test]
+    fn a_crystal_that_only_names_its_group_is_read_as_its_unit_cell() {
+        for stated in [
+            "_symmetry_space_group_name_H-M 'F m -3 m'",
+            "_space_group_name_H-M_alt 'F m 3 m'",
+            "_space_group_name_Hall '-F 4 2 3'",
+            "_space_group_IT_number 225",
+            "_symmetry_space_group_name_H-M 'not a group'\n_symmetry_Int_Tables_number 225",
+        ] {
+            let text = salt_named(stated);
+            let frame =
+                crate::io::read_cif(text.as_bytes()).unwrap_or_else(|e| panic!("{stated}: {e}"));
+            let atoms = frame.get("atoms").unwrap();
+            assert_eq!(atoms.n_rows(), Some(8), "{stated}");
+            let element = atoms.get("element").unwrap().get::<String>().unwrap();
+            assert_eq!(element.iter().filter(|s| *s == "Na").count(), 4, "{stated}");
+            assert_eq!(symops(&frame), IDENTITY, "{stated}");
+        }
+    }
+
+    #[test]
+    fn a_group_name_that_names_no_group_is_refused() {
+        let text = salt_named("_symmetry_space_group_name_H-M 'Q 42'");
+        let err = crate::io::read_cif(text.as_bytes()).unwrap_err();
+        assert!(err.to_string().contains("Q 42"), "{err}");
+    }
+
+    /// The operator loop wins over a name that disagrees with it.
+    #[test]
+    fn the_operator_loop_wins_over_the_name() {
+        let text = salt_named(
+            "_symmetry_space_group_name_H-M 'P 1'\nloop_\n_symmetry_equiv_pos_as_xyz\nx,y,z\n-x,-y,-z",
+        );
+        let frame = crate::io::read_cif(text.as_bytes()).unwrap();
+        assert_eq!(frame.get("atoms").unwrap().n_rows(), Some(2));
+    }
+
+    /// A Cartesian model (mmCIF) is the deposited model: its atoms and
+    /// operators stay as the file states them.
+    #[test]
+    fn a_cartesian_model_keeps_its_atoms_and_operators() {
+        let cartesian = P21C_CIF
+            .replace("_atom_site_fract_", "_atom_site_Cartn_")
+            .replace("C1 C 0.1 0.2 0.3", "C1 C 1.0 2.0 3.0");
+        let frame = crate::io::read_cif(cartesian.as_bytes()).unwrap();
+        assert_eq!(frame.get("atoms").unwrap().n_rows(), Some(1));
         assert_eq!(symops(&frame), P21C_OPS);
         assert_eq!(
             frame.meta.get(keys::SPACE_GROUP).and_then(|v| v.as_str()),
             Some("P 21/c")
         );
-        // The atoms stay the asymmetric unit: nothing is expanded.
-        assert_eq!(frame.get("atoms").unwrap().n_rows(), Some(1));
+    }
+
+    #[test]
+    fn an_operator_that_does_not_parse_is_refused() {
+        let bad = P21C_CIF.replace("'x, -y+1/2, z+1/2'", "'x, -y+1/2, q'");
+        let err = crate::io::read_cif(bad.as_bytes()).unwrap_err();
+        assert!(
+            err.to_string().contains("data_p21c") || err.to_string().contains("p21c"),
+            "{err}"
+        );
+    }
+
+    fn small_molecule_cif(atom_loop: &str) -> String {
+        format!(
+            "data_x\n_cell_length_a 5\n_cell_length_b 5\n_cell_length_c 5\n\
+             _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n\
+             loop_\n_atom_site_label\n{atom_loop}"
+        )
+    }
+
+    fn elements(frame: &Frame) -> Option<Vec<String>> {
+        let col = frame.get("atoms").unwrap().get("element")?;
+        Some(col.get::<String>().unwrap().iter().cloned().collect())
+    }
+
+    /// Without `_atom_site_type_symbol`, the species is read from the label,
+    /// which by CIF convention starts with it: a two-letter symbol is
+    /// written with its second letter lowercase.
+    #[test]
+    fn a_label_names_the_species_when_no_type_symbol_is_given() {
+        let cif = small_molecule_cif(
+            "_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n\
+             Si 0 0 0\nC12 0.1 0 0\nO1W 0.2 0 0\nCa2 0.3 0 0\nCl3 0.4 0 0\n",
+        );
+        let frame = crate::io::read_cif(cif.as_bytes()).unwrap();
+        assert_eq!(
+            elements(&frame).unwrap(),
+            ["Si", "C", "O", "Ca", "Cl"].map(String::from)
+        );
+    }
+
+    #[test]
+    fn a_type_symbol_wins_over_the_label() {
+        let cif = small_molecule_cif(
+            "_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n\
+             _atom_site_fract_z\nCa1 C 0 0 0\n",
+        );
+        let frame = crate::io::read_cif(cif.as_bytes()).unwrap();
+        assert_eq!(elements(&frame).unwrap(), ["C".to_string()]);
+    }
+
+    /// A label that names no element leaves the species unstated rather
+    /// than guessed: no `element` column, as before.
+    #[test]
+    fn labels_that_name_no_element_state_no_species() {
+        let cif = small_molecule_cif(
+            "_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n\
+             Si1 0 0 0\nQ1 0.5 0 0\n",
+        );
+        let frame = crate::io::read_cif(cif.as_bytes()).unwrap();
+        assert_eq!(elements(&frame), None);
     }
 
     #[test]
@@ -1300,13 +1639,11 @@ C1 C 0.1 0.2 0.3
                 "_symmetry_equiv_pos_as_xyz",
                 "_space_group_symop.operation_xyz",
             );
+        // Each spelling's operators are read: the site expands into four.
         for text in [modern, ddl2] {
             let frame = crate::io::read_cif(text.as_bytes()).unwrap();
-            assert_eq!(symops(&frame), P21C_OPS);
-            assert_eq!(
-                frame.meta.get(keys::SPACE_GROUP).and_then(|v| v.as_str()),
-                Some("P 21/c")
-            );
+            assert_eq!(frame.get("atoms").unwrap().n_rows(), Some(4));
+            assert_eq!(symops(&frame), IDENTITY);
         }
     }
 
@@ -1322,15 +1659,129 @@ C1 C 0.1 0.2 0.3
 
     #[test]
     fn symmetry_round_trips_through_the_writer() {
-        let frame = crate::io::read_cif((P21C_CIF).as_bytes()).unwrap();
-        let text = crate::io::writer::capture(|sink| crate::io::write_cif(sink, &frame)).unwrap();
-        let back = crate::io::read_cif(text.as_bytes()).unwrap();
+        let round_trip = |text: &str| {
+            let frame = crate::io::read_cif(text.as_bytes()).unwrap();
+            let text =
+                crate::io::writer::capture(|sink| crate::io::write_cif(sink, &frame)).unwrap();
+            (frame, crate::io::read_cif(text.as_bytes()).unwrap())
+        };
+        // A crystal comes back as the same P1 cell, not expanded twice.
+        let (cell, back) = round_trip(P21C_CIF);
+        assert_eq!(back.get("atoms").unwrap().n_rows(), Some(4));
+        assert_eq!(symops(&back), IDENTITY);
+        let (a, b) = (cell.coords().unwrap(), back.coords().unwrap());
+        assert!((a - b).iter().all(|d| d.abs() < 1e-4));
+        // A Cartesian model keeps its operators and symbol.
+        let model = P21C_CIF
+            .replace("_atom_site_fract_", "_atom_site_Cartn_")
+            .replace("C1 C 0.1 0.2 0.3", "C1 C 1.0 2.0 3.0");
+        let (_, back) = round_trip(&model);
         assert_eq!(symops(&back), P21C_OPS);
         assert_eq!(
             back.meta.get(keys::SPACE_GROUP).and_then(|v| v.as_str()),
             Some("P 21/c")
         );
         assert_eq!(back.get("atoms").unwrap().n_rows(), Some(1));
+    }
+
+    fn written(frame: &Frame) -> String {
+        crate::io::writer::capture(|sink| crate::io::write_cif(sink, frame)).unwrap()
+    }
+
+    /// A crystal read as its unit cell states P1, and is written back as a
+    /// crystal: fractional sites and the identity loop, which VESTA reads and
+    /// this reader takes for the same cell again.
+    #[test]
+    fn a_unit_cell_is_written_with_fractional_sites() {
+        let cell = crate::io::read_cif((P21C_CIF).as_bytes()).unwrap();
+        let text = written(&cell);
+        assert!(text.contains("_atom_site_fract_x"), "{text}");
+        assert!(!text.contains("_atom_site_Cartn_"), "{text}");
+        assert!(
+            text.contains("_space_group_symop_operation_xyz\nx,y,z\n"),
+            "{text}"
+        );
+        let back = crate::io::read_cif(text.as_bytes()).unwrap();
+        assert_eq!(symops(&back), IDENTITY);
+        assert_eq!(back.get("atoms").unwrap().n_rows(), Some(4));
+        let (a, b) = (cell.coords().unwrap(), back.coords().unwrap());
+        assert!((a - b).iter().all(|d| d.abs() < 1e-4));
+    }
+
+    /// Nothing is assumed: a block that states no symmetry is written as
+    /// listed, in Cartesian sites and with no operator loop; so is a frame
+    /// that states P1 on a box that is not periodic, and a Cartesian model
+    /// with operators of its own.
+    #[test]
+    fn only_a_stated_p1_cell_is_written_as_a_crystal() {
+        let unstated = crate::io::read_cif((SMALL_CIF).as_bytes()).unwrap();
+        let text = written(&unstated);
+        assert!(text.contains("_atom_site_Cartn_x"), "{text}");
+        assert!(!text.contains("_space_group_symop_operation_xyz"), "{text}");
+
+        let mut open = crate::io::read_cif((P21C_CIF).as_bytes()).unwrap();
+        let simbox = open.simbox.take().unwrap();
+        open.simbox = Some(
+            SimBox::new(
+                Cell::Matrix(simbox.matrix()),
+                simbox.origin(),
+                [true, true, false],
+            )
+            .unwrap(),
+        );
+        assert!(written(&open).contains("_atom_site_Cartn_x"));
+
+        let model = P21C_CIF
+            .replace("_atom_site_fract_", "_atom_site_Cartn_")
+            .replace("C1 C 0.1 0.2 0.3", "C1 C 1.0 2.0 3.0");
+        let model = crate::io::read_cif(model.as_bytes()).unwrap();
+        assert!(written(&model).contains("_atom_site_Cartn_x"));
+    }
+
+    /// A Cartesian model stating P1 keeps its operator loop unexpanded, so it
+    /// states P1 like a crystal; written as fractional sites, an atom outside
+    /// the cell would be wrapped in and two alternate locations merged on
+    /// reading. It is written as listed, and reads back as itself.
+    #[test]
+    fn a_p1_model_whose_sites_would_not_read_back_stays_cartesian() {
+        let p1_model = |sites: &str| {
+            let text = format!(
+                "data_model\n_cell_length_a 10.0\n_cell_length_b 10.0\n_cell_length_c 10.0\n\
+                 _cell_angle_alpha 90.0\n_cell_angle_beta 90.0\n_cell_angle_gamma 90.0\n\
+                 loop_\n_symmetry_equiv_pos_as_xyz\n'x, y, z'\n\
+                 loop_\n_atom_site_label\n_atom_site_type_symbol\n\
+                 _atom_site_Cartn_x\n_atom_site_Cartn_y\n_atom_site_Cartn_z\n{sites}"
+            );
+            crate::io::read_cif(text.as_bytes()).unwrap()
+        };
+        let xs = |frame: &Frame| {
+            frame
+                .get("atoms")
+                .unwrap()
+                .get("x")
+                .unwrap()
+                .get::<f64>()
+                .unwrap()
+                .iter()
+                .copied()
+                .collect::<Vec<f64>>()
+        };
+
+        // outside the cell, and two alternate locations 0.005 Å apart
+        let model = p1_model("CA C 12.0 3.0 -4.0\nCB C 12.005 3.0 -4.0\nN N 1.0 1.0 1.0\n");
+        let text = written(&model);
+        assert!(text.contains("_atom_site_Cartn_x"), "{text}");
+        let back = crate::io::read_cif(text.as_bytes()).unwrap();
+        assert_eq!(xs(&back), xs(&model));
+
+        // the same atoms inside the cell and apart are a crystal's sites
+        let cell = p1_model("CA C 2.0 3.0 6.0\nN N 1.0 1.0 1.0\n");
+        let text = written(&cell);
+        assert!(text.contains("_atom_site_fract_x"), "{text}");
+        let back = crate::io::read_cif(text.as_bytes()).unwrap();
+        for (a, b) in xs(&back).iter().zip(xs(&cell)) {
+            assert!((a - b).abs() < 1e-9, "{a} != {b}");
+        }
     }
 
     #[test]

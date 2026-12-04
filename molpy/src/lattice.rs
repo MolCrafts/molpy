@@ -106,7 +106,7 @@ impl PySite {
 ///
 /// The box's matrix holds the lattice vectors as columns and owns fractional
 /// ↔ Cartesian conversion. Construct directly with a box, or use
-/// :meth:`from_vectors` / :meth:`from_cif` / :meth:`from_spacegroup` /
+/// :meth:`from_vectors` / :meth:`from_frame` / :meth:`from_spacegroup` /
 /// :meth:`sc` / :meth:`bcc` / :meth:`fcc` / :meth:`rocksalt`.
 ///
 /// Raises
@@ -215,6 +215,24 @@ impl PyLattice {
         })
     }
 
+    /// The crystal ``repeats`` unit cells make, as a :class:`~molpy.Frame`:
+    /// the atoms :meth:`build` tiles, on :meth:`supercell`, stating P1
+    /// (``frame.meta["symops"] == ["x,y,z"]``) — a crystal's unit cell, as
+    /// :func:`molpy.io.read_cif` reads a crystal file. Written with
+    /// :func:`molpy.io.write_cif` it is a crystal CIF (fractional sites, the
+    /// P1 operator), which VESTA and :func:`~molpy.io.read_cif` read as that
+    /// cell.
+    ///
+    /// Raises
+    /// ------
+    /// ValueError
+    ///     A repeat that is not positive, sites declaring different attrs,
+    ///     or a species that is no element.
+    fn crystal(&self, repeats: [i64; 3]) -> PyResult<PyFrame> {
+        let frame = self.inner.crystal(counts(repeats)?).map_err(lattice_err)?;
+        PyFrame::from_core_frame(frame)
+    }
+
     /// Simple cubic: one atom per cell.
     #[staticmethod]
     fn sc(a: F, species: &str) -> PyResult<Self> {
@@ -271,21 +289,21 @@ impl PyLattice {
         })
     }
 
-    /// The full-cell lattice of a frame from :func:`molpy.io.read_cif`: the
-    /// cell is the frame's box, the asymmetric unit its ``atoms`` (label from
-    /// ``name``, species from ``element``), the space group the operator loop
-    /// kept in ``meta["symops"]``.
+    /// The lattice of a frame holding one unit cell, as any reader gives it
+    /// (:func:`molpy.io.read_cif` reads a crystal as its unit cell): the cell
+    /// is the frame's box, one site per ``atoms`` row at its fractional
+    /// position, species from ``element``, label from ``name`` (the species
+    /// without one).
     ///
     /// Raises
     /// ------
     /// ValueError
-    ///     A frame without a cell, operators, or the ``name`` / ``element`` /
-    ///     coordinate columns; a partially occupied site (the lattice places
-    ///     one atom per site, so resolve the disorder first).
+    ///     A frame without a cell, ``atoms`` positions or ``element``; a
+    ///     partially occupied atom (the lattice places one atom per site, so
+    ///     resolve the disorder first).
     #[staticmethod]
-    #[pyo3(signature = (frame, *, symprec=1e-5))]
-    fn from_cif(frame: PyRef<'_, PyFrame>, symprec: F) -> PyResult<Self> {
-        let lattice = frame.with_frame(|f| Lattice::from_cif(f, symprec))?;
+    fn from_frame(frame: PyRef<'_, PyFrame>) -> PyResult<Self> {
+        let lattice = frame.with_frame(Lattice::from_frame)?;
         Ok(Self {
             inner: lattice.map_err(lattice_err)?,
         })

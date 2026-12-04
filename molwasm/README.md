@@ -358,8 +358,12 @@ needed.
 
 ### Variants (optional)
 
-Default features are `smiles`, `io`, `compute`, `conformer`, `voronoi`, `stream`, and `builder`. To
-build a smaller wasm containing only a subset, use Cargo features:
+Default features are `smiles`, `io`, `mrec`, `compute`, `conformer`, `voronoi`,
+`stream`, and `builder`. The `mrec` feature enables `MrecReader`, `MrecFile`,
+`writeMrecFrame`, and their Zarr and ZIP dependencies. With default features
+disabled, `io` alone provides the ordinary file formats. Add `mrec` to read or
+write scientific records. To build a smaller wasm containing only a subset,
+use Cargo features:
 
 ```bash
 wasm-pack build --release --target bundler --scope molcrafts \

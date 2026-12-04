@@ -37,7 +37,9 @@ states the data file's own `atom_style` and `units`: `atom_style=None` (the
 default) is the style the frame's atom columns hold (`full` with `mol_id` and
 `charge`, `atomic` with neither; `mp.io.lammps.infer_lammps_atom_style`), and
 `units=` (`real`, `metal` or `lj`; any other is refused) is what both the
-data file and the coefficients are converted to. A frame
+data file and the coefficients are converted to. The starter body's timestep
+is 1 fs in those units (`1.0` in `real`, `0.001` ps in `metal`; `0.005` τ in
+`lj`), as is `md`'s when `timestep=` is not given. A frame
 with a periodic box gets `boundary p p p`; one without (an
 `Atomistic.to_frame()`) gets a shrink-wrapped, non-periodic deck.
 
@@ -138,7 +140,7 @@ argument overrides it:
 
 | Engine | From the force field | Override | Where it states nothing |
 |--------|----------------------|----------|-------------------------|
-| LAMMPS (`generate_inputs`, `minimize`, `md`) | its own `pair_style` line and cutoffs; `kspace_style pppm 1.0e-4` for a long-range Coulomb style | `pair_style=` | — |
+| LAMMPS (`generate_inputs`, `minimize`, `md`) | its own `pair_style` line and cutoffs; `kspace_style pppm 1.0e-4` for a long-range Coulomb style | `pair_style=`, `kspace_style=` (e.g. `"ewald 1.0e-5"`; refused when the deck writes no `kspace_style` line: a cut-off Coulomb, or a `pair_style=` override, whose solver goes in `body=`) | — |
 | GROMACS (`.mdp`) | `coulombtype` (`PME` / `Cut-off`), `rcoulomb`, `rvdw` (nm) | `coulombtype=`, `rcoulomb=`, `rvdw=` | `PME`, 1.2 nm |
 | OpenMM (`createSystem`) | `nonbondedMethod` (`PME` / `CutoffPeriodic`), `nonbondedCutoff` | `OpenmmSimulationConfig(nonbonded_method=, nonbonded_cutoff_nm=)` | `PME`, 1.0 nm |
 

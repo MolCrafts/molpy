@@ -26,6 +26,10 @@ use crate::op::F;
 const FRAC_SLACK: F = 1e-6;
 /// An occupancy this close below 1 still counts as a fully occupied site.
 const OCCUPANCY_TOL: F = 1e-6;
+/// Fractional distance within which two basis sites of one species are one
+/// position for [`Lattice::crystal`]: the CIF reader's site tolerance, so a
+/// crystal it would merge on reading is refused when built.
+pub const CELL_SITE_TOLERANCE: F = 1e-3;
 /// The atoms column a built crystal names each atom's basis site in.
 const LABEL: &str = "label";
 
@@ -83,12 +87,15 @@ pub enum LatticeError {
         /// Its species.
         species: String,
     },
-    /// A CIF frame lacks what a lattice is read from.
-    Cif(String),
-    /// Sites a CIF states as partially occupied.
+    /// A frame lacks what a lattice is made from.
+    Frame(String),
+    /// Atoms a frame states as partially occupied.
     PartialOccupancy(Vec<String>),
     /// The box or the built structure refused.
     Core(String),
+    /// The basis is not one cell's sites: a site outside `[0, 1)`, or two
+    /// sites of one species on one position.
+    NotACell(String),
 }
 
 impl fmt::Display for LatticeError {
@@ -108,14 +115,15 @@ impl fmt::Display for LatticeError {
             Self::Species { site, species } => {
                 write!(f, "site {site:?}: species {species:?} is no element symbol")
             }
-            Self::Cif(why) => write!(f, "{why}"),
+            Self::Frame(why) => write!(f, "{why}"),
             Self::PartialOccupancy(sites) => write!(
                 f,
                 "site(s) {sites:?} have partial occupancy (< 1); a lattice places one atom \
-                 per site and cannot represent disorder. Resolve the disorder in the CIF \
-                 (keep one component at occupancy 1) before building"
+                 per site and cannot represent disorder. Resolve the disorder (keep one \
+                 component at occupancy 1) before building"
             ),
             Self::Core(why) => write!(f, "{why}"),
+            Self::NotACell(why) => write!(f, "the basis is not one unit cell: {why}"),
         }
     }
 }
@@ -257,8 +265,10 @@ impl Lattice {
 
     /// The full-cell lattice of an asymmetric unit: every symmetry image of
     /// every site in `group`, images on a special position collapsed within
-    /// `symprec` (fractional). Image `k` of site `s` is labelled `"s_k"` and
-    /// keeps the site's species, charge and fields.
+    /// `symprec` (fractional), and an image on an earlier site's image of the
+    /// same species dropped ([`SpaceGroup::expand_sites`]). Image `k` of site
+    /// `s` is labelled `"s_k"` and keeps the site's species, charge and
+    /// fields.
     ///
     /// # Errors
     ///
@@ -269,65 +279,57 @@ impl Lattice {
         group: &SpaceGroup,
         symprec: F,
     ) -> Result<Self, LatticeError> {
-        let basis = sites
-            .iter()
-            .flat_map(|site| {
-                group
-                    .equivalent_positions(site.frac, symprec)
-                    .into_iter()
-                    .enumerate()
-                    .map(move |(k, frac)| Site {
-                        label: format!("{}_{k}", site.label),
-                        frac,
-                        ..site.clone()
-                    })
+        let mut image_of_site = vec![0_usize; sites.len()];
+        let basis = group
+            .expand_sites(sites.iter().map(|site| (site.frac, &site.species)), symprec)
+            .into_iter()
+            .map(|(s, frac)| {
+                let k = image_of_site[s];
+                image_of_site[s] += 1;
+                Site {
+                    label: format!("{}_{k}", sites[s].label),
+                    frac,
+                    ..sites[s].clone()
+                }
             })
             .collect();
         Self::new(cell, basis)
     }
 
-    /// The full-cell lattice of a frame read from a CIF: the cell is the
-    /// frame's box, the asymmetric unit its `atoms` (label from `name`,
-    /// species from `element`, fractional coordinates from the box), the
-    /// space group the operator loop the reader keeps in `meta["symops"]`.
+    /// The lattice of a frame holding one unit cell, as any reader gives it
+    /// (a CIF's is expanded by its symmetry on read): the cell is the
+    /// frame's box, one site per `atoms` row at its fractional position,
+    /// species from `element`, label from `name` (the species without one).
     ///
     /// # Errors
     ///
-    /// [`LatticeError::Cif`] for a frame without a cell, operators, or the
-    /// `name` / `element` / coordinate columns; [`LatticeError::PartialOccupancy`]
-    /// for a site occupied less than fully — the lattice places one atom per
-    /// site, so a disordered structure would be built fully occupied.
-    pub fn from_cif(frame: &Frame, symprec: F) -> Result<Self, LatticeError> {
+    /// [`LatticeError::NoCell`] for a frame without a defined cell,
+    /// [`LatticeError::Frame`] for one without `atoms` positions or string
+    /// `element`s, and [`LatticeError::PartialOccupancy`] for an atom
+    /// occupied less than fully: a lattice places one atom per site, so a
+    /// disordered structure would be built fully occupied.
+    pub fn from_frame(frame: &Frame) -> Result<Self, LatticeError> {
         let cell = frame
             .simbox
             .clone()
             .filter(SimBox::is_cell_defined)
-            .ok_or_else(|| {
-                LatticeError::Cif(
-                    "the frame has no box with a cell (the CIF states no _cell_length_* / \
-                     _cell_angle_*); a lattice needs the unit cell"
-                        .into(),
-                )
-            })?;
-        let group = SpaceGroup::from_frame(frame).map_err(LatticeError::Cif)?;
+            .ok_or(LatticeError::NoCell)?;
         let atoms = frame
             .get(ATOMS)
-            .ok_or_else(|| LatticeError::Cif("the frame has no atoms block".into()))?;
-        let strings = |key: &str| -> Result<Vec<String>, LatticeError> {
-            let col = atoms
-                .get(key)
-                .and_then(|c| c.get::<String>())
-                .ok_or_else(|| LatticeError::Cif(format!("CIF atoms block lacks `{key}`")))?;
-            Ok(col.iter().cloned().collect())
+            .ok_or_else(|| LatticeError::Frame("the frame has no atoms block".into()))?;
+        let strings = |key: &str| -> Option<Vec<String>> {
+            Some(atoms.get(key)?.get::<String>()?.iter().cloned().collect())
         };
-        let names = strings(keys::NAME)?;
-        let species = strings(keys::ELEMENT)?;
+        let species = strings(keys::ELEMENT).ok_or_else(|| {
+            LatticeError::Frame(format!("the atoms block has no string `{}`", keys::ELEMENT))
+        })?;
+        let labels = strings(keys::NAME).unwrap_or_else(|| species.clone());
         if let Some(occupancy) = atoms.get(keys::OCCUPANCY).and_then(|c| c.get::<F>()) {
-            let partial: Vec<String> = names
+            let partial: Vec<String> = labels
                 .iter()
                 .zip(occupancy.iter())
                 .filter(|(_, occ)| **occ < 1.0 - OCCUPANCY_TOL)
-                .map(|(n, _)| n.clone())
+                .map(|(label, _)| label.clone())
                 .collect();
             if !partial.is_empty() {
                 return Err(LatticeError::PartialOccupancy(partial));
@@ -335,15 +337,15 @@ impl Lattice {
         }
         let xyz = frame
             .coords()
-            .map_err(|e| LatticeError::Cif(format!("CIF atoms coordinates: {e}")))?;
+            .map_err(|e| LatticeError::Frame(format!("atoms coordinates: {e}")))?;
         let frac = cell.to_frac(xyz.view());
-        let sites: Vec<Site> = names
+        let basis = labels
             .into_iter()
             .zip(species)
             .zip(frac.rows())
-            .map(|((name, element), f)| Site::new(name, element, [f[0], f[1], f[2]]))
+            .map(|((label, element), f)| Site::new(label, element, [f[0], f[1], f[2]]))
             .collect();
-        Self::from_spacegroup(cell, &sites, &group, symprec)
+        Self::new(cell, basis)
     }
 
     /// Tile the lattice and keep the atoms inside `region`.
@@ -436,6 +438,66 @@ impl Lattice {
         Ok(out)
     }
 
+    /// The crystal `repeats` cells make, as a frame: the atoms
+    /// [`build`](Self::build) tiles, on the [`supercell`](Self::supercell),
+    /// stating P1 ([`SpaceGroup::state_p1`]) — a crystal's unit cell, as the
+    /// CIF reader leaves a crystal file, so the CIF writer writes it as one.
+    ///
+    /// # Errors
+    ///
+    /// As [`build`](Self::build) with `repeats` alone, and
+    /// [`LatticeError::NotACell`] when the basis is not one cell's sites — a
+    /// site outside `[0, 1)` or two sites of one species on one position
+    /// (within [`CELL_SITE_TOLERANCE`]) — whose tiles would overlap, and
+    /// whose P1 statement a CIF reader would undo by wrapping and merging.
+    pub fn crystal(&self, repeats: [usize; 3]) -> Result<Frame, LatticeError> {
+        self.check_one_cell()?;
+        let mut frame = self
+            .build(None, Some(repeats))?
+            .to_frame()
+            .map_err(|e| LatticeError::Core(e.to_string()))?;
+        frame.simbox = Some(self.supercell(repeats)?);
+        SpaceGroup::state_p1(&mut frame);
+        Ok(frame)
+    }
+
+    /// That the basis is one cell's sites (see [`crystal`](Self::crystal)).
+    fn check_one_cell(&self) -> Result<(), LatticeError> {
+        let outside: Vec<&str> = self
+            .basis
+            .iter()
+            .filter(|site| {
+                site.frac
+                    .iter()
+                    .any(|&u| !(-FRAC_SLACK..1.0 - FRAC_SLACK).contains(&u))
+            })
+            .map(|site| site.label.as_str())
+            .collect();
+        if !outside.is_empty() {
+            return Err(LatticeError::NotACell(format!(
+                "site(s) {outside:?} lie outside [0, 1); wrap them into the cell"
+            )));
+        }
+        let p1 = SpaceGroup::from_hall("P 1").map_err(LatticeError::Core)?;
+        let images = p1.expand_sites(
+            self.basis
+                .iter()
+                .map(|site| (site.frac, site.species.as_str())),
+            CELL_SITE_TOLERANCE,
+        );
+        if images.len() < self.basis.len() {
+            let kept: BTreeSet<usize> = images.iter().map(|&(site, _)| site).collect();
+            let repeated: Vec<&str> = (0..self.basis.len())
+                .filter(|i| !kept.contains(i))
+                .map(|i| self.basis[i].label.as_str())
+                .collect();
+            return Err(LatticeError::NotACell(format!(
+                "site(s) {repeated:?} repeat another site of their species"
+            )));
+        }
+        Ok(())
+    }
+
     /// The field keys every site declares; an error naming the first site
     /// that lacks one another declares.
     fn shared_fields(&self) -> Result<BTreeSet<String>, LatticeError> {
@@ -513,6 +575,60 @@ mod tests {
     use crate::core::{Cuboid, Sphere};
 
     #[test]
+    fn a_crystal_is_its_cells_on_the_supercell_stating_p1() {
+        let salt = Lattice::rocksalt(5.64, "Na", "Cl").unwrap();
+        let crystal = salt.crystal([2, 1, 1]).unwrap();
+        assert_eq!(crystal.get(ATOMS).unwrap().n_rows(), Some(16));
+        assert_eq!(
+            crystal.simbox.as_ref().unwrap().matrix(),
+            salt.supercell([2, 1, 1]).unwrap().matrix()
+        );
+        assert_eq!(SpaceGroup::from_frame(&crystal).unwrap().order(), 1);
+        assert!(crystal.meta.get(keys::SPACE_GROUP).is_none());
+
+        // Written as a crystal and read back as the same 16-atom cell.
+        let text = crate::io::writer::capture(|sink| crate::io::write_cif(sink, &crystal)).unwrap();
+        assert!(text.contains("_atom_site_fract_x"), "{text}");
+        let back = crate::io::read_cif(text.as_bytes()).unwrap();
+        assert_eq!(back.get(ATOMS).unwrap().n_rows(), Some(16));
+        assert_eq!(SpaceGroup::from_frame(&back).unwrap().order(), 1);
+    }
+
+    /// A basis that is not one cell's sites — a site at 1.0 (the next cell's
+    /// 0.0), or one species twice on a position — would tile overlapping
+    /// atoms that a CIF reader merges; `crystal` refuses it, naming the site.
+    #[test]
+    fn a_crystal_refuses_a_basis_that_is_not_one_cell() {
+        let refused =
+            |basis: Vec<Site>| match Lattice::cubic(4.0, basis).unwrap().crystal([1, 1, 1]) {
+                Err(LatticeError::NotACell(why)) => why,
+                other => panic!("expected NotACell, got {other:?}"),
+            };
+        let why = refused(vec![
+            Site::new("Na0", "Na", [0.0; 3]),
+            Site::new("Na1", "Na", [1.0, 0.0, 0.0]),
+        ]);
+        assert!(why.contains("Na1") && why.contains("outside"), "{why}");
+        let why = refused(vec![
+            Site::new("Na0", "Na", [0.0; 3]),
+            Site::new("Na1", "Na", [0.0, 0.0, 0.0002]),
+        ]);
+        assert!(why.contains("Na1") && why.contains("repeat"), "{why}");
+
+        // two species on one position (a mixed site) and a site at -0.0 are one cell
+        let mixed = vec![
+            Site::new("Na0", "Na", [-0.0, 0.0, 0.0]),
+            Site::new("K0", "K", [0.0; 3]),
+        ];
+        assert!(
+            Lattice::cubic(4.0, mixed)
+                .unwrap()
+                .crystal([1, 1, 1])
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn repeats_tile_every_basis_site_of_every_cell() {
         let fcc = Lattice::fcc(3.52, "Ni").unwrap();
         let crystal = fcc.build(None, Some([2, 3, 1])).unwrap();
@@ -584,5 +700,76 @@ mod tests {
                 .unwrap();
         assert_eq!(lattice.basis().len(), 4);
         assert!(lattice.basis().iter().all(|s| s.label.starts_with("Cu_")));
+    }
+
+    /// A rock-salt cell as a reader gives it: Na at the origin, Cl at the
+    /// body centre of a 5.64 Å cube.
+    fn salt_frame() -> Frame {
+        let mut atoms = crate::core::Block::new();
+        atoms
+            .set_coords(ndarray::array![[0.0, 0.0, 0.0], [2.82, 2.82, 2.82]].view())
+            .unwrap();
+        for (key, values) in [(keys::ELEMENT, ["Na", "Cl"]), (keys::NAME, ["Na1", "Cl1"])] {
+            atoms
+                .insert(
+                    key,
+                    ndarray::Array1::from_vec(values.map(String::from).to_vec()).into_dyn(),
+                    None,
+                )
+                .unwrap();
+        }
+        let mut frame = Frame::new();
+        frame.insert(ATOMS, atoms);
+        frame.simbox = Some(Lattice::sc(5.64, "Na").unwrap().cell().clone());
+        frame
+    }
+
+    /// A frame's cell and atoms become the lattice: one site per atom, at
+    /// its fractional position, labelled by its name.
+    #[test]
+    fn a_frame_is_a_lattice_of_its_cell_and_atoms() {
+        let lattice = Lattice::from_frame(&salt_frame()).unwrap();
+        let basis = lattice.basis();
+        assert_eq!(basis.len(), 2);
+        assert_eq!(
+            (basis[1].label.as_str(), basis[1].species.as_str()),
+            ("Cl1", "Cl")
+        );
+        for k in 0..3 {
+            assert!((basis[1].frac[k] - 0.5).abs() < 1e-12);
+        }
+        assert_eq!(lattice.build(None, Some([2, 2, 2])).unwrap().n_atoms(), 16);
+    }
+
+    #[test]
+    fn a_frame_that_is_no_lattice_is_refused() {
+        let mut no_cell = salt_frame();
+        no_cell.simbox = None;
+        assert_eq!(
+            Lattice::from_frame(&no_cell).unwrap_err(),
+            LatticeError::NoCell
+        );
+
+        let mut no_species = salt_frame();
+        no_species.get_mut(ATOMS).unwrap().remove(keys::ELEMENT);
+        assert!(matches!(
+            Lattice::from_frame(&no_species).unwrap_err(),
+            LatticeError::Frame(why) if why.contains("element")
+        ));
+
+        let mut disordered = salt_frame();
+        disordered
+            .get_mut(ATOMS)
+            .unwrap()
+            .insert(
+                keys::OCCUPANCY,
+                ndarray::arr1(&[1.0 as F, 0.5]).into_dyn(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            Lattice::from_frame(&disordered).unwrap_err(),
+            LatticeError::PartialOccupancy(vec!["Cl1".into()])
+        );
     }
 }

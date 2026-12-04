@@ -369,3 +369,40 @@ class TestBuildCrystalRegion:
         lat = mp.builder.Lattice.sc(a=1.0, species="Cu")
         with pytest.raises(ValueError, match="repeats must be three positive integers"):
             lat.build(repeats=(0, 1, 1))
+
+
+class TestCrystalFrame:
+    """``Lattice.crystal``: whole cells as a frame that states P1, which the
+    CIF writer writes as a crystal and the reader reads back as that cell."""
+
+    def test_the_crystal_is_its_cells_on_the_supercell(self):
+        salt = mp.builder.Lattice.rocksalt(5.64, "Na", "Cl")
+        crystal = salt.crystal((2, 1, 1))
+        assert crystal["atoms"].n_rows == 16
+        np.testing.assert_allclose(crystal.box.matrix, salt.supercell((2, 1, 1)).matrix)
+        assert list(crystal.meta["symops"]) == ["x,y,z"]
+
+    def test_the_crystal_round_trips_through_cif_as_a_unit_cell(self, tmp_path):
+        crystal = mp.builder.Lattice.rocksalt(5.64, "Na", "Cl").crystal((1, 1, 1))
+        path = tmp_path / "salt.cif"
+        mp.io.write_cif(path, crystal)
+        text = path.read_text(encoding="utf-8")
+        assert "_atom_site_fract_x" in text
+        assert "_atom_site_Cartn_x" not in text
+        back = mp.io.read_cif(path)
+        assert back["atoms"].n_rows == 8
+        assert list(back.meta["symops"]) == ["x,y,z"]
+
+    def test_a_built_structure_alone_states_no_symmetry(self, tmp_path):
+        # build() is atoms only: nothing in it says they are whole cells.
+        frame = (
+            mp.builder.Lattice.rocksalt(5.64, "Na", "Cl")
+            .build(repeats=(1, 1, 1))
+            .to_frame()
+        )
+        assert "symops" not in frame.meta
+
+    @pytest.mark.parametrize("repeats", [(0, 1, 1), (1, -1, 1)])
+    def test_a_repeat_that_is_not_positive_is_refused(self, repeats):
+        with pytest.raises(ValueError, match="positive"):
+            mp.builder.Lattice.sc(1.0, "Ar").crystal(repeats)

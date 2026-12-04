@@ -19,9 +19,9 @@ each site's :meth:`~molpy.core.CoarseGrain.bead_members` are its group.
 Built on those, this module also holds:
 
 * crystals — :class:`Lattice` / :class:`Site` / :class:`SpaceGroup`
-  (a :class:`~molpy.Box` unit cell plus a basis; ``Lattice.from_cif`` expands
-  a :func:`molpy.io.read_cif` frame by its symmetry operators;
-  ``Lattice.build`` tiles it);
+  (a :class:`~molpy.Box` unit cell plus a basis; ``Lattice.from_frame``
+  takes a unit cell from any reader — :func:`molpy.io.read_cif` reads a
+  crystal as its unit cell; ``Lattice.build`` tiles it);
 * polymers — the generative-BigSMILES model: a :class:`Fragment` is one
   ported template with a weight per port, a :class:`StochasticObject` grows
   repeat-unit and end-group fragments to a size drawn from a :class:`ChainSize` (a

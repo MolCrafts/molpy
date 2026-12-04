@@ -498,39 +498,38 @@ P21C_OPS = ("x, y, z", "-x, y+1/2, -z+1/2", "-x, -y, -z", "x, -y+1/2, z+1/2")
 
 
 class TestCrystalSymmetryMeta:
-    """``read_cif`` keeps the symmetry operators and the space group; nothing
-    is expanded."""
+    """``read_cif`` reads a crystal as its unit cell, expanded by the file's
+    operators, and the frame then states P1."""
 
     def test_meta_keys_are_projected(self):
         assert mp.core.keys.SYMOPS == "symops"
         assert mp.core.keys.SPACE_GROUP == "space_group"
 
-    def test_read_cif_keeps_symops_as_a_sequence_of_str(self, tmp_path):
+    def test_read_cif_reads_the_unit_cell(self, tmp_path):
         path = tmp_path / "p21c.cif"
         path.write_text(P21C_CIF, encoding="utf-8")
         frame = mp.io.read_cif(path)
+        assert frame["atoms"].n_rows == 4
         symops = frame.meta["symops"]
         assert isinstance(symops, tuple)
-        assert all(isinstance(op, str) for op in symops)
-        assert symops == P21C_OPS
-        assert frame.meta["space_group"] == "P 21/c"
-        assert frame["atoms"].n_rows == 1
+        assert symops == ("x,y,z",)
+        assert "space_group" not in frame.meta
 
-    def test_symmetry_round_trips_through_write_cif(self, tmp_path):
+    def test_the_unit_cell_round_trips_through_write_cif(self, tmp_path):
         frame = mp.io.read_cif(mp.io.Text(P21C_CIF))
         out = tmp_path / "back.cif"
         mp.io.write_cif(out, frame)
         back = mp.io.read_cif(out)
-        assert back.meta["symops"] == P21C_OPS
-        assert back.meta["space_group"] == "P 21/c"
+        assert back["atoms"].n_rows == 4
+        assert back.meta["symops"] == ("x,y,z",)
 
     def test_symops_set_from_python_are_written(self):
         frame = mp.io.read_cif(mp.io.Text(P21C_CIF))
         frame.meta["symops"] = ["x,y,z", "-x,-y,-z"]
         frame.meta["space_group"] = "P -1"
-        back = mp.io.read_cif(mp.io.Text(capture(mp.io.write_cif, frame)))
-        assert back.meta["symops"] == ("x,y,z", "-x,-y,-z")
-        assert back.meta["space_group"] == "P -1"
+        text = capture(mp.io.write_cif, frame)
+        assert "_space_group_name_H-M_alt 'P -1'" in text
+        assert "-x,-y,-z" in text
 
     def test_malformed_symops_are_refused_on_write(self):
         frame = mp.io.read_cif(mp.io.Text(P21C_CIF))
