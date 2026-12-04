@@ -27,7 +27,7 @@ are implementation modules, outside `mp.builder.__all__`.
 | `mp.io.bigsmiles.read_bigsmiles` | `read_bigsmiles(text).to_system()`: the same model from one generative-BigSMILES string (sizes in heavy-atom mass) | Writing an ensemble as notation |
 | `CarbonTubeBuilder` | `CarbonTubeBuilder(n, m, ...)` → `.build()` `Frame` + `.cell()` box | Zigzag, armchair, and chiral nanotubes |
 | `GrapheneBuilder` | `GrapheneBuilder(nx, ny, ...)` → `.build()` `Frame` + `.cell()` box | Rectangular graphene honeycomb sheet |
-| `Lattice` / `Site` / `SpaceGroup` | `Lattice(box, basis)`: a `mp.Box` unit cell (lattice vectors are the columns of `box.h`) plus basis sites in fractional coordinates; `Lattice.from_cif(frame)` expands a CIF's asymmetric unit by the operators `read_cif` keeps; `.build(region, repeats=...)` tiles it | Crystals |
+| `Lattice` / `Site` / `SpaceGroup` | `Lattice(box, basis)`: a `mp.Box` unit cell (lattice vectors are the columns of `box.h`) plus basis sites in fractional coordinates; `Lattice.from_frame(frame)` takes a reader's unit cell (`read_cif` expands a CIF crystal by its operators); `.build(region, repeats=...)` tiles it; `.crystal(repeats)` is the tiled cells as a `Frame` on `.supercell(repeats)`, stating P1 (written by `write_cif` as a crystal CIF) | Crystals |
 | `mp.core.Cuboid` / `mp.core.Sphere` / `mp.core.HalfSpace` / `mp.core.Region` | Native geometric regions in `mp.core`, with `mask(block)` | Selecting a volume, clipping a crystal |
 | `DrudeBuilder` / `Tip4pBuilder` | Virtual-site augmentation (Drude parameters: `DrudeBuilder().polarizability`) | Polarizable / 4-site models |
 | `AmberPolymerBuilder` | `AmberPolymerBuilder(library, cuts, parameter_set="gaff2").assemble(sites)` → `AmberBuildResult` (`chain`, `forcefield`, prmtop / inpcrd paths): antechamber (once, `-fo ac`) + parmchk2 on each oligomer, prepgen per residue, tleap `sequence` over a linear site graph; needs AmberTools | GAFF / GAFF2 polymer chains; `forcefield` merges with a natively typed (`GaffTypifier`) small molecule's |
@@ -129,14 +129,11 @@ box = nickel.supercell((2, 2, 2))  # the tile's simulation cell
 ```
 
 A CIF lists the asymmetric unit and the space group's operators.
-`mp.io.read_cif` keeps the operators verbatim in `frame.meta["symops"]`
-(`mp.core.keys.SYMOPS`) and the Hermann–Mauguin symbol in
-`frame.meta["space_group"]` (`mp.core.keys.SPACE_GROUP`), each only when the
-file states it. `Lattice.from_cif` builds the whole conventional cell from
-that frame: the cell is `frame.box`, each atom of the `atoms` block is a site
-(label from `name`, species from `element`), and every symmetry image is a
-basis site labelled `"<name>_<k>"`. Images on a special position collapse
-within `symprec`.
+`mp.io.read_cif` expands every site by them and returns the whole
+conventional cell, each image a copy of its site's row, stating P1
+(`frame.meta["symops"] == ("x,y,z",)`). `Lattice.from_frame` makes any
+reader's unit cell a lattice: the cell is `frame.box`, each atom of the
+`atoms` block is a site (label from `name`, species from `element`).
 
 ```python
 cif = """data_NaCl
@@ -162,22 +159,22 @@ Na1 Na 0.0 0.0 0.0
 Cl1 Cl 0.5 0.5 0.5
 """  # rock salt: the face-centring translations give the 8-site cell
 frame = mp.io.read_cif(mp.io.Text(cif))
-salt = Lattice.from_cif(frame)
+salt = Lattice.from_frame(frame)
 assert len(salt.basis) == 8
 structure = salt.build(repeats=(4, 4, 4))
 frame = structure.to_frame()
 frame.box = salt.supercell((4, 4, 4))
 ```
 
-`from_cif` refuses a frame it would have to guess about. With no box, or no
-`symops` because the file has no operator loop, it raises `ValueError` naming
-what is missing rather than assume P1; list `x,y,z` in the file for a P1
-structure. A partially occupied site (an `occupancy` below 1) is rejected
-too, because a lattice places one atom per site: resolve the disorder in the
-file first.
+`from_frame` raises `ValueError` naming what is missing for a frame with no
+cell or no `element`. A partially occupied atom (an `occupancy` below 1) is
+rejected too, because a lattice places one atom per site: resolve the
+disorder first.
 
-Without a CIF, give the cell, the asymmetric unit and a `SpaceGroup`, from an
-explicit operator list or closed from generators:
+Without a CIF, give the cell, the asymmetric unit and a `SpaceGroup`: from an
+explicit operator list, closed from generators, or by its Hall symbol or name
+(`from_hall`, `from_name`, in the standard setting unless the name states
+another):
 
 ```python
 from molpy.builder import Site, SpaceGroup
@@ -186,6 +183,7 @@ fm3m = SpaceGroup.from_generators(
     ["x+1/2,y+1/2,z", "x+1/2,y,z+1/2", "-x,-y,z", "-x,y,-z", "z,x,y", "y,x,-z", "-x,-y,-z"]
 )
 assert fm3m.order == 192
+assert SpaceGroup.from_name("F m -3 m").order == fm3m.order
 salt = Lattice.from_spacegroup(
     mp.Box(mp.core.Cell.lengths([5.64] * 3)),
     [Site("Na1", "Na", (0.0, 0.0, 0.0)), Site("Cl1", "Cl", (0.5, 0.5, 0.5))],

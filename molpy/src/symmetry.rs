@@ -6,6 +6,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::core::frame::PyFrame;
+use crate::core::simbox::PyBox;
 
 /// One space-group operator ``x' = R x + t`` on fractional coordinates.
 #[pyclass(module = "molpy.builder", name = "SymOp", frozen, skip_from_py_object)]
@@ -33,13 +34,14 @@ impl PySymOp {
     /// The ``(3, 3)`` rotation / reflection.
     #[getter]
     fn rotation<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
-        ndarray::Array2::from_shape_fn((3, 3), |(i, j)| self.inner.rotation[i][j]).into_pyarray(py)
+        ndarray::Array2::from_shape_fn((3, 3), |(i, j)| self.inner.rotation()[i][j])
+            .into_pyarray(py)
     }
 
     /// The ``(3,)`` translation, each component in ``[0, 1)``.
     #[getter]
     fn translation<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
-        self.inner.translation.to_vec().into_pyarray(py)
+        self.inner.translation().to_vec().into_pyarray(py)
     }
 }
 
@@ -79,14 +81,52 @@ impl PySpaceGroup {
         })
     }
 
-    /// The group a CIF frame's ``symops`` meta states (``mp.io.read_cif``
-    /// keeps the file's operator loop there).
+    /// The group a Hall symbol (``"-P 2ybc"``, ``"F 4d 2 3 -1d"``)
+    /// generates.
     ///
     /// Raises
     /// ------
     /// ValueError
-    ///     A frame without ``symops`` (a CIF without an operator loop is not
-    ///     taken to be P1), or a triplet that does not parse.
+    ///     A symbol that does not parse, the part named.
+    #[staticmethod]
+    fn from_hall(symbol: &str) -> PyResult<Self> {
+        Ok(Self {
+            inner: SpaceGroup::from_hall(symbol).map_err(PyValueError::new_err)?,
+        })
+    }
+
+    /// The group a Hermann–Mauguin symbol or International Tables number
+    /// names, in the setting it states (``"P 21/c"``, ``"P 21/n"``,
+    /// ``"F d -3 m :2"``, ``"R -3 :H"``, ``"227"``).
+    ///
+    /// Without a stated choice the standard setting is taken (origin choice
+    /// 1); an R lattice is on rhombohedral axes when ``cell`` has three equal
+    /// angles other than 120°, hexagonal otherwise.
+    ///
+    /// Raises
+    /// ------
+    /// ValueError
+    ///     A name no setting of the 230 groups has, or a choice the group
+    ///     does not offer.
+    #[staticmethod]
+    #[pyo3(signature = (name, cell=None))]
+    fn from_name(name: &str, cell: Option<PyRef<'_, PyBox>>) -> PyResult<Self> {
+        Ok(Self {
+            inner: SpaceGroup::from_name(name, cell.as_deref().map(|b| &b.inner))
+                .map_err(PyValueError::new_err)?,
+        })
+    }
+
+    /// The group a frame's meta states: its ``symops`` operator list, else
+    /// its ``space_group`` symbol (resolved against the frame's box) — what
+    /// ``mp.io.read_cif`` and ``mp.io.read_pdb`` record. A crystal
+    /// ``read_cif`` read as its unit cell states P1.
+    ///
+    /// Raises
+    /// ------
+    /// ValueError
+    ///     A frame stating neither (no symmetry is not taken to be P1), a
+    ///     triplet that does not parse, or a symbol no setting has.
     #[staticmethod]
     fn from_frame(frame: &PyFrame) -> PyResult<Self> {
         let inner = frame.with_frame(SpaceGroup::from_frame)?;

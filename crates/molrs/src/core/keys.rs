@@ -70,18 +70,21 @@ meta_keys! {
     /// and writer (`io::lammps::molecule`) accept only `real` and `metal`.
     pub const UNITS: &str = "units";
     /// Frame meta key: the crystal's symmetry operators, a JSON array of the
-    /// file's operator triplets (`["x,y,z", "-x,y+1/2,-z+1/2", …]`), verbatim
-    /// and in file order.
+    /// file's operator triplets (`["x,y,z", "-x,y+1/2,-z+1/2", …]`), in file
+    /// order.
     ///
-    /// The CIF reader writes it from the `_symmetry_equiv_pos_as_xyz` /
+    /// The CIF reader reads it from the `_symmetry_equiv_pos_as_xyz` /
     /// `_space_group_symop_operation_xyz` loop and its writer emits it back.
-    /// molrs stores the operators only: the atoms are the asymmetric unit the
-    /// file lists, and no reader expands them.
+    /// A crystal (fractional sites) is expanded by it on read
+    /// ([`SpaceGroup::expand_frame`](crate::core::SpaceGroup::expand_frame)),
+    /// after which the frame holds the unit cell and states `["x,y,z"]`; a
+    /// Cartesian model keeps the file's operators verbatim.
     pub const SYMOPS: &str = "symops";
     /// Frame meta key: the Hermann–Mauguin space-group symbol as the file
     /// spells it (`"P 21/c"`), a string. Written by the CIF reader (the
     /// `_space_group_name_H-M_alt` / `_symmetry_space_group_name_H-M` tags,
-    /// emitted back by its writer) and by the PDB reader (`CRYST1`).
+    /// emitted back by its writer) and by the PDB reader (`CRYST1`). A CIF
+    /// crystal read as its unit cell states P1 and carries none.
     pub const SPACE_GROUP: &str = "space_group";
 }
 

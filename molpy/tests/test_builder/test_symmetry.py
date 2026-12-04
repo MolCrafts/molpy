@@ -54,6 +54,43 @@ def fm3m():
     return mp.builder.SpaceGroup.from_generators(FM3M_GENERATORS)
 
 
+class TestNamedGroups:
+    def test_a_hall_symbol_gives_the_same_group_as_its_generators(self):
+        hall = mp.builder.SpaceGroup.from_hall("-F 4 2 3")
+        assert (
+            hall.order == mp.builder.SpaceGroup.from_generators(FM3M_GENERATORS).order
+        )
+
+    @pytest.mark.parametrize(
+        ("name", "order"),
+        [
+            ("P 21/c", 4),
+            ("P21/n", 4),
+            ("F m -3 m", 192),
+            ("F d -3 m :2", 192),
+            ("227", 192),
+        ],
+    )
+    def test_a_name_gives_the_group_of_its_setting(self, name, order):
+        assert mp.builder.SpaceGroup.from_name(name).order == order
+
+    def test_an_r_lattice_takes_its_axes_from_the_cell(self):
+        rhombohedral = mp.Box.from_lengths_angles([5.0, 5.0, 5.0], [80.0, 80.0, 80.0])
+        assert mp.builder.SpaceGroup.from_name("R -3", rhombohedral).order == 6
+        assert mp.builder.SpaceGroup.from_name("R -3").order == 18
+
+    def test_an_unknown_name_is_refused(self):
+        with pytest.raises(ValueError, match="no space group"):
+            mp.builder.SpaceGroup.from_name("Q 42")
+
+    def test_a_frame_states_its_group_by_operators_or_symbol(self):
+        frame = mp.Frame()
+        with pytest.raises(ValueError, match="P1"):
+            mp.builder.SpaceGroup.from_frame(frame)
+        frame.meta["space_group"] = "P 21/c"
+        assert mp.builder.SpaceGroup.from_frame(frame).order == 4
+
+
 class TestEquivalentPositions:
     def test_general_position_has_full_multiplicity(self, fm3m):
         assert len(fm3m.equivalent_positions([0.13, 0.27, 0.41])) == 192
