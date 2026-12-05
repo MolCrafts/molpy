@@ -55,15 +55,16 @@ pub use point_sets::{
     samples_per_atom,
 };
 pub use pores::{PoreLabels, gradient_normals, label_pores, majority_classes, vertex_pores};
+pub(crate) use solvent::species_of;
 pub use solvent::{SolventField, SolventSurface, atom_radii};
 
 /// A thrown JS `Error` with `message`.
-fn js_error(message: impl std::fmt::Display) -> JsValue {
+pub(crate) fn js_error(message: impl std::fmt::Display) -> JsValue {
     js_sys::Error::new(&message.to_string()).into()
 }
 
 /// The flat `[x0, y0, z0, …]` array `flat` viewed as `N × 3`, no copy.
-fn rows<'a>(op: &str, flat: &'a [F]) -> Result<ArrayView2<'a, F>, JsValue> {
+pub(crate) fn rows<'a>(op: &str, flat: &'a [F]) -> Result<ArrayView2<'a, F>, JsValue> {
     if !flat.len().is_multiple_of(3) {
         return Err(js_error(format!(
             "{op}: {} coordinates are not xyz triples",

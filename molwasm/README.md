@@ -268,10 +268,46 @@ bond then names the lattice image it reaches. `imagePairs(frame, cutoff)`
 is that search on its own: every pair within the cutoff through every image,
 with `i()`, `j()`, `images()`, `disp()` and `distance()`.
 
-`boundaryPartners(cluster, a, b, min, max)` is VESTA's boundary mode 2: for
+`rule.bondFrame(frame, skipOriginSentinels, unknownSpecies, useCell)`
+returns a new frame whose `bonds` block holds the perceived bonds as frame
+rows (`atomi`/`atomj`, plus the `bondImageKeys()` columns for a bond
+through an image the minimum image misses). It leaves out atoms parked at
+the origin when more than one sits there (if asked), bonds atoms with
+atomic number 0 as `unknownSpecies` or leaves them out, and searches
+through the box only when `useCell` is true and the positions are wrapped
+`x`/`y`/`z` (unwrapped `xu`/`yu`/`zu` always search with free boundaries).
+
+`withBoundaryPartners(cluster, a, b, min, max)` is VESTA's boundary mode 2:
 every atom of species `a[k]` in a drawing-boundary cluster (e.g. the output
-of `cellWithBoundary`), the lattice images of its `b[k]` partners the
-cluster lacks — `sources()` (the atom each copy images) and `positions()`.
+of `cellWithBoundary`) gains the lattice images of its `b[k]` partners the
+cluster lacks, appended as atom rows that repeat their source row's columns
+at the image position.
+
+### Coordination polyhedra (`molrs::perceive::coordination_polyhedra`)
+
+`coordinationPolyhedra(xyz, atomicNumbers, a, b, min, max, centreRows)`
+finds VESTA-style coordination polyhedra in free space;
+`coordinationPolyhedraInCell(..., box)` searches through the box's periodic
+axes. Positions are a flat `Float64Array` of xyz triples (Å), species one
+atomic number per atom (`Uint8Array`, 0 = unknown, matching no window). Window
+`k` is directed: an atom of species `a[k]` is a centre, each atom of species
+`b[k]` within `[min[k], max[k]]` Å a ligand. Only rows below `centreRows` may
+be centres; later rows serve only as ligands.
+
+```js
+const polyhedra = coordinationPolyhedraInCell(
+  xyz, atomicNumbers, ["Ti"], ["O"], [0], [2.3], atomCount, box);
+polyhedra.count;
+polyhedra.center(k);     // atom row of the centre
+polyhedra.vertices(k);   // Float64Array xyz, unwrapped around the centre
+polyhedra.triangles(k);  // Uint32Array faces (indices into the vertices)
+polyhedra.edges(k);      // Uint32Array outline edges (no face diagonals)
+```
+
+Ligands are placed around their centre by the minimum image, or through every
+lattice image in a cell too thin for one (cubic SrTiO3: each O is a vertex
+twice). Faces are the convex hull of the ligands, or a flat fan for coplanar
+ligands; a centre with fewer than three, or collinear, ligands has none.
 
 ### Secondary structure (`molrs::perceive::dssp`, `zhang_skolnick`)
 

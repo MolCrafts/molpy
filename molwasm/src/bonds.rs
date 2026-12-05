@@ -13,10 +13,11 @@
 //! bonds.i(); bonds.j();                 // Uint32Array endpoints
 //! bonds.images();                       // Int32Array xyz triples, or undefined
 //! const tio = BondPerception.pairWindows(["Ti"], ["O"], [1.8], [2.1]);
+//! const bonded = tio.bondFrame(frame, true, undefined, true); // a new Frame
 //! ```
 
 use molrs::core::Element;
-use molrs::perceive::{BondRule, PairWindow};
+use molrs::perceive::{BondRule, FrameBonding, IMAGE_KEYS, PairWindow};
 use wasm_bindgen::prelude::*;
 
 use crate::core::frame::Frame;
@@ -83,10 +84,59 @@ impl BondPerception {
                 .map_err(js)
         })
     }
+
+    /// `frame` with its `bonds` block replaced by the bonds among its atoms
+    /// (`atomi`/`atomj` frame rows, plus the [`bondImageKeys`] columns when
+    /// a bond goes through an image the minimum image misses); every other
+    /// block, the metadata and the box are kept, and a frame without any
+    /// bond has no `bonds` block.
+    ///
+    /// `skipOriginSentinels` leaves out atoms parked at the origin when more
+    /// than one sits there (unplaced molecules of a packer). An atom with
+    /// atomic number 0 bonds as `unknownSpecies` (a symbol), or takes no
+    /// part when it is `undefined`. `useCell` searches through the box along
+    /// its periodic axes; unwrapped `xu`/`yu`/`zu` positions are always
+    /// searched with free boundaries.
+    ///
+    /// @throws when the frame has no atoms or coordinates, the rule needs
+    /// species and `atomic_number` is missing or invalid, or
+    /// `unknownSpecies` is no element.
+    #[wasm_bindgen(js_name = bondFrame)]
+    pub fn bond_frame(
+        &self,
+        frame: &Frame,
+        skip_origin_sentinels: bool,
+        unknown_species: Option<String>,
+        use_cell: bool,
+    ) -> Result<Frame, JsValue> {
+        let unknown_species = unknown_species
+            .map(|s| {
+                Element::by_symbol(&s).ok_or_else(|| js(format!("bondFrame: '{s}' is no element")))
+            })
+            .transpose()?;
+        let how = FrameBonding {
+            skip_origin_sentinels,
+            unknown_species,
+            use_cell,
+        };
+        let bonded = frame.with_frame(|f| {
+            self.inner
+                .bond_frame(f, &how)
+                .map_err(|e| js(format!("bondFrame: {e}")))
+        })?;
+        Frame::from_rs(bonded)
+    }
+}
+
+/// The bonds-block columns `bondFrame` writes the lattice image of `atomj`
+/// into: the bond runs from `r_i` to `r_j + H·image`.
+#[wasm_bindgen(js_name = bondImageKeys)]
+pub fn bond_image_keys() -> Vec<String> {
+    IMAGE_KEYS.iter().map(|k| k.to_string()).collect()
 }
 
 /// Windows `k` from symbols `a[k]`, `b[k]` and range `[min[k], max[k]]`.
-fn pair_windows(
+pub(crate) fn pair_windows(
     op: &str,
     a: &[String],
     b: &[String],
@@ -153,61 +203,30 @@ impl PerceivedBonds {
     }
 }
 
-/// Partner copies a drawing-boundary cluster lacks
-/// (`molrs::perceive::boundary_partners`).
-#[wasm_bindgen]
-#[derive(Debug, Clone)]
-pub struct BoundaryPartners {
-    inner: molrs::perceive::BoundaryPartners,
-}
-
-#[wasm_bindgen]
-impl BoundaryPartners {
-    /// Number of copies.
-    #[wasm_bindgen(getter)]
-    pub fn count(&self) -> usize {
-        self.inner.source.len()
-    }
-
-    /// The atom row each copy is an image of.
-    pub fn sources(&self) -> Vec<u32> {
-        self.inner.source.iter().map(|&v| v as u32).collect()
-    }
-
-    /// Each copy's position, xyz triples (Å).
-    pub fn positions(&self) -> Vec<f64> {
-        self.inner.position.iter().flatten().copied().collect()
-    }
-}
-
-/// VESTA boundary mode 2: for every centre atom of the cluster `frame`
-/// (positions, `atomic_number`, and the cell of its box), the lattice
-/// images of its partners the cluster lacks. Window `k` is directed: an atom
-/// of species `a[k]` gains each image of an atom of species `b[k]` at a
-/// distance in `[min[k], max[k]]` Å.
+/// VESTA boundary mode 2: the cluster `frame` (positions, `atomic_number`,
+/// and the cell of its box) with the lattice images of its centres'
+/// partners that it lacks appended as atom rows; each copy repeats every
+/// column of its source row at its new position. Window `k` is directed:
+/// an atom of species `a[k]` gains each image of an atom of species `b[k]`
+/// at a distance in `[min[k], max[k]]` Å. Atoms with atomic number 0 take
+/// no part; a frame without a box comes back unchanged.
 ///
-/// @throws when the frame has no box, positions or valid `atomic_number`,
-/// the lists differ in length, or a symbol is no element.
-#[wasm_bindgen(js_name = boundaryPartners)]
-pub fn boundary_partners(
+/// @throws when the frame has no positions or valid `atomic_number`, the
+/// lists differ in length, or a symbol is no element.
+#[wasm_bindgen(js_name = withBoundaryPartners)]
+pub fn with_boundary_partners(
     frame: &Frame,
     a: Vec<String>,
     b: Vec<String>,
     min: &[f64],
     max: &[f64],
-) -> Result<BoundaryPartners, JsValue> {
-    let windows = pair_windows("boundaryPartners", &a, &b, min, max)?;
-    frame.with_frame(|f| {
-        let simbox = f
-            .simbox
-            .as_ref()
-            .ok_or_else(|| js("boundaryPartners: the frame has no box"))?;
-        let positions = f.coords().map_err(js)?;
-        let species = Element::species(f).map_err(js)?;
-        molrs::perceive::boundary_partners(simbox, positions.view(), &species, &windows)
-            .map(|inner| BoundaryPartners { inner })
-            .map_err(js)
-    })
+) -> Result<Frame, JsValue> {
+    let windows = pair_windows("withBoundaryPartners", &a, &b, min, max)?;
+    let grown = frame.with_frame(|f| {
+        molrs::perceive::with_boundary_partners(f, &windows)
+            .map_err(|e| js(format!("withBoundaryPartners: {e}")))
+    })?;
+    Frame::from_rs(grown)
 }
 
 #[cfg(test)]
@@ -261,13 +280,34 @@ mod tests {
         assert_eq!(bonds.images(), Some(vec![0, 0, 0, 1, 0, 0]));
     }
 
+    fn column(frame: &Frame, block: &str, key: &str) -> Option<Vec<f64>> {
+        frame
+            .with_frame(|f| {
+                let Some(c) = f.get(block).and_then(|b| b.get(key)) else {
+                    return Ok(None);
+                };
+                let floats = c.get::<f64>().map(|a| a.iter().copied().collect());
+                let uints = || {
+                    c.get::<u64>()
+                        .map(|a| a.iter().map(|&v| v as f64).collect())
+                };
+                let ints = || {
+                    c.get::<i32>()
+                        .map(|a| a.iter().map(|&v| f64::from(v)).collect())
+                };
+                Ok(floats.or_else(uints).or_else(ints))
+            })
+            .unwrap()
+    }
+
     #[wasm_bindgen_test]
-    fn a_cluster_centre_gains_the_partner_across_its_boundary() {
+    fn a_cluster_centre_gains_the_partner_across_its_boundary_as_a_row() {
         // Ti at x = 1.95 and O at x = 0 in a 3.9 Å cell, free on every axis:
-        // the O image at x = 3.9 is the Ti's missing partner.
+        // the O image at x = 3.9 is the Ti's missing partner, appended as
+        // row 2.
         let bx = SimBox::new(Cell::Lengths([3.9; 3]), [0.0; 3], [false; 3]).unwrap();
         let cluster = frame(vec![1.95, 0.0], vec![22, 8], Some(bx));
-        let partners = boundary_partners(
+        let grown = with_boundary_partners(
             &cluster,
             vec!["Ti".into()],
             vec!["O".into()],
@@ -275,9 +315,49 @@ mod tests {
             &[2.0],
         )
         .unwrap();
-        assert_eq!(partners.sources(), [1]);
-        let p = partners.positions();
-        assert!((p[0] - 3.9).abs() < 1e-9 && (p[1] - 1.95).abs() < 1e-9);
+        let x = column(&grown, "atoms", "x").unwrap();
+        let expected = [1.95, 0.0, 3.9];
+        assert_eq!(x.len(), 3);
+        assert!(x.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-9));
+        assert_eq!(
+            column(&grown, "atoms", "atomic_number"),
+            Some(vec![22.0, 8.0, 8.0])
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn bond_frame_writes_the_bonds_block_and_its_images() {
+        // As above but periodic: the Ti bonds the O and the O's image.
+        let bx = SimBox::new(Cell::Lengths([3.9; 3]), [0.0; 3], [true; 3]).unwrap();
+        let rule =
+            BondPerception::pair_windows(vec!["Ti".into()], vec!["O".into()], &[0.0], &[2.0])
+                .unwrap();
+        let input = frame(vec![1.95, 0.0], vec![22, 8], Some(bx));
+        let bonded = rule.bond_frame(&input, false, None, true).unwrap();
+        assert_eq!(column(&bonded, "bonds", "atomi"), Some(vec![0.0, 0.0]));
+        assert_eq!(column(&bonded, "bonds", "atomj"), Some(vec![1.0, 1.0]));
+        let keys = bond_image_keys();
+        assert_eq!(keys, ["image_a", "image_b", "image_c"]);
+        assert_eq!(column(&bonded, "bonds", &keys[0]), Some(vec![0.0, 1.0]));
+        // Without the cell the pair is 1.95 Å apart once.
+        let free = rule.bond_frame(&input, false, None, false).unwrap();
+        assert_eq!(column(&free, "bonds", "atomi"), Some(vec![0.0]));
+    }
+
+    #[wasm_bindgen_test]
+    fn bond_frame_bonds_unknown_atoms_as_the_named_species() {
+        let input = frame(vec![0.0, 1.54], vec![6, 0], None);
+        let rule = BondPerception::covalent(1.2);
+        let left_out = rule.bond_frame(&input, false, None, true).unwrap();
+        assert_eq!(column(&left_out, "bonds", "atomi"), None);
+        let as_carbon = rule
+            .bond_frame(&input, false, Some("C".into()), true)
+            .unwrap();
+        assert_eq!(column(&as_carbon, "bonds", "atomj"), Some(vec![1.0]));
+        assert!(
+            rule.bond_frame(&input, false, Some("Xx".into()), true)
+                .is_err()
+        );
     }
 
     #[wasm_bindgen_test]

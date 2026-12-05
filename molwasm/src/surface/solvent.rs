@@ -40,7 +40,7 @@ fn radius_set_of(op: &str, set: &str) -> Result<RadiusSet, JsValue> {
 }
 
 /// Species per atom from atomic numbers: 0 is an unknown species (`None`).
-fn species_of(op: &str, atomic_numbers: &[u8]) -> Result<Vec<Option<Element>>, JsValue> {
+pub(crate) fn species_of(op: &str, atomic_numbers: &[u8]) -> Result<Vec<Option<Element>>, JsValue> {
     atomic_numbers
         .iter()
         .map(|&z| match z {

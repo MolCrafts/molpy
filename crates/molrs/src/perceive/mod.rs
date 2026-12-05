@@ -64,6 +64,7 @@ mod aromaticity;
 mod bcc_bond_class;
 mod bond_order;
 mod bonds;
+mod coordination;
 mod equivalence;
 mod hybridization;
 mod hydrogens;
@@ -89,8 +90,10 @@ pub use aromaticity::assign_aromaticity;
 pub use bcc_bond_class::{BondOrderSource, assign_bcc_bond_types};
 pub use bond_order::{assign_bond_orders, perceive_bond_orders};
 pub use bonds::{
-    BondPerception, BondRule, BoundaryPartners, PairWindow, PerceivedBonds, boundary_partners,
+    BondPerception, BondRule, BoundaryPartners, FrameBonding, IMAGE_KEYS, PairWindow,
+    PerceivedBonds, boundary_partners, with_boundary_partners,
 };
+pub use coordination::{Polyhedron, coordination_polyhedra};
 pub use equivalence::{
     EquivalenceClasses, EquivalenceLevel, EquivalenceOptions, assign_equivalence_classes,
     perceive_equivalence_classes,

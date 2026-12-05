@@ -9,10 +9,13 @@
 
 use std::collections::HashSet;
 
-use crate::core::{Cell, Element, MolRsError, SimBox, image_pairs};
+use ndarray::Array1;
+
+use crate::core::{Cell, Element, Frame, MolRsError, SimBox, image_pairs};
 use crate::op::{F, Fnx3View};
 
 use super::PairWindow;
+use super::frame::{coordinates, species_of};
 
 /// Two positions closer than this (Å) are one site.
 const SAME_SITE: F = 1e-3;
@@ -69,9 +72,9 @@ pub fn boundary_partners(
 
     let row = |i: usize| -> [F; 3] { std::array::from_fn(|k| positions[[i, k]]) };
     let window_of = |centre: usize, partner: usize, d: F| {
-        windows.iter().position(|w| {
-            w.a == species[centre] && w.b == species[partner] && d >= w.min && d <= w.max
-        })
+        windows
+            .iter()
+            .position(|w| w.reaches(species[centre], species[partner], d))
     };
     let mut found: Vec<(CopyKey, [F; 3])> = Vec::new();
     for p in pairs
@@ -102,6 +105,63 @@ pub fn boundary_partners(
         }
     }
     Ok(partners)
+}
+
+/// `frame` with the [`boundary_partners`] of its atoms appended as atom
+/// rows: copy `k` repeats every column of its source row, moved to its
+/// position. Every other block, the metadata and the box are kept; a frame
+/// without a box, or without any copy to add, comes back unchanged.
+///
+/// Species come from `atomic_number`, or the `element` symbols without it;
+/// an atom of unknown species (atomic number 0, or a symbol that is no
+/// element) takes no part. Positions are `x`/`y`/`z`, or `xu`/`yu`/`zu` without them, and the
+/// copies' positions go into the same keys.
+///
+/// # Errors
+///
+/// [`MolRsError::Validation`] when the frame has no atoms, no coordinates
+/// or neither an `atomic_number` nor an `element` column, a number is no
+/// element, or as
+/// [`boundary_partners`].
+pub fn with_boundary_partners(frame: &Frame, windows: &[PairWindow]) -> Result<Frame, MolRsError> {
+    let Some(simbox) = frame.simbox.as_ref() else {
+        return Ok(frame.clone());
+    };
+    let atoms = frame
+        .get("atoms")
+        .ok_or_else(|| MolRsError::validation("the frame has no atoms block"))?;
+    let (positions, names) = coordinates(atoms)?;
+    let species = species_of(atoms, None)?;
+    let kept: Vec<usize> = (0..species.len())
+        .filter(|&i| species[i].is_some())
+        .collect();
+    let subset = positions.select(ndarray::Axis(0), &kept);
+    let kept_species: Vec<Element> = kept.iter().filter_map(|&i| species[i]).collect();
+    let partners = boundary_partners(simbox, subset.view(), &kept_species, windows)?;
+    if partners.source.is_empty() {
+        return Ok(frame.clone());
+    }
+
+    let n = positions.nrows();
+    let rows: Vec<usize> = (0..n)
+        .chain(partners.source.iter().map(|&k| kept[k]))
+        .collect();
+    let invalid = |e: crate::core::BlockError| MolRsError::validation(e.to_string());
+    let mut grown = atoms.select_rows(&rows).map_err(invalid)?;
+    for (axis, key) in names.iter().enumerate() {
+        let column: Array1<F> = positions
+            .column(axis)
+            .iter()
+            .copied()
+            .chain(partners.position.iter().map(|p| p[axis]))
+            .collect();
+        grown
+            .insert(*key, column.into_dyn(), None)
+            .map_err(invalid)?;
+    }
+    let mut out = frame.clone();
+    out.insert("atoms", grown);
+    Ok(out)
 }
 
 /// Positions holding an atom, hashed on a [`SAME_SITE`] grid.
@@ -209,5 +269,48 @@ mod tests {
                 .to_string()
                 .contains("0 species for 1 atoms")
         );
+    }
+
+    #[test]
+    fn a_frame_gains_its_partner_copies_as_rows() {
+        use crate::core::{Block, Frame, keys};
+        use crate::op::Idx;
+        use ndarray::Array1;
+
+        // Ti, the O below it, and an unknown atom (0) that takes no part.
+        let mut atoms = Block::new();
+        for (key, values) in [
+            ("x", vec![2.0, 2.0, 0.5]),
+            ("y", vec![2.0, 2.0, 0.5]),
+            ("z", vec![2.0, 0.1, 0.5]),
+            ("charge", vec![2.0, -1.0, 0.0]),
+        ] {
+            atoms
+                .insert(key, Array1::<F>::from_vec(values).into_dyn(), None)
+                .unwrap();
+        }
+        let numbers: Array1<Idx> = Array1::from_vec(vec![22, 8, 0]);
+        atoms
+            .insert(keys::ATOMIC_NUMBER, numbers.into_dyn(), None)
+            .unwrap();
+        let mut frame = Frame::new();
+        frame.insert("atoms", atoms);
+        frame.insert("bonds", Block::new());
+        let windows = [window(Element::Ti, Element::O)];
+        // Without a box there is no lattice to copy through.
+        let free = with_boundary_partners(&frame, &windows).unwrap();
+        assert_eq!(free.get("atoms").unwrap().n_rows(), Some(3));
+
+        frame.simbox = Some(cluster_box());
+        let out = with_boundary_partners(&frame, &windows).unwrap();
+        let atoms = out.get("atoms").unwrap();
+        let column = |key: &str| atoms.get(key).unwrap().to_numbers().unwrap();
+        // The O's copy is row 3: its columns are the O's, moved one cell up.
+        assert_eq!(column("z"), [2.0, 0.1, 0.5, 4.1]);
+        assert_eq!(column("x"), [2.0, 2.0, 0.5, 2.0]);
+        assert_eq!(column("charge"), [2.0, -1.0, 0.0, -1.0]);
+        assert_eq!(column(keys::ATOMIC_NUMBER), [22.0, 8.0, 0.0, 8.0]);
+        assert!(out.get("bonds").is_some());
+        assert!(out.simbox.is_some());
     }
 }

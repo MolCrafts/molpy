@@ -87,6 +87,9 @@ mod builder;
 mod compute;
 #[cfg(feature = "conformer")]
 mod conformer;
+/// Coordination polyhedra — WASM face of
+/// `molrs::perceive::coordination_polyhedra`.
+mod coordination;
 mod core;
 /// 2D depiction (`Depictor`) — WASM face of `molrs::depict`.
 mod depict;
@@ -114,13 +117,16 @@ mod secondary_structure;
 mod surface;
 
 // The JS namespace is flat; so is the crate root.
-pub use bonds::{BondPerception, BoundaryPartners, PerceivedBonds, boundary_partners};
+pub use bonds::{BondPerception, PerceivedBonds, bond_image_keys, with_boundary_partners};
 #[cfg(feature = "builder")]
 pub use builder::{CarbonTubeBuilder, TubeExtent};
 #[cfg(feature = "compute")]
 pub use compute::*;
 #[cfg(feature = "conformer")]
 pub use conformer::*;
+pub use coordination::{
+    CoordinationPolyhedra, coordination_polyhedra, coordination_polyhedra_in_cell,
+};
 pub use core::*;
 pub use depict::Depictor;
 #[cfg(feature = "conformer")]

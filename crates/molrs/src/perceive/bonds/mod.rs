@@ -61,11 +61,39 @@ pub struct PairWindow {
 }
 
 impl PairWindow {
-    fn matches(&self, x: Element, y: Element, d: F) -> bool {
-        ((self.a == x && self.b == y) || (self.a == y && self.b == x))
-            && d >= self.min
-            && d <= self.max
+    /// Whether the window read one way, `a` → `b`, joins an atom of species
+    /// `from` to one of species `to` at distance `d`.
+    pub(super) fn reaches(&self, from: Element, to: Element, d: F) -> bool {
+        self.a == from && self.b == to && d >= self.min && d <= self.max
     }
+
+    fn matches(&self, x: Element, y: Element, d: F) -> bool {
+        self.reaches(x, y, d) || self.reaches(y, x, d)
+    }
+}
+
+/// The search radius `windows` need: their longest `max` (0 with none).
+///
+/// # Errors
+///
+/// [`MolRsError::Validation`] when a window's `max` is not a positive
+/// finite length or its `min` lies outside `[0, max]`.
+pub(super) fn window_reach(windows: &[PairWindow]) -> Result<F, MolRsError> {
+    for w in windows {
+        if !(w.max.is_finite() && w.max > 0.0) {
+            return Err(MolRsError::validation(format!(
+                "a window's max must be a positive length, got {}",
+                w.max
+            )));
+        }
+        if !(w.min >= 0.0 && w.min <= w.max) {
+            return Err(MolRsError::validation(format!(
+                "a window's min must lie in [0, max], got {}",
+                w.min
+            )));
+        }
+    }
+    Ok(windows.iter().map(|w| w.max).fold(0.0, F::max))
 }
 
 /// Perceived bonds: pair `k` joins atom rows `i[k] < j[k]` — or `i[k] ==
@@ -225,18 +253,7 @@ impl BondPerception {
                     .fold(0.0, F::max);
                 Ok(2.0 * largest * tolerance)
             }
-            BondRule::Pairs(windows) => {
-                for w in windows {
-                    positive("a window's max", w.max)?;
-                    if !(w.min >= 0.0 && w.min <= w.max) {
-                        return Err(MolRsError::validation(format!(
-                            "a window's min must lie in [0, max], got {}",
-                            w.min
-                        )));
-                    }
-                }
-                Ok(windows.iter().map(|w| w.max).fold(0.0, F::max))
-            }
+            BondRule::Pairs(windows) => window_reach(windows),
         }
     }
 
@@ -254,8 +271,10 @@ impl BondPerception {
 }
 
 mod boundary;
+mod frame;
 
-pub use boundary::{BoundaryPartners, boundary_partners};
+pub use boundary::{BoundaryPartners, boundary_partners, with_boundary_partners};
+pub use frame::{FrameBonding, IMAGE_KEYS};
 
 #[cfg(test)]
 mod tests;
