@@ -79,8 +79,9 @@ pub struct SolventSurface {
     /// [`MAX_VOXELS`](super::MAX_VOXELS).
     pub spacing: F,
     /// Solvent probe radius (Å); ignored by [`SolventMode::Vdw`]. A probe no
-    /// wider than the spacing cannot be resolved, and SAS or SES then builds
-    /// the vdW envelope instead (see [`SolventField::mode`]).
+    /// wider than the spacing — zero included — cannot be resolved, and SAS
+    /// or SES then builds the vdW envelope instead (see
+    /// [`SolventField::mode`]).
     pub probe_radius: F,
     /// Multiplier on the tabulated radii (1 = unscaled).
     pub radius_scale: F,
@@ -238,9 +239,10 @@ impl SolventSurface {
                 self.radius_scale
             )));
         }
-        if self.mode != SolventMode::Vdw && !positive(self.probe_radius) {
+        let probe = self.probe_radius;
+        if self.mode != SolventMode::Vdw && !(probe.is_finite() && probe >= 0.0) {
             return Err(MolRsError::validation(format!(
-                "solvent surface: probe radius must be positive, got {}",
+                "solvent surface: probe radius must be a non-negative length, got {}",
                 self.probe_radius
             )));
         }
@@ -439,6 +441,12 @@ mod tests {
         assert_eq!(field.mode, SolventMode::Vdw);
         assert!(field.centres.is_none());
         assert_lone_ball(&field, [0.0; 3], 1.7);
+        // No probe at all is the same envelope.
+        let none = surface(SolventMode::Sas, 0.5, 0.0)
+            .compute(positions.view(), None, None)
+            .unwrap();
+        assert_eq!(none.mode, SolventMode::Vdw);
+        assert_lone_ball(&none, [0.0; 3], 1.7);
     }
 
     #[test]
@@ -546,8 +554,8 @@ mod tests {
             )
             .is_err()
         );
-        assert!(run(surface(SolventMode::Sas, 0.5, 0.0), None, None).is_err());
         assert!(run(surface(SolventMode::Ses, 0.5, -1.4), None, None).is_err());
+        assert!(run(surface(SolventMode::Sas, 0.5, F::NAN), None, None).is_err());
         // vdW ignores the probe.
         assert!(run(surface(SolventMode::Vdw, 0.5, 0.0), None, None).is_ok());
 
