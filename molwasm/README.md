@@ -281,6 +281,52 @@ each residue's chain as a `Uint32Array`), or returns `undefined` when the
 backbone is too incomplete; `zhangSkolnick(chain, ca)` uses CA positions
 alone. Codes: 0 coil, 1 H, 2 G, 3 I, 4 E, 5 B, 6 T.
 
+### Surfaces (`molrs::surface`)
+
+Every algorithm returns a `SurfaceMesh`: `.positions()` / `.normals()`
+(`Float32Array` xyz triples), `.indices()` (`Uint32Array` triangle corners),
+`.classes()` (`Float32Array` or `undefined`), `.vertexCount`,
+`.triangleCount`, `.isEmpty`, `.setNormals(Float32Array)`,
+`.setClasses(Uint8Array)` and `SurfaceMesh.merge(a, b)`. Point sets are flat
+`Float64Array` xyz triples; a cell is a column-major 3 × 3 (`3c..3c + 3` is
+spanning vector `c`); a field is one value per voxel, row-major with `i`
+outermost. Arrays come back as copies; a refusal throws an `Error`.
+
+```js
+// Solvent envelopes: mode "vdw" | "sas" | "ses", radius set "tkatchenko" | "bondi".
+const surface = new SolventSurface("ses", 0.4, 1.4, 1.0, "tkatchenko");
+const field = box
+  ? surface.computeOnCell(xyz, atomicNumbers, box) // fully periodic, orthorhombic
+  : surface.compute(xyz, atomicNumbers);           // atomicNumbers optional; 0 = unknown
+field.mode; field.usedFallbackRadius; field.missingRadii(); field.centres();
+
+const g = field.grid;                              // VoxelGrid
+let mesh = marchingCubes(field.values(), g.shape, g.cell(), g.origin,
+                         field.isovalue, g.periodic);
+if (g.periodic) {
+  mesh.setNormals(gradientNormals(mesh, g, field.values()));
+  mesh = SurfaceMesh.merge(mesh, cellCaps(g, field.values(), field.isovalue));
+}
+```
+
+- `VoxelGrid.around(xyz, pad, spacing)` / `VoxelGrid.onCell(origin, lengths,
+  spacing)`; `.shape`, `.origin`, `.steps`, `.spacing`, `.periodic`,
+  `.clamped`, `.voxelCount`, `.cell()`
+- `marchingCubes(values, shape, cell, origin, isovalue, periodic)` meshes any
+  grid, a cube or CHGCAR lattice included; `cellCaps(grid, values, isovalue)`
+  closes a periodic surface on the cell faces
+- `atomRadii(atomicNumbers, radiusSet, scale)` (0 → the 1.7 Å fallback) and
+  `hullSurface(xyz, radii)`: the convex hull of the atoms' spheres
+- `convexHull(points)` → `ConvexHull` (`.triangles()` indexes the input
+  points, `.mesh()`) or `undefined` for a flat set
+- `alphaShape(xyz, probeRadius, smoothing)` → `AlphaShape` (`.mesh()`,
+  `.solidCount`); `maxDelaunayPoints()`, `samplesPerAtom()`
+- `labelPores(grid, values, isovalue)` → `PoreLabels` (`.labels()`,
+  `.voidFraction`, `.count`, `.voxels()`, `.volumes()`, `.dimensions()`);
+  `vertexPores(mesh, grid, voidField, labels, reach, search = 2)`;
+  `majorityClasses(mesh, raw, radius)` (`Int8Array` 0 / 1 / −1 in,
+  `Uint8Array` out, for `setClasses`)
+
 ### Symmetry, superposition, depiction (`molrs::core`, `molrs::op`, `molrs::depict`)
 
 - `SpaceGroup.fromName(name, cell?)` / `fromHall(symbol)` /

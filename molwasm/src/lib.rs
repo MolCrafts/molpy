@@ -35,6 +35,7 @@
 //! | `op`        | `op` | `superpose` / `Superposition` |
 //! | `optimize`  | `optimize` | `Lbfgs` / `OptimizationReport` |
 //! | `builder`   | `builder` | `CarbonTubeBuilder`, `TubeExtent` |
+//! | `surface`   | `surface` | `SurfaceMesh`, `VoxelGrid`, `marchingCubes` / `cellCaps`, `SolventSurface` / `SolventField` / `atomRadii`, `hullSurface` / `convexHull` / `alphaShape`, `labelPores` and the per-vertex pore helpers |
 //!
 //! # Quick start (JavaScript)
 //!
@@ -109,6 +110,8 @@ mod polymer;
 /// Protein secondary structure — WASM face of `molrs::perceive::dssp` and
 /// `zhang_skolnick`.
 mod secondary_structure;
+/// Molecular surfaces as triangle meshes — WASM face of `molrs::surface`.
+mod surface;
 
 // The JS namespace is flat; so is the crate root.
 pub use bonds::{BondPerception, BoundaryPartners, PerceivedBonds, boundary_partners};
@@ -136,3 +139,4 @@ pub use polymer::{
     StochasticObjectBuilder, System, SystemBuilder, SystemSample, Terminal,
 };
 pub use secondary_structure::{dssp, zhang_skolnick};
+pub use surface::*;

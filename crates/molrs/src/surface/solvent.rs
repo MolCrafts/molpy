@@ -34,7 +34,10 @@
 //!     radius_scale: 1.0,
 //!     radius_set: RadiusSet::Tkatchenko,
 //! };
-//! let field = surface.compute(positions.view(), Some(&[Element::C, Element::O]), None)?;
+//! // `None` marks a species the caller could not identify: that atom takes
+//! // the fallback radius.
+//! let species = [Some(Element::C), Some(Element::O)];
+//! let field = surface.compute(positions.view(), Some(&species), None)?;
 //! assert_eq!(field.values.len(), field.grid.voxel_count());
 //! assert_eq!(field.isovalue, 0.0);
 //! # Ok::<(), molrs::core::MolRsError>(())
@@ -104,8 +107,8 @@ pub struct SolventField {
     /// pore connectivity is decided on, since a probe passes where its
     /// centre can. `None` for the other modes.
     pub centres: Option<Vec<F>>,
-    /// Whether no species were given and every atom took
-    /// [`FALLBACK_RADIUS`].
+    /// Whether any atom took [`FALLBACK_RADIUS`]: no species were given at
+    /// all, or an atom's species was unknown (`None`).
     pub used_fallback_radius: bool,
     /// Species the radius table lacks, sized from
     /// [`RadiusSet::Tkatchenko`] instead, each once in order of appearance.
@@ -113,10 +116,14 @@ pub struct SolventField {
 }
 
 impl SolventSurface {
-    /// The field of atoms at `positions` with optional `species` (`None`:
-    /// every atom takes [`FALLBACK_RADIUS`]), on `cell` when given — which
-    /// must be periodic on every axis and orthorhombic — or else on the
-    /// atoms' padded bounding box.
+    /// The field of atoms at `positions` with optional `species`, on `cell`
+    /// when given — which must be periodic on every axis and orthorhombic —
+    /// or else on the atoms' padded bounding box.
+    ///
+    /// `species` holds one entry per atom; a `None` entry is an atom of
+    /// unknown species, which takes [`FALLBACK_RADIUS`] (times
+    /// `radius_scale`), as does every atom when `species` itself is `None`.
+    /// Either way [`SolventField::used_fallback_radius`] is set.
     ///
     /// # Errors
     ///
@@ -128,7 +135,7 @@ impl SolventSurface {
     pub fn compute(
         &self,
         positions: Fnx3View<'_>,
-        species: Option<&[Element]>,
+        species: Option<&[Option<Element>]>,
         cell: Option<&SimBox>,
     ) -> Result<SolventField, MolRsError> {
         self.validate(positions, species)?;
@@ -147,14 +154,21 @@ impl SolventSurface {
         };
 
         let mut missing_radii = Vec::new();
+        let mut used_fallback_radius = species.is_none();
         let radii: Vec<F> = match species {
             Some(species) => species
                 .iter()
-                .map(|&e| {
-                    if self.radius_set.tabulated(e).is_none() && !missing_radii.contains(&e) {
-                        missing_radii.push(e);
+                .map(|&e| match e {
+                    Some(e) => {
+                        if self.radius_set.tabulated(e).is_none() && !missing_radii.contains(&e) {
+                            missing_radii.push(e);
+                        }
+                        self.radius_set.radius(e) * self.radius_scale
                     }
-                    self.radius_set.radius(e) * self.radius_scale
+                    None => {
+                        used_fallback_radius = true;
+                        FALLBACK_RADIUS * self.radius_scale
+                    }
                 })
                 .collect(),
             None => vec![FALLBACK_RADIUS * self.radius_scale; positions.nrows()],
@@ -187,7 +201,7 @@ impl SolventSurface {
             isovalue: 0.0,
             mode,
             centres,
-            used_fallback_radius: species.is_none(),
+            used_fallback_radius,
             missing_radii,
         })
     }
@@ -195,7 +209,7 @@ impl SolventSurface {
     fn validate(
         &self,
         positions: Fnx3View<'_>,
-        species: Option<&[Element]>,
+        species: Option<&[Option<Element>]>,
     ) -> Result<(), MolRsError> {
         if let Some(species) = species
             && species.len() != positions.nrows()
@@ -356,7 +370,7 @@ mod tests {
             radius_set: RadiusSet::Bondi,
             ..surface(SolventMode::Sas, 0.5, 1.4)
         }
-        .compute(positions.view(), Some(&[Element::O]), None)
+        .compute(positions.view(), Some(&[Some(Element::O)]), None)
         .unwrap();
         assert_eq!(field.mode, SolventMode::Sas);
         assert!(!field.used_fallback_radius && field.missing_radii.is_empty());
@@ -371,7 +385,7 @@ mod tests {
             radius_scale: 0.5,
             ..surface(SolventMode::Vdw, 0.25, 0.0)
         }
-        .compute(positions.view(), Some(&[Element::C]), None)
+        .compute(positions.view(), Some(&[Some(Element::C)]), None)
         .unwrap();
         assert_lone_ball(&field, [0.0; 3], 0.955);
     }
@@ -380,7 +394,7 @@ mod tests {
     fn a_missing_bondi_radius_is_reported_once_and_taken_from_tkatchenko() {
         // Two Fe (no Bondi entry; Tkatchenko 2.436 Å) far apart, one C.
         let positions = array![[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
-        let species = [Element::Fe, Element::Fe, Element::C];
+        let species = [Some(Element::Fe), Some(Element::Fe), Some(Element::C)];
         let field = SolventSurface {
             radius_set: RadiusSet::Bondi,
             ..surface(SolventMode::Vdw, 0.5, 1.4)
@@ -391,6 +405,29 @@ mod tests {
         // The box starts 2.436 + 1.5 Å below the first Fe, so voxel 0 is
         // 3.936 Å out along x and the Fe centre lies between voxels 7 and 8.
         assert!((field.grid.origin()[0] + 3.936).abs() < 1e-12);
+    }
+
+    #[test]
+    fn an_unknown_species_takes_the_scaled_fallback_beside_a_known_one() {
+        // C (Tkatchenko 1.91 Å) at the origin and an unknown atom (fallback
+        // 1.7 Å) 10 Å along x, radii halved: 0.955 and 0.85 Å. Pad
+        // 0.955 + 3·0.5 = 2.455 Å, so voxel 5 sits at 0.045 Å on every axis
+        // and voxel 25 at x = 10.045: each nearest voxel is 0.045·√3 Å from
+        // its atom and far outside the other.
+        let positions = array![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
+        let field = SolventSurface {
+            radius_scale: 0.5,
+            ..surface(SolventMode::Vdw, 0.5, 1.4)
+        }
+        .compute(positions.view(), Some(&[Some(Element::C), None]), None)
+        .unwrap();
+        assert!(field.used_fallback_radius && field.missing_radii.is_empty());
+        assert!((field.grid.origin()[0] + 2.455).abs() < 1e-12);
+        let off = 0.045 * 3.0_f64.sqrt();
+        let carbon = field.values[field.grid.index(5, 5, 5)];
+        let unknown = field.values[field.grid.index(25, 5, 5)];
+        assert!((carbon - (0.955 - off)).abs() < 1e-12, "{carbon}");
+        assert!((unknown - (0.85 - off)).abs() < 1e-12, "{unknown}");
     }
 
     #[test]
@@ -491,10 +528,11 @@ mod tests {
     fn bad_input_is_refused() {
         let positions = array![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
         let vdw = surface(SolventMode::Vdw, 0.5, 1.4);
-        let run = |s: SolventSurface, species: Option<&[Element]>, cell: Option<&SimBox>| {
-            s.compute(positions.view(), species, cell)
-        };
-        assert!(run(vdw, Some(&[Element::C]), None).is_err());
+        let run =
+            |s: SolventSurface, species: Option<&[Option<Element>]>, cell: Option<&SimBox>| {
+                s.compute(positions.view(), species, cell)
+            };
+        assert!(run(vdw, Some(&[Some(Element::C)]), None).is_err());
         assert!(run(surface(SolventMode::Vdw, 0.0, 1.4), None, None).is_err());
         assert!(run(surface(SolventMode::Vdw, F::NAN, 1.4), None, None).is_err());
         assert!(

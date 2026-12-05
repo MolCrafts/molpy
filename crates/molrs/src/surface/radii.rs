@@ -11,12 +11,14 @@
 //!   radii or it shows a different void.
 //!
 //! The probe radius is **not** applied here: SAS and SES add it on top.
-//! A system with no species at all takes [`FALLBACK_RADIUS`] for every atom.
+//! An atom of unknown species — or every atom of a system with no species
+//! at all — takes [`FALLBACK_RADIUS`].
 
 use crate::core::Element;
 use crate::op::F;
 
-/// Radius every atom takes when the system carries no species (Å).
+/// Radius an atom of unknown species takes (Å), and every atom when the
+/// system carries no species.
 pub const FALLBACK_RADIUS: F = 1.7;
 
 /// Charry & Tkatchenko 2024 radii (Å), indexed by atomic number − 1.
