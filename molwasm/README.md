@@ -225,6 +225,30 @@ h.residueOfAtoms(); // Int32Array, -1 for an atom in no residue
 h.free();
 ```
 
+### Stable identity (`molrs::core::IdGraph`, `Alignment`, `Changeset`, `FrameChange`)
+
+Rows named by their `id` instead of their position. `IdGraph` is a bond
+graph keyed by atom and bond ids that never renumbers; `Alignment` permutes a
+trajectory's rows onto a topology's by `id`; a `Changeset` of edits returns
+the edited frame and the changeset that undoes it; `frameChange` says what a
+step between frames invalidates:
+
+```js
+const graph = new IdGraph();
+graph.addBonds(Uint32Array.of(100, 101), Uint32Array.of(1, 2), Uint32Array.of(2, 3));
+graph.removeAtom(2); // Uint32Array [100, 101]; atom 3 keeps its id
+
+const atoms = Alignment.between(topologyAtoms, trajectoryAtoms).apply(trajectoryAtoms);
+
+const edit = new Changeset();
+edit.remove("atoms", Uint32Array.of(20)); // takes its bonds, renumbers the rest
+const applied = edit.apply(frame);        // frame is unchanged
+const edited = applied.frame();
+const restored = applied.undo().apply(edited).frame();
+
+frameChange(previous, next).kind; // "positions" | "bonds" | "full"
+```
+
 ### Bonds from geometry (`molrs::perceive::BondPerception`) and image pairs
 
 `BondPerception.distance(cutoff)`, `.covalent(tolerance)` or
