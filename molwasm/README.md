@@ -207,6 +207,24 @@ Columns are the frame's own (`name CA CB`, `res_id 1:10`, `charge < 0`,
 throws an `Error` named `SelectError` with `start` / `end` locating the
 offending text.
 
+### Hierarchy (`molrs::core::Hierarchy`)
+
+Chains, residues and molecules of a frame's atoms. A residue is the atoms
+sharing `(chain, res_id, icode)`, a chain the residues sharing `chain`, a
+molecule the atoms sharing `mol_id`, all in order of first appearance — the
+grouping the selection language's `byres` / `bymol` use:
+
+```js
+const h = new Hierarchy(frame);
+for (let c = 0; c < h.nChains; c++) {
+  for (const r of h.chainResidues(c)) {
+    h.residueName(r); h.residueId(r); h.residueAtoms(r); // Uint32Array
+  }
+}
+h.residueOfAtoms(); // Int32Array, -1 for an atom in no residue
+h.free();
+```
+
 ### Symmetry, superposition, depiction (`molrs::core`, `molrs::op`, `molrs::depict`)
 
 - `SpaceGroup.fromName(name, cell?)` / `fromHall(symbol)` /

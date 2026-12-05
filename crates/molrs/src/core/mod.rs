@@ -60,6 +60,7 @@
 
 // Vocabularies: the only public submodules.
 pub mod constants;
+pub mod hierarchy;
 pub mod keys;
 pub mod schema;
 pub mod unit_factors;
@@ -117,6 +118,7 @@ pub use block::{
 pub use frame::Frame;
 pub use frame_access::FrameAccess;
 pub use frame_view::FrameView;
+pub use hierarchy::Hierarchy;
 pub use metadata::{MetaIter, MetaMap, MetaValue};
 pub use precision::{
     PRECISION_MAX, PRECISION_MIN, check_precision, quantize, quantize_in_place, quantum,

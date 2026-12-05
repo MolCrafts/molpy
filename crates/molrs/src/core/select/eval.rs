@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use super::SelectError;
 use super::parser::{Expr, Kind, Value};
-use crate::core::{Block, Column, Element, Frame, NeighborQuery, Points, keys};
+use crate::core::{Block, Column, Element, Frame, Hierarchy, NeighborQuery, Points, keys};
 use crate::op::F;
 
 /// What a node evaluates to, one entry per atom (or a constant).
@@ -57,23 +57,7 @@ fn glob(pattern: &[u8], text: &[u8]) -> bool {
 /// A one-value-per-row numeric column as `F`, nulls as NaN; `None` for a
 /// string, boolean or complex column.
 fn numbers(column: &Column, validity: Option<&[bool]>) -> Option<Vec<F>> {
-    macro_rules! cast {
-        ($arc:expr) => {
-            $arc.iter().map(|&v| v as F).collect::<Vec<F>>()
-        };
-    }
-    let mut values = match column {
-        Column::Float(a) => a.iter().copied().collect(),
-        Column::I8(a) => cast!(a),
-        Column::I16(a) => cast!(a),
-        Column::Int(a) => cast!(a),
-        Column::I64(a) => cast!(a),
-        Column::Uint(a) => cast!(a),
-        Column::U8(a) => cast!(a),
-        Column::U16(a) => cast!(a),
-        Column::U32(a) => cast!(a),
-        Column::Bool(_) | Column::String(_) | Column::C64(_) | Column::C128(_) => return None,
-    };
+    let mut values = column.to_numbers()?;
     if let Some(valid) = validity {
         for (v, &ok) in values.iter_mut().zip(valid) {
             if !ok {
@@ -130,12 +114,17 @@ impl<'a> Scope<'a> {
                 Val::Mask(self.within(*radius, self.mask(inner)?, span)?)
             }
             Kind::Bonded(inner) => Val::Mask(self.bonded(self.mask(inner)?, span)?),
-            Kind::ByRes(inner) => Val::Mask(self.by_residue(self.mask(inner)?, span)?),
+            Kind::ByRes(inner) => {
+                self.require(keys::RES_ID, "byres", span)?;
+                let hierarchy = Hierarchy::from_atoms(self.atoms);
+                let groups = hierarchy.residues().iter().map(|r| r.atoms.as_slice());
+                Val::Mask(spread_over_groups(self.mask(inner)?, groups))
+            }
             Kind::ByMol(inner) => {
-                let molecule = self.key_column(keys::MOL_ID, "bymol", span)?;
-                Val::Mask(spread_over_groups(self.mask(inner)?, |i| {
-                    molecule[i].to_bits()
-                }))
+                self.require(keys::MOL_ID, "bymol", span)?;
+                let hierarchy = Hierarchy::from_atoms(self.atoms);
+                let groups = hierarchy.molecules().iter().map(|m| m.atoms.as_slice());
+                Val::Mask(spread_over_groups(self.mask(inner)?, groups))
             }
             Kind::Named(name) => {
                 let Some(mask) = self.named.get(name) else {
@@ -213,17 +202,6 @@ impl<'a> Scope<'a> {
                 .ok_or_else(|| err(format!("column '{name}' is not contiguous"), span)),
             _ => Err(err(format!("column '{name}' holds complex numbers"), span)),
         }
-    }
-
-    /// A one-value-per-row numeric column used to group rows, required by
-    /// `op`.
-    fn key_column(&self, name: &str, op: &str, span: &Range<usize>) -> Result<Vec<F>, SelectError> {
-        let column = self
-            .atoms
-            .get(name)
-            .ok_or_else(|| err(format!("{op} needs an atom column '{name}'"), span))?;
-        numbers(column, self.atoms.validity(name))
-            .ok_or_else(|| err(format!("{op}: column '{name}' is not numeric"), span))
     }
 
     fn member(
@@ -529,35 +507,30 @@ impl<'a> Scope<'a> {
         Ok(out)
     }
 
-    /// Residues are told apart by `res_id`, within a `chain` and with an
-    /// insertion code `icode` when the frame has those columns.
-    fn by_residue(&self, inner: Vec<bool>, span: &Range<usize>) -> Result<Vec<bool>, SelectError> {
-        let res_id = self.key_column(keys::RES_ID, "byres", span)?;
-        let text = |key: &str| match self.atoms.get(key) {
-            Some(Column::String(a)) => a.as_slice(),
-            _ => None,
-        };
-        let (chain, icode) = (text(keys::CHAIN), text(keys::ICODE));
-        Ok(spread_over_groups(inner, |i| {
-            (
-                chain.map(|c| c[i].as_str()),
-                res_id[i].to_bits(),
-                icode.map(|c| c[i].as_str()),
-            )
-        }))
+    /// Refuse `op` on a frame whose atoms lack the column it groups by.
+    fn require(&self, key: &str, op: &str, span: &Range<usize>) -> Result<(), SelectError> {
+        if self.atoms.contains_key(key) {
+            Ok(())
+        } else {
+            Err(err(format!("{op} needs an atom column '{key}'"), span))
+        }
     }
 }
 
-/// Every row whose group (by `key`) holds a selected row.
-fn spread_over_groups<K: std::hash::Hash + Eq>(
-    inner: Vec<bool>,
-    key: impl Fn(usize) -> K,
+/// Every row of a group (a residue, a molecule) that holds a selected row;
+/// a row in no group keeps its own flag.
+fn spread_over_groups<'g>(
+    mut mask: Vec<bool>,
+    groups: impl Iterator<Item = &'g [usize]>,
 ) -> Vec<bool> {
-    let mut hit: HashMap<K, bool> = HashMap::new();
-    for (i, &selected) in inner.iter().enumerate() {
-        *hit.entry(key(i)).or_insert(false) |= selected;
+    for rows in groups {
+        if rows.iter().any(|&i| mask[i]) {
+            for &i in rows {
+                mask[i] = true;
+            }
+        }
     }
-    (0..inner.len()).map(|i| hit[&key(i)]).collect()
+    mask
 }
 
 fn map_num<'a>(v: Val<'a>, f: impl Fn(F) -> F) -> Val<'a> {
