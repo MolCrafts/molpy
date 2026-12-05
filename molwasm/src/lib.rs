@@ -106,6 +106,9 @@ mod perceive;
 /// polymer model.
 #[cfg(feature = "builder")]
 mod polymer;
+/// Protein secondary structure — WASM face of `molrs::perceive::dssp` and
+/// `zhang_skolnick`.
+mod secondary_structure;
 
 // The JS namespace is flat; so is the crate root.
 pub use bonds::{BondPerception, BoundaryPartners, PerceivedBonds, boundary_partners};
@@ -132,3 +135,4 @@ pub use polymer::{
     ChainSize, Distribution, Fragment, Molecule, MoleculeBuilder, StochasticObject,
     StochasticObjectBuilder, System, SystemBuilder, SystemSample, Terminal,
 };
+pub use secondary_structure::{dssp, zhang_skolnick};

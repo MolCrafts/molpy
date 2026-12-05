@@ -76,6 +76,7 @@ pub(crate) mod mmff_aromaticity;
 mod ring_class;
 mod rings;
 mod rotatable;
+mod secondary_structure;
 // SMARTS matching compiles from the `io::smiles` parser, so it needs `smiles`.
 #[cfg(feature = "smiles")]
 pub mod smarts;
@@ -110,6 +111,7 @@ pub use rotatable::{
     RotatableBond, UnknownBondPolicy, assign_rotatable_bonds, downstream_atoms,
     perceive_rotatable_bonds,
 };
+pub use secondary_structure::{Backbone, SecondaryStructure, dssp, zhang_skolnick};
 pub use stereo::{
     BondStereo, TetrahedralStereo, assign_stereo, chiral_volume, perceive_bond_stereo,
     perceive_chiral_centers, perceive_tetrahedral_stereo,

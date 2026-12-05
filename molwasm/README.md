@@ -249,6 +249,14 @@ every atom of species `a[k]` in a drawing-boundary cluster (e.g. the output
 of `cellWithBoundary`), the lattice images of its `b[k]` partners the
 cluster lacks — `sources()` (the atom each copy images) and `positions()`.
 
+### Secondary structure (`molrs::perceive::dssp`, `zhang_skolnick`)
+
+`dssp(chain, backbone)` assigns DSSP per residue from the N, CA, C, O xyz
+of each residue (12 numbers each, `NaN` for a missing atom; `chain` labels
+each residue's chain as a `Uint32Array`), or returns `undefined` when the
+backbone is too incomplete; `zhangSkolnick(chain, ca)` uses CA positions
+alone. Codes: 0 coil, 1 H, 2 G, 3 I, 4 E, 5 B, 6 T.
+
 ### Symmetry, superposition, depiction (`molrs::core`, `molrs::op`, `molrs::depict`)
 
 - `SpaceGroup.fromName(name, cell?)` / `fromHall(symbol)` /
