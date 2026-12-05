@@ -150,7 +150,10 @@ pub use neighbors::{
     NeighborPair, NeighborPolicy, NeighborQuery, Neighbors, PairSource, QueryMode, SkinError,
     SkinPair, VerletCadence, VerletSkin, filter_rad, filter_sann,
 };
-pub use periodic::{GhostError, GhostSet, ImageRange, cell_with_boundary, replicate_cell};
+pub use periodic::{
+    GhostError, GhostSet, ImagePair, ImageRange, cell_with_boundary, image_pairs, needs_images,
+    replicate_cell,
+};
 pub use region::{
     AndRegion, Cuboid, Cylinder, Ellipsoid, HalfSpace, NotRegion, OrRegion, Parallelepiped,
     Polyhedron, PolyhedronError, Region, RegionError, Sphere, SphereUnion, SphereUnionError,

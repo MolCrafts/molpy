@@ -225,6 +225,25 @@ h.residueOfAtoms(); // Int32Array, -1 for an atom in no residue
 h.free();
 ```
 
+### Bonds from geometry (`molrs::perceive::BondPerception`) and image pairs
+
+`BondPerception.distance(cutoff)`, `.covalent(tolerance)` or
+`.pairWindows(a, b, min, max)` (element symbols, Å) perceives bonds among a
+frame's atoms — species from `atomic_number` (`fillAtomicNumbers` first),
+the box from the frame:
+
+```js
+const bonds = BondPerception.covalent(1.2).perceive(frame);
+bonds.i(); bonds.j();   // Uint32Array endpoints, sorted
+bonds.images();         // Int32Array xyz triples in a too-thin cell, else undefined
+```
+
+In a cell whose periodic plane spacing is at most twice the search radius
+(`needsImages(box, cutoff)`) a pair can bond through two images, and each
+bond then names the lattice image it reaches. `imagePairs(frame, cutoff)`
+is that search on its own: every pair within the cutoff through every image,
+with `i()`, `j()`, `images()`, `disp()` and `distance()`.
+
 ### Symmetry, superposition, depiction (`molrs::core`, `molrs::op`, `molrs::depict`)
 
 - `SpaceGroup.fromName(name, cell?)` / `fromHall(symbol)` /

@@ -78,6 +78,8 @@ pub fn wasm_memory() -> Memory {
 }
 
 // Module declarations — one per molrs owner, mirroring the Rust crate.
+/// Bonds from geometry — WASM face of `molrs::perceive::BondPerception`.
+mod bonds;
 #[cfg(feature = "builder")]
 mod builder;
 #[cfg(feature = "compute")]
@@ -106,6 +108,7 @@ mod perceive;
 mod polymer;
 
 // The JS namespace is flat; so is the crate root.
+pub use bonds::{BondPerception, PerceivedBonds};
 #[cfg(feature = "builder")]
 pub use builder::{CarbonTubeBuilder, TubeExtent};
 #[cfg(feature = "compute")]
