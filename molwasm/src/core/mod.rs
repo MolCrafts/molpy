@@ -11,6 +11,7 @@
 //!   `fillSymbols` -- the explicit species conversions
 //!   (`molrs::core::Element`).
 //! - [`Box`] -- the periodic cell (Rust's `SimBox`), built from a [`Cell`].
+//! - [`SpaceGroup`] -- space-group operators; expands an asymmetric unit.
 //! - `cellWithBoundary` -- a cell's atoms with their copies on its faces,
 //!   edges and corners, as a crystal viewer draws them.
 //! - the regions -- the geometric solids and their composition.
@@ -48,6 +49,7 @@ pub(crate) mod region;
 pub(crate) mod replicate;
 pub(crate) mod schema;
 pub(crate) mod simbox;
+pub(crate) mod symmetry;
 pub(crate) mod topology;
 
 pub use block::Block;
@@ -61,6 +63,7 @@ pub use region::*;
 pub use replicate::replicate_cell;
 pub use schema::*;
 pub use simbox::{Box, Cell};
+pub use symmetry::SpaceGroup;
 pub use topology::Topology;
 
 /// Convert an [`FfiError`] into a [`JsValue`] string for propagation

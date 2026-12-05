@@ -189,6 +189,21 @@ const dcd   = writeDcd(frame);                                    // Uint8Array
   readers over a `Source` (`new GroReader(source)`): `readFrame(index)`
   (0-based, `undefined` past the end), `len()`, `isEmpty()`
 
+### Symmetry, superposition, depiction (`molrs::core`, `molrs::op`, `molrs::depict`)
+
+- `SpaceGroup.fromName(name, cell?)` / `fromHall(symbol)` /
+  `fromTriplets(list)` / `fromGenerators(list)` / `fromFrame(frame)` — a
+  space group's affine operators on fractional coordinates; `.order`,
+  `.operators()` (12 numbers each: `R` row-major, then `t`),
+  `.equivalentPositions(frac, symprec)` (flat images in `[0, 1)`),
+  `.expandFrame(frame, symprec)` (asymmetric unit → P1 unit cell, a new frame)
+- `superpose(reference, target, weights?)` — weighted least-squares rigid fit
+  of matched flat `[x0, y0, z0, …]` point sets; the `Superposition` gives
+  `.rotation()` (9, row-major), `.translation()`, `.rmsd`, `.rho`,
+  `.freedom` (`"unique"` | `"spin"` | `"free"`), `.spinAxis()`, `.center()`
+- `new Depictor(bondLength?).layout(frame)` — a new frame with 2D drawing
+  coordinates (`z = 0`), every other column kept
+
 ### 3D generation (`molrs::conformer`)
 
 - `new Conformer(addHydrogens?, maxIterations?, seed?, useRandomCoords?,

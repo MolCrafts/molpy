@@ -26,11 +26,13 @@
 //! | Module      | molrs owner | Exports |
 //! |-------------|-------------|---------|
 //! | `core`      | `core` | Frame, Block, Box, Cell, NDArray, schema, Topology, `covalentRadius`, `fillAtomicNumbers` / `fillSymbols`, regions, TriMesh, NeighborList / NeighborQuery / Neighbors |
+//! | `depict`    | `depict` | `Depictor` (2D drawing coordinates) |
 //! | `io`        | `io` | File readers/writers (XYZ, PDB, LAMMPS, `*.mrec` records, …), `SmilesIr` / `CgSmilesIr` |
 //! | `perceive`  | `perceive` | Chemical perception: `assign*` mutate the frame in place, `addHydrogens` / `removeHydrogens` return a new one |
 //! | `compute`   | `compute` | Analysis: one class per `ComputeSpec` entry (`Rdf`, `Msd`, `Cluster`, …), their result handles, and the `ComputeSpec` registry |
 //! | `conformer` | `conformer` | 3D conformer generation (`Conformer`) |
 //! | `ff`        | `ff` | Typifiers (UFF, MMFF94, MMFF94s), the `ForceField` they output, `PotentialCompiler` and the `Potentials` it compiles |
+//! | `op`        | `op` | `superpose` / `Superposition` |
 //! | `optimize`  | `optimize` | `Lbfgs` / `OptimizationReport` |
 //! | `builder`   | `builder` | `CarbonTubeBuilder`, `TubeExtent` |
 //!
@@ -83,11 +85,15 @@ mod compute;
 #[cfg(feature = "conformer")]
 mod conformer;
 mod core;
+/// 2D depiction (`Depictor`) — WASM face of `molrs::depict`.
+mod depict;
 /// Force-field composition (typify / forcefield / PotentialCompiler / Potentials) — requires `conformer` (→ `ff`).
 #[cfg(feature = "conformer")]
 mod ff;
 #[cfg(feature = "io")]
 mod io;
+/// Geometry operations (`superpose`) — WASM face of `molrs::op`.
+mod op;
 /// Geometry optimization (`Lbfgs`) over force-field potentials.
 #[cfg(feature = "conformer")]
 mod optimize;
@@ -107,10 +113,12 @@ pub use compute::*;
 #[cfg(feature = "conformer")]
 pub use conformer::*;
 pub use core::*;
+pub use depict::Depictor;
 #[cfg(feature = "conformer")]
 pub use ff::*;
 #[cfg(feature = "io")]
 pub use io::*;
+pub use op::{Superposition, superpose};
 #[cfg(feature = "conformer")]
 pub use optimize::*;
 pub use perceive::{
