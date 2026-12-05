@@ -87,7 +87,9 @@ mod valence;
 pub use aromaticity::assign_aromaticity;
 pub use bcc_bond_class::{BondOrderSource, assign_bcc_bond_types};
 pub use bond_order::{assign_bond_orders, perceive_bond_orders};
-pub use bonds::{BondPerception, BondRule, PairWindow, PerceivedBonds};
+pub use bonds::{
+    BondPerception, BondRule, BoundaryPartners, PairWindow, PerceivedBonds, boundary_partners,
+};
 pub use equivalence::{
     EquivalenceClasses, EquivalenceLevel, EquivalenceOptions, assign_equivalence_classes,
     perceive_equivalence_classes,

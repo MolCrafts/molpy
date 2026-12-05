@@ -244,6 +244,11 @@ bond then names the lattice image it reaches. `imagePairs(frame, cutoff)`
 is that search on its own: every pair within the cutoff through every image,
 with `i()`, `j()`, `images()`, `disp()` and `distance()`.
 
+`boundaryPartners(cluster, a, b, min, max)` is VESTA's boundary mode 2: for
+every atom of species `a[k]` in a drawing-boundary cluster (e.g. the output
+of `cellWithBoundary`), the lattice images of its `b[k]` partners the
+cluster lacks — `sources()` (the atom each copy images) and `positions()`.
+
 ### Symmetry, superposition, depiction (`molrs::core`, `molrs::op`, `molrs::depict`)
 
 - `SpaceGroup.fromName(name, cell?)` / `fromHall(symbol)` /

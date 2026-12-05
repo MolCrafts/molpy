@@ -55,22 +55,7 @@ impl BondPerception {
         min: &[f64],
         max: &[f64],
     ) -> Result<BondPerception, JsValue> {
-        if [b.len(), min.len(), max.len()] != [a.len(); 3] {
-            return Err(js("pairWindows: a, b, min and max differ in length"));
-        }
-        let element = |s: &str| {
-            Element::by_symbol(s).ok_or_else(|| js(format!("pairWindows: '{s}' is no element")))
-        };
-        let windows = (0..a.len())
-            .map(|k| {
-                Ok(PairWindow {
-                    a: element(&a[k])?,
-                    b: element(&b[k])?,
-                    min: min[k],
-                    max: max[k],
-                })
-            })
-            .collect::<Result<Vec<_>, JsValue>>()?;
+        let windows = pair_windows("pairWindows", &a, &b, min, max)?;
         Ok(Self::from_rule(BondRule::Pairs(windows)))
     }
 
@@ -98,6 +83,31 @@ impl BondPerception {
                 .map_err(js)
         })
     }
+}
+
+/// Windows `k` from symbols `a[k]`, `b[k]` and range `[min[k], max[k]]`.
+fn pair_windows(
+    op: &str,
+    a: &[String],
+    b: &[String],
+    min: &[f64],
+    max: &[f64],
+) -> Result<Vec<PairWindow>, JsValue> {
+    if [b.len(), min.len(), max.len()] != [a.len(); 3] {
+        return Err(js(format!("{op}: a, b, min and max differ in length")));
+    }
+    let element =
+        |s: &str| Element::by_symbol(s).ok_or_else(|| js(format!("{op}: '{s}' is no element")));
+    (0..a.len())
+        .map(|k| {
+            Ok(PairWindow {
+                a: element(&a[k])?,
+                b: element(&b[k])?,
+                min: min[k],
+                max: max[k],
+            })
+        })
+        .collect()
 }
 
 impl BondPerception {
@@ -141,6 +151,63 @@ impl PerceivedBonds {
             .as_ref()
             .map(|images| images.iter().flatten().copied().collect())
     }
+}
+
+/// Partner copies a drawing-boundary cluster lacks
+/// (`molrs::perceive::boundary_partners`).
+#[wasm_bindgen]
+#[derive(Debug, Clone)]
+pub struct BoundaryPartners {
+    inner: molrs::perceive::BoundaryPartners,
+}
+
+#[wasm_bindgen]
+impl BoundaryPartners {
+    /// Number of copies.
+    #[wasm_bindgen(getter)]
+    pub fn count(&self) -> usize {
+        self.inner.source.len()
+    }
+
+    /// The atom row each copy is an image of.
+    pub fn sources(&self) -> Vec<u32> {
+        self.inner.source.iter().map(|&v| v as u32).collect()
+    }
+
+    /// Each copy's position, xyz triples (Å).
+    pub fn positions(&self) -> Vec<f64> {
+        self.inner.position.iter().flatten().copied().collect()
+    }
+}
+
+/// VESTA boundary mode 2: for every centre atom of the cluster `frame`
+/// (positions, `atomic_number`, and the cell of its box), the lattice
+/// images of its partners the cluster lacks. Window `k` is directed: an atom
+/// of species `a[k]` gains each image of an atom of species `b[k]` at a
+/// distance in `[min[k], max[k]]` Å.
+///
+/// @throws when the frame has no box, positions or valid `atomic_number`,
+/// the lists differ in length, or a symbol is no element.
+#[wasm_bindgen(js_name = boundaryPartners)]
+pub fn boundary_partners(
+    frame: &Frame,
+    a: Vec<String>,
+    b: Vec<String>,
+    min: &[f64],
+    max: &[f64],
+) -> Result<BoundaryPartners, JsValue> {
+    let windows = pair_windows("boundaryPartners", &a, &b, min, max)?;
+    frame.with_frame(|f| {
+        let simbox = f
+            .simbox
+            .as_ref()
+            .ok_or_else(|| js("boundaryPartners: the frame has no box"))?;
+        let positions = f.coords().map_err(js)?;
+        let species = Element::species(f).map_err(js)?;
+        molrs::perceive::boundary_partners(simbox, positions.view(), &species, &windows)
+            .map(|inner| BoundaryPartners { inner })
+            .map_err(js)
+    })
 }
 
 #[cfg(test)]
@@ -192,6 +259,25 @@ mod tests {
             .unwrap();
         assert_eq!(bonds.count(), 2);
         assert_eq!(bonds.images(), Some(vec![0, 0, 0, 1, 0, 0]));
+    }
+
+    #[wasm_bindgen_test]
+    fn a_cluster_centre_gains_the_partner_across_its_boundary() {
+        // Ti at x = 1.95 and O at x = 0 in a 3.9 Å cell, free on every axis:
+        // the O image at x = 3.9 is the Ti's missing partner.
+        let bx = SimBox::new(Cell::Lengths([3.9; 3]), [0.0; 3], [false; 3]).unwrap();
+        let cluster = frame(vec![1.95, 0.0], vec![22, 8], Some(bx));
+        let partners = boundary_partners(
+            &cluster,
+            vec!["Ti".into()],
+            vec!["O".into()],
+            &[0.0],
+            &[2.0],
+        )
+        .unwrap();
+        assert_eq!(partners.sources(), [1]);
+        let p = partners.positions();
+        assert!((p[0] - 3.9).abs() < 1e-9 && (p[1] - 1.95).abs() < 1e-9);
     }
 
     #[wasm_bindgen_test]

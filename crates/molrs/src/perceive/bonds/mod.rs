@@ -24,9 +24,7 @@
 //! # Ok::<(), molrs::core::MolRsError>(())
 //! ```
 
-use crate::core::{
-    Column, Element, Frame, MolRsError, NeighborQuery, SimBox, image_pairs, keys, needs_images,
-};
+use crate::core::{Element, Frame, MolRsError, NeighborQuery, SimBox, image_pairs, needs_images};
 use crate::op::{F, Fnx3View};
 
 /// How a pair of atoms is judged bonded.
@@ -201,7 +199,7 @@ impl BondPerception {
         let positions = frame.coords()?;
         let species = match self.rule {
             BondRule::Distance { .. } => None,
-            _ => Some(frame_species(frame)?),
+            _ => Some(Element::species(frame)?),
         };
         self.perceive(positions.view(), species.as_deref(), frame.simbox.as_ref())
     }
@@ -255,35 +253,9 @@ impl BondPerception {
     }
 }
 
-/// Each atom's species from `atoms.atomic_number`.
-fn frame_species(frame: &Frame) -> Result<Vec<Element>, MolRsError> {
-    let atoms = frame
-        .get("atoms")
-        .ok_or_else(|| MolRsError::validation("frame has no 'atoms' block"))?;
-    let numbers = atoms
-        .get(keys::ATOMIC_NUMBER)
-        .and_then(Column::to_numbers)
-        .ok_or_else(|| {
-            MolRsError::validation(format!(
-                "bonds by species need an '{}' atom column (Element::fill_atomic_numbers)",
-                keys::ATOMIC_NUMBER
-            ))
-        })?;
-    numbers
-        .iter()
-        .enumerate()
-        .map(|(row, &z)| {
-            (z.fract() == 0.0 && (1.0..=255.0).contains(&z))
-                .then(|| Element::by_number(z as u8))
-                .flatten()
-                .ok_or_else(|| {
-                    MolRsError::validation(format!(
-                        "atoms row {row}: atomic number {z} is no element"
-                    ))
-                })
-        })
-        .collect()
-}
+mod boundary;
+
+pub use boundary::{BoundaryPartners, boundary_partners};
 
 #[cfg(test)]
 mod tests;

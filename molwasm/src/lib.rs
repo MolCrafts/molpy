@@ -108,7 +108,7 @@ mod perceive;
 mod polymer;
 
 // The JS namespace is flat; so is the crate root.
-pub use bonds::{BondPerception, PerceivedBonds};
+pub use bonds::{BondPerception, BoundaryPartners, PerceivedBonds, boundary_partners};
 #[cfg(feature = "builder")]
 pub use builder::{CarbonTubeBuilder, TubeExtent};
 #[cfg(feature = "compute")]
