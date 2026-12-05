@@ -98,6 +98,7 @@ mod mesh;
 pub(crate) mod neighbors;
 mod periodic;
 mod region;
+mod select;
 mod simbox;
 mod symmetry;
 mod trace;
@@ -120,6 +121,7 @@ pub use metadata::{MetaIter, MetaMap, MetaValue};
 pub use precision::{
     PRECISION_MAX, PRECISION_MIN, check_precision, quantize, quantize_in_place, quantum,
 };
+pub use select::{Formula, SelectError, Selection};
 pub use symmetry::{SpaceGroup, SymOp};
 pub use trajectory::{ObservableKind, ObservableRecord, ObservableValues, Trajectory};
 pub use type_labels::{BlockTypeLabels, TypeLabels, TypeName};

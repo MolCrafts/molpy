@@ -1,127 +1,159 @@
 # Selector
 
-You need every carbon within 3 Å of a point — without a page of nested
-`if` statements. How do you write that as a *query*?
+You need every heavy atom within 5 Å of a ligand — without a page of nested
+`if` statements, and without the browser viewer disagreeing with your script
+about which atoms that is. How do you write that as a *query*?
 
-**Selectors are composable predicates over `Block` rows.** They return a
-filtered block, or a boolean mask via `.mask()`, and combine with `&`, `|`,
-and `~`. molpy has two: `ColumnSelector` (rows whose column equals a value)
-and `AtomIndexSelector` (rows by 0-based position).
+**A selection is an expression over the atoms' columns.** `mp.core.Selection`
+parses text such as `within 5 of (res_name LIG) and not element H` and
+evaluates it to a boolean mask, one entry per atom. The parser and evaluator
+live in molrs, the Rust core, and every binding calls the same code: the same
+text selects the same atoms in Python and in molvis in the browser.
 
-What they are **not**: a second copy of the system, or a replacement for
-topology. They filter rows of an existing table.
+What a selection is **not**: a second copy of the system, or a replacement for
+topology. It reads the rows of an existing table and answers yes or no for
+each.
 
-## Column selectors
+## Selecting by value
 
-`ColumnSelector(value, column=...)` matches one column against one value. The
-column is named by a `mp.core.keys` constant and defaults to `keys.ELEMENT`.
+A column name followed by values selects the rows whose column holds one of
+them. Column names are the frame's own — `name`, `res_name`, `res_id`,
+`chain`, `mol_id`, `type`, `charge` — so there is no second vocabulary of
+keywords to learn.
 
 ```python
 import molpy as mp
-from molpy.core import AtomIndexSelector, ColumnSelector, keys
 import numpy as np
 
-# The Frame schema declares a dtype per field: `type` is the string label and
-# `type_id` is the number. Writing integers into `type` is rejected, not coerced.
 atoms = mp.Block(
- {
- "element": ["C", "C", "H", "H", "O", "N"],
- "type": ["c3", "c3", "hc", "hc", "oh", "n"],
- "type_id": np.array([1, 1, 2, 2, 3, 4], dtype=np.uint32),
- "x": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
- "y": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
- "z": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
- }
+    {
+        "element": ["N", "C", "C", "O", "C", "Cl", "O"],
+        "name": ["N", "CA", "C", "O", "C1", "CL1", "OW"],
+        "res_name": ["ALA", "ALA", "ALA", "ALA", "LIG", "LIG", "HOH"],
+        "res_id": np.array([1, 1, 1, 1, 1, 1, 1], dtype=np.uint64),
+        "charge": np.array([-0.3, 0.1, 0.5, -0.5, 0.0, -0.2, -0.8]),
+        "x": np.array([0.0, 1.5, 2.5, 2.5, 6.0, 7.7, 20.0]),
+        "y": np.zeros(7),
+        "z": np.zeros(7),
+    }
 )
 
-carbons = ColumnSelector("C")(atoms)
-print(carbons.n_rows) # 2
-print(carbons["element"]) # ['C' 'C']
-
-# Select by the string label, or point the selector at the numeric column.
-hydrogens = ColumnSelector("hc", column=keys.TYPE)(atoms)
-print(hydrogens["element"]) # ['H' 'H']
-print(ColumnSelector(2, column=keys.TYPE_ID)(atoms)["element"]) # ['H' 'H']
+backbone = mp.core.Selection("name N CA C O")
+print(backbone.mask(atoms))  # [ True  True  True  True False False False]
+print(backbone(atoms)["name"])  # ['N' 'CA' 'C' 'O']
 ```
 
-The value must have the column's type. `type` is always a string label, so
-`ColumnSelector(2, column=keys.TYPE)` raises `TypeError` when applied, instead
-of silently selecting nothing.
-
-## Selecting by row index
-
-`AtomIndexSelector` picks rows by their 0-based position in the block. It does
-not read the `id` column: `id` is a label (LAMMPS ids start at 1), never an
-index.
+Calling a selection on a block returns the selected rows; `mask` returns the
+flags. Text values take `*` and `?` as wildcards (`name C*`); quote a value to
+match it literally. Numeric columns take numbers and inclusive ranges
+(`res_id 1:10 15`), and `index` is the row position — never the `id` column,
+which is a label. `element` reads species from the `element` symbols, or from
+`atomic_number` when a frame has only numbers, and ignores case, so `element
+CL` is chlorine.
 
 ```python
-first_and_last = AtomIndexSelector([0, 5])(atoms)
-print(first_and_last["element"]) # ['C' 'N']
+print(mp.core.Selection("name C*")(atoms)["name"])  # ['CA' 'C' 'C1' 'CL1']
+print(mp.core.Selection("element CL")(atoms)["name"])  # ['CL1']
+print(mp.core.Selection("index 0 6")(atoms)["name"])  # ['N' 'OW']
 ```
 
-## Selecting by position: regions
+## Comparisons and logic
 
-Where an atom is — a slab, a sphere, a shell — is a geometric region's job.
-The regions (`mp.core.Cuboid`, `mp.core.Sphere`, `mp.core.HalfSpace`, …); each has
-the same `mask(block)` and is callable on a block, and they compose with `&`,
-`|` and `~` into an `mp.core.Region`. They read the `x`, `y`, `z` columns.
+Any column can be compared, after arithmetic if need be, and conditions
+combine with `and`, `or`, `not` and parentheses; `and` binds tighter than
+`or`. A bare word in a comparison is a column, so a text value there is
+quoted.
 
 ```python
-# x >= 2.5: the half-space whose outward normal points to -x
-right_half = mp.core.HalfSpace([-1.0, 0.0, 0.0], [2.5, 0.0, 0.0])(atoms)
-print(right_half["element"]) # ['H' 'O' 'N']
-
-near_origin = mp.core.Sphere([0.0, 0.0, 0.0], 1.5)(atoms)
-print(near_origin["element"]) # ['C' 'C']
+print(mp.core.Selection("charge < 0 and not element O")(atoms)["name"])  # ['N' 'CL1']
+print(mp.core.Selection("abs(charge) >= 0.5")(atoms)["name"])  # ['C' 'O' 'OW']
+print(mp.core.Selection('res_name == "LIG"')(atoms)["name"])  # ['C1' 'CL1']
 ```
 
-A shell selection — atoms between a minimum and maximum distance — is a common
-pattern for solvation analysis: the outer sphere without the inner one.
+The type of a value is checked against the column. A text value for a numeric
+column, or a column the atoms do not have, raises `mp.core.SelectError` — a
+`ValueError` whose `span` points at the offending part of the text — instead
+of silently selecting nothing:
 
 ```python
-center = [2.0, 0.0, 0.0]
-shell = (mp.core.Sphere(center, 2.5) & ~mp.core.Sphere(center, 1.0))(atoms)
-print(shell["element"])
+try:
+    mp.core.Selection("res_id ALA").mask(atoms)
+except mp.core.SelectError as error:
+    print(error.span)  # (7, 10): the text 'ALA'
 ```
 
-## Combining selectors with logic operators
+## Selecting by neighbourhood
 
-The real power of selectors comes from composition. `&` means AND, `|` means OR, `~` means NOT. The result is a new selector that can be applied or composed further.
+`within 5 of …` selects the atoms within 5 Å of any atom the inner selection
+picks, the inner atoms included. In a periodic box the distance is the minimum
+image. `bonded …` selects the atoms that share a bond with the inner ones,
+`byres …` whole residues (by `chain`, `res_id` and insertion code) and `bymol
+…` whole molecules (by `mol_id`). These read the frame, not just its atoms:
 
 ```python
-# (Carbon OR Oxygen) AND (x >= 0.5): a selector composes with a region
-sel = (ColumnSelector("C") | ColumnSelector("O")) & mp.core.HalfSpace(
- [-1.0, 0.0, 0.0], [0.5, 0.0, 0.0]
+frame = mp.Frame()
+frame["atoms"] = atoms
+frame["bonds"] = mp.Block(
+    {
+        "atomi": np.array([0, 1, 2, 4], dtype=np.uint64),
+        "atomj": np.array([1, 2, 3, 5], dtype=np.uint64),
+    }
 )
-result = sel(atoms)
-print(result["element"]) # ['C' 'O']
 
-# Everything except hydrogen
-no_h = ~ColumnSelector("H")
-print(no_h(atoms)["element"]) # ['C' 'C' 'O' 'N']
+pocket = mp.core.Selection("within 5 of (res_name LIG) and not res_name LIG")
+print(np.flatnonzero(pocket.mask(frame)))  # [1 2 3]
+print(np.flatnonzero(mp.core.Selection("bonded name CA").mask(frame)))  # [0 2]
 ```
 
-Nested combinations let you express precise scientific queries concisely.
+`within`, `bonded`, `byres` and `bymol` bind like `not`: `within 5 of res_name
+LIG and name CA` means `(within 5 of res_name LIG) and name CA`.
+
+## Named selections
+
+A selection can refer to a mask computed elsewhere as `$name`, passed in as
+`named`. This is how a viewer's saved selections and a script's own masks
+enter an expression:
 
 ```python
-# Heavy atoms near a specific point
-heavy_near = ~ColumnSelector("H") & mp.core.Sphere([2.0, 0.0, 0.0], 2.5)
-print(heavy_near(atoms)["element"])
+site = np.array([False, False, True, True, False, False, False])
+polar_site = mp.core.Selection("$site and element O")
+print(np.flatnonzero(polar_site.mask(frame, named={"site": site})))  # [3]
 ```
 
-## Working with masks directly
+## Formulas
 
-Sometimes you need the boolean mask rather than the filtered block — for indexing into other arrays, for NumPy operations, or for combining with external logic.
+The same language computes numbers. `mp.core.Formula` evaluates an arithmetic
+expression to one value per atom — for a derived column — and counts a
+condition as 1 where it holds:
 
 ```python
-mask = ColumnSelector("C").mask(atoms)
-print(mask) # [ True  True False False False False]
-print(np.where(mask)[0]) # [0 1]
-print(atoms["x"][mask]) # [0. 1.]
+radius = mp.core.Formula("sqrt(x^2 + y^2 + z^2)").values(frame)
+print(radius)  # [ 0.   1.5  2.5  2.5  6.   7.7 20. ]
+print(mp.core.Formula("element O").values(frame))  # [0. 0. 0. 1. 0. 0. 1.]
 ```
 
-## When to use selectors
+## Composing with regions
 
-Use selectors whenever you need to partition atoms in a `Block` — for analysis, for assigning properties, for feeding subsets into computations. They are faster and more readable than hand-written loops, and their composability means you build complex queries from simple, tested parts.
+Where an atom is — a slab, a sphere, a shell — can also be a geometric region
+(`mp.core.Cuboid`, `mp.core.Sphere`, `mp.core.HalfSpace`, …). Regions read the
+`x`, `y`, `z` columns, have the same `mask(block)` and compose with `&`, `|`
+and `~`; a selection composes with a region, or with an `AtomIndexSelector`,
+on either side.
+
+```python
+near_origin = mp.core.Sphere([0.0, 0.0, 0.0], 3.0)
+heavy_near = mp.core.Selection("not element H") & near_origin
+print(heavy_near(atoms)["name"])  # ['N' 'CA' 'C' 'O']
+
+first_two = mp.core.AtomIndexSelector([0, 1])
+print((first_two | mp.core.Selection("res_name HOH"))(atoms)["name"])  # ['N' 'CA' 'OW']
+```
+
+## When to use selections
+
+Use a selection whenever you partition atoms — for analysis, for assigning
+properties, for feeding subsets into computations. The expression is the
+record of what you meant: it reads like the question, it fails loudly when the
+data cannot answer it, and it means the same thing wherever molrs runs.
 
 See also: [Block and Frame](02_block_and_frame.md), [Box and Periodicity](03_box_and_periodicity.md).

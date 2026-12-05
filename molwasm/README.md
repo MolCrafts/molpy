@@ -189,6 +189,24 @@ const dcd   = writeDcd(frame);                                    // Uint8Array
   readers over a `Source` (`new GroReader(source)`): `readFrame(index)`
   (0-based, `undefined` past the end), `len()`, `isEmpty()`
 
+### Selection (`molrs::core::Selection` / `Formula`)
+
+The atom selection language every molrs binding shares — the same text
+selects the same atoms here as in Python (`mp.core.Selection`):
+
+```js
+const pocket = new Selection("within 5 of (res_name LIG) and not element H");
+pocket.indices(frame);                   // Uint32Array of row indices
+pocket.mask(frame, { site: siteFlags }); // Uint8Array; `$site` reads siteFlags
+new Formula("sqrt(x^2 + y^2)").values(frame); // Float64Array, one per atom
+```
+
+Columns are the frame's own (`name CA CB`, `res_id 1:10`, `charge < 0`,
+`element C Cl`, `index 0:99`); `and` / `or` / `not`, `within R of`,
+`bonded`, `byres`, `bymol` and `$name` combine them. A refused expression
+throws an `Error` named `SelectError` with `start` / `end` locating the
+offending text.
+
 ### Symmetry, superposition, depiction (`molrs::core`, `molrs::op`, `molrs::depict`)
 
 - `SpaceGroup.fromName(name, cell?)` / `fromHall(symbol)` /

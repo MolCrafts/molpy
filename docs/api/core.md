@@ -22,7 +22,7 @@ the trajectory splitters, both in `mp.core` beside the `Block` and
 | `CoarseGrain` | CG molecular graph (beads + CG bonds) | Coarse-grained modelling; mirrors `Atomistic` | All-atom work (use `Atomistic`) |
 | `mp.ff.forcefield.ForceField` | Force field container (styles → types → potentials) | Defining parameters before execution | Direct numerical computation |
 | `NodeRef` / `RelationRef` / `Refs` | Live handles onto graph nodes / relations and collections of them (an `Atom` is a node view, a `Bond` a relation view) | Code generic over node / relation kinds | Everyday atom / bond editing |
-| `Cuboid` / `Sphere` / `HalfSpace` / … / `Region` | Geometric regions (`contains(points)`, `mask(block)`, `distance(points)`, `&` / `\|` / `~` into a `Region`) | Spatial selection, packing restraints | Non-geometric masks (use a `ColumnSelector` / `MaskPredicate`) |
+| `Cuboid` / `Sphere` / `HalfSpace` / … / `Region` | Geometric regions (`contains(points)`, `mask(block)`, `distance(points)`, `&` / `\|` / `~` into a `Region`) | Spatial selection, packing restraints | Non-geometric masks (use a `Selection` / `MaskPredicate`) |
 | `UnitRegistry` / `UnitPreset` | Unit registry (with `k_B` and reduced LJ units) and named presets (`real`, `metal`, `openmm`, …) | Unit conversions and custom presets | Unit-agnostic array math |
 
 ## Canonical examples
@@ -128,7 +128,11 @@ Re-exported from the native core — `mp.Frame is molpy.core.Frame`:
 
 ::: molpy.core.MaskPredicate
 
-::: molpy.core.ColumnSelector
+::: molpy.core.Selection
+
+::: molpy.core.Formula
+
+::: molpy.core.SelectError
 
 ::: molpy.core.AtomIndexSelector
 

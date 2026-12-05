@@ -49,6 +49,16 @@ create_exception!(
 );
 
 create_exception!(
+    molpy.core,
+    SelectError,
+    PyValueError,
+    "Raised when a selection expression or formula is refused, by the parser \
+     or on the frame it is evaluated over (a missing column, a type mismatch). \
+     `span` is the `(start, end)` byte range of the offending part of \
+     `expression`. Subclasses Python `ValueError`."
+);
+
+create_exception!(
     molpy.builder,
     PolymerError,
     PyValueError,
@@ -267,4 +277,17 @@ fn notation_name(notation: molrs::io::smiles::Notation) -> &'static str {
 /// analysis error) to a Python `ValueError`. Shared by the analysis bindings.
 pub fn py_value_err<E: std::fmt::Display>(e: E) -> PyErr {
     PyValueError::new_err(e.to_string())
+}
+
+/// Convert a [`molrs::core::SelectError`] to a Python
+/// [`SelectError`](crate::error::SelectError) carrying `span` and
+/// `expression`'s offending range.
+pub fn select_error_to_pyerr(e: molrs::core::SelectError) -> PyErr {
+    Python::attach(|py| {
+        let err = SelectError::new_err(e.to_string());
+        match err.value(py).setattr("span", (e.span.start, e.span.end)) {
+            Ok(()) => err,
+            Err(failed) => failed,
+        }
+    })
 }

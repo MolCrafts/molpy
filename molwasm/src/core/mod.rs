@@ -12,6 +12,7 @@
 //!   (`molrs::core::Element`).
 //! - [`Box`] -- the periodic cell (Rust's `SimBox`), built from a [`Cell`].
 //! - [`SpaceGroup`] -- space-group operators; expands an asymmetric unit.
+//! - [`Selection`] / [`Formula`] -- the atom selection language (mask / values).
 //! - `cellWithBoundary` -- a cell's atoms with their copies on its faces,
 //!   edges and corners, as a crystal viewer draws them.
 //! - the regions -- the geometric solids and their composition.
@@ -48,6 +49,7 @@ pub(crate) mod neighbors;
 pub(crate) mod region;
 pub(crate) mod replicate;
 pub(crate) mod schema;
+pub(crate) mod select;
 pub(crate) mod simbox;
 pub(crate) mod symmetry;
 pub(crate) mod topology;
@@ -62,6 +64,7 @@ pub use neighbors::{NeighborList, NeighborQuery, Neighbors};
 pub use region::*;
 pub use replicate::replicate_cell;
 pub use schema::*;
+pub use select::{Formula, Selection};
 pub use simbox::{Box, Cell};
 pub use symmetry::SpaceGroup;
 pub use topology::Topology;

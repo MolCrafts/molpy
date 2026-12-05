@@ -1,0 +1,62 @@
+{
+  "about": "Hand-written selection goldens shared by the Rust, WASM and Python tests: one frame, the rows each expression selects, the values each formula yields, and the span each bad expression is refused at.",
+  "atoms": {
+    "element": ["N", "C", "C", "O", "N", "C", "Cl", "O"],
+    "name": ["N", "CA", "C", "O", "N", "C1", "CL1", "OW"],
+    "res_name": ["ALA", "ALA", "ALA", "ALA", "GLY", "LIG", "LIG", "HOH"],
+    "res_id": [1, 1, 1, 1, 2, 1, 1, 1],
+    "chain": ["A", "A", "A", "A", "A", "B", "B", "W"],
+    "mol_id": [1, 1, 1, 1, 1, 2, 2, 3],
+    "x": [0.0, 1.5, 2.5, 2.5, 3.6, 8.0, 9.7, 20.0],
+    "y": [0.0, 0.0, 1.0, 2.2, 0.4, 0.0, 0.0, 0.0],
+    "z": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    "charge": [-0.3, 0.1, 0.5, -0.5, -0.3, 0.0, -0.2, -0.8]
+  },
+  "bonds": {
+    "atomi": [0, 1, 2, 2, 5],
+    "atomj": [1, 2, 3, 4, 6]
+  },
+  "selections": [
+    { "expression": "all", "indices": [0, 1, 2, 3, 4, 5, 6, 7] },
+    { "expression": "none", "indices": [] },
+    { "expression": "element C", "indices": [1, 2, 5] },
+    { "expression": "element CL", "indices": [6] },
+    { "expression": "name C*", "indices": [1, 2, 5, 6] },
+    { "expression": "name \"C1\"", "indices": [5] },
+    { "expression": "res_name ALA GLY", "indices": [0, 1, 2, 3, 4] },
+    { "expression": "res_id 1 and chain A", "indices": [0, 1, 2, 3] },
+    { "expression": "res_id 2:5", "indices": [4] },
+    { "expression": "not element C", "indices": [0, 3, 4, 6, 7] },
+    { "expression": "charge < 0", "indices": [0, 3, 4, 6, 7] },
+    { "expression": "charge == -0.3", "indices": [0, 4] },
+    { "expression": "abs(charge) >= 0.5", "indices": [2, 3, 7] },
+    { "expression": "x > 2 and x < 9 or res_name HOH", "indices": [2, 3, 4, 5, 7] },
+    { "expression": "sqrt(x^2 + y^2) <= 1.5", "indices": [0, 1] },
+    { "expression": "res_name == \"LIG\"", "indices": [5, 6] },
+    { "expression": "chain != \"A\"", "indices": [5, 6, 7] },
+    { "expression": "index 0 7", "indices": [0, 7] },
+    { "expression": "index 2:4", "indices": [2, 3, 4] },
+    { "expression": "within 2 of res_name LIG", "indices": [5, 6] },
+    { "expression": "within 5 of (res_name LIG)", "indices": [4, 5, 6] },
+    { "expression": "bonded name CA", "indices": [0, 2] },
+    { "expression": "byres name CA", "indices": [0, 1, 2, 3] },
+    { "expression": "bymol name CL1", "indices": [5, 6] }
+  ],
+  "formulas": [
+    { "expression": "x * 2", "values": [0.0, 3.0, 5.0, 5.0, 7.2, 16.0, 19.4, 40.0] },
+    { "expression": "max(charge, 0)", "values": [0.0, 0.1, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0] },
+    { "expression": "element O", "values": [0, 0, 0, 1, 0, 0, 0, 1] },
+    { "expression": "2", "values": [2, 2, 2, 2, 2, 2, 2, 2] }
+  ],
+  "errors": [
+    { "expression": "name CA and", "span": [11, 11] },
+    { "expression": "res_name == LIG", "span": [12, 15] },
+    { "expression": "element Xx", "span": [8, 10] },
+    { "expression": "res_id ALA", "span": [7, 10] },
+    { "expression": "within 5 of x", "span": [12, 13] },
+    { "expression": "x + 1", "span": [0, 5] },
+    { "expression": "name == 1", "span": [0, 9] },
+    { "expression": "$pocket", "span": [0, 7] },
+    { "expression": "name CA res_name LIG", "span": [8, 16] }
+  ]
+}
