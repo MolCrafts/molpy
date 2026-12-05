@@ -54,8 +54,24 @@ namespace itself is flat. Every operation has exactly one door: no `Str` /
   `i64` / `u64`, `string`, `boolean`, a typed array for the vector dtypes, a
   JSON value for `json`), `setMeta(name, value)` stores a JS value as the
   dtype it is (`number` → `f64`, `bigint` → `i64`, `Float64Array(3)` →
-  `f64x3`, …), `metaKeys()
+  `f64x3`, …), `metaKeys()`. `clone()` is a second handle to the same frame
+  (nothing copied; `drop()` on either invalidates both).
+  `Frame.concat(frames)` joins frames end to end as a new frame
+  (`Frame::concat`): every block name becomes one block of the parts' rows,
+  a column a part lacks is filled and marked null, row references
+  (`atomi` … `atoml`, `members.ibead`, declared targets) are offset so each
+  part's bonds join its own atoms, other columns — `id` included — are
+  copied verbatim, and `meta` and the box are the first part's. The parts
+  stay owned by the caller, unchanged
 - **`Block`** — column store with typed arrays. Float columns are `Float64Array` (dtype `f64`).
+  `block.overlay(top)` returns a new block of the same rows with `top`'s
+  columns winning and this block's other columns kept (`Block::overlay`;
+  throws on a row-count or structural-shape mismatch).
+  `Block.withTrajectory(topology, trajectory)` puts one trajectory frame's
+  per-frame columns — `x y z`, `xu yu zu`, `vx vy vz`, `fx fy fz`,
+  `ix iy iz` — on the topology's rows by `id` and keeps every other column
+  from the topology (`molrs::core::with_trajectory`; throws as `Alignment`
+  does)
 - **`Box`** — simulation box with periodic boundary conditions, one
   constructor as `SimBox::new`: `new Box(cell, origin, pbc)` with a **`Cell`**
   (`Cell.matrix(h)` — 9 values, row-major, lattice vectors as columns —
@@ -205,7 +221,8 @@ Columns are the frame's own (`name CA CB`, `res_id 1:10`, `charge < 0`,
 `element C Cl`, `index 0:99`); `and` / `or` / `not`, `within R of`,
 `bonded`, `byres`, `bymol` and `$name` combine them. A refused expression
 throws an `Error` named `SelectError` with `start` / `end` locating the
-offending text.
+offending text and `expression` holding it; its message reads
+`Expression "<text>": <reason> (at <start>..<end>)`.
 
 ### Hierarchy (`molrs::core::Hierarchy`)
 
@@ -231,7 +248,14 @@ Rows named by their `id` instead of their position. `IdGraph` is a bond
 graph keyed by atom and bond ids that never renumbers; `Alignment` permutes a
 trajectory's rows onto a topology's by `id`; a `Changeset` of edits returns
 the edited frame and the changeset that undoes it; `frameChange` says what a
-step between frames invalidates:
+step between frames invalidates. Its optional third argument also judges
+packer growth: when more than one atom sits exactly at the origin those
+atoms are placeholders (molpack parks unplaced molecules there with the row
+count fixed), and a change in the occupied count is a full rebuild.
+`frameChangeByRevision` takes a store's block revisions instead of comparing
+species and bonds: after the box and the atom count, a block other than
+`atoms` at another revision, or a block set that changed, is a full rebuild
+(stage `"revisions"`):
 
 ```js
 const graph = new IdGraph();
@@ -239,6 +263,7 @@ graph.addBonds(Uint32Array.of(100, 101), Uint32Array.of(1, 2), Uint32Array.of(2,
 graph.removeAtom(2); // Uint32Array [100, 101]; atom 3 keeps its id
 
 const atoms = Alignment.between(topologyAtoms, trajectoryAtoms).apply(trajectoryAtoms);
+const system = Block.withTrajectory(topologyAtoms, trajectoryAtoms); // coords by id, rest from topology
 
 const edit = new Changeset();
 edit.remove("atoms", Uint32Array.of(20)); // takes its bonds, renumbers the rest
@@ -247,6 +272,13 @@ const edited = applied.frame();
 const restored = applied.undo().apply(edited).frame();
 
 frameChange(previous, next).kind; // "positions" | "bonds" | "full"
+frameChange(previous, next, true).reason; // "occupancy changed: 2 -> 4"
+frameChangeByRevision(
+  previous, next,
+  ["atoms", "bonds"], Float64Array.of(4, 1), // block -> store revision
+  ["atoms", "bonds"], Float64Array.of(5, 1),
+  true,
+).kind; // "positions": only atoms were rewritten
 ```
 
 ### Bonds from geometry (`molrs::perceive::BondPerception`) and image pairs
@@ -376,7 +408,9 @@ if (g.periodic) {
   `.rotation()` (9, row-major), `.translation()`, `.rmsd`, `.rho`,
   `.freedom` (`"unique"` | `"spin"` | `"free"`), `.spinAxis()`, `.center()`
 - `new Depictor(bondLength?).layout(frame)` — a new frame with 2D drawing
-  coordinates (`z = 0`), every other column kept
+  coordinates (`z = 0`), every other column kept; `.complete(frame)` keeps
+  `frame` as it is when every atom already has a finite `x` and `y`, and lays
+  it out otherwise
 
 ### 3D generation (`molrs::conformer`)
 

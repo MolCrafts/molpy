@@ -19,6 +19,9 @@
 //! const restored = applied.undo().apply(applied.frame()).frame();
 //!
 //! frameChange(previous, next).kind; // "positions" | "bonds" | "full"
+//! frameChange(previous, next, true); // also rebuilds on packer growth
+//! frameChangeByRevision(previous, next, ["atoms", "bonds"], Float64Array.of(4, 1),
+//!                       ["atoms", "bonds"], Float64Array.of(5, 1), true);
 //! ```
 
 use molrs::core::{Block as RsBlock, ChangeKind, ChangeStage, Edit, Frame as RsFrame};
@@ -199,6 +202,31 @@ impl Alignment {
     }
 }
 
+#[wasm_bindgen]
+impl Block {
+    /// A new block: the `topology` atoms with one `trajectory` frame's
+    /// per-frame columns on them (see `molrs::core::with_trajectory`).
+    ///
+    /// The trajectory's rows are put in the topology's order by `id`, as
+    /// `Alignment.between(topology, trajectory)` does. The per-frame columns
+    /// — `x y z`, `xu yu zu`, `vx vy vz`, `fx fy fz` and the image flags
+    /// `ix iy iz` (`molrs::core::PER_FRAME_KEYS`) — come from the aligned
+    /// trajectory, every other column from the topology, and a column only
+    /// one side has from that side. Neither block changes.
+    ///
+    /// @throws when the blocks differ in row count, an id repeats in the
+    /// topology, a trajectory id is missing from it, or the ids do not map
+    /// one-to-one.
+    #[wasm_bindgen(js_name = withTrajectory)]
+    pub fn with_trajectory(topology: &Block, trajectory: &Block) -> Result<Block, JsValue> {
+        let topology = topology.with_rs(RsBlock::clone)?;
+        let out = trajectory
+            .with_rs(|t| molrs::core::with_trajectory(&topology, t))?
+            .map_err(err)?;
+        Block::from_rs(out)
+    }
+}
+
 /// Reversible edits naming rows by `id`, applied in order (see
 /// `molrs::core::Changeset`).
 #[wasm_bindgen]
@@ -338,7 +366,7 @@ impl FrameChange {
     }
 
     /// The comparison that decided: `"cell"`, `"atoms"`, `"species"`,
-    /// `"bonds"` or `"unchanged"`.
+    /// `"bonds"`, `"revisions"` or `"unchanged"`.
     #[wasm_bindgen(getter)]
     pub fn stage(&self) -> String {
         match self.inner.stage {
@@ -346,6 +374,7 @@ impl FrameChange {
             ChangeStage::Atoms => "atoms",
             ChangeStage::Species => "species",
             ChangeStage::Bonds => "bonds",
+            ChangeStage::Revisions => "revisions",
             ChangeStage::Unchanged => "unchanged",
         }
         .to_string()
@@ -360,12 +389,92 @@ impl FrameChange {
 
 /// Compare `previous` with `next`: the box, the atom count, the species,
 /// then the bonds; the first difference decides. Coordinates are never
-/// compared.
+/// compared, except that with `occupancy` a step that changes how many
+/// atoms are not packer placeholders (more than one atom exactly at the
+/// origin) is a full rebuild unless it already was one.
 #[wasm_bindgen(js_name = frameChange)]
-pub fn frame_change(previous: &Frame, next: &Frame) -> Result<FrameChange, JsValue> {
+pub fn frame_change(
+    previous: &Frame,
+    next: &Frame,
+    occupancy: Option<bool>,
+) -> Result<FrameChange, JsValue> {
     let previous = previous.with_frame(|f| Ok(f.clone()))?;
-    let inner = next.with_frame(|f| Ok(molrs::core::FrameChange::between(&previous, f)))?;
+    let inner = next.with_frame(|f| {
+        let change = molrs::core::FrameChange::between(&previous, f);
+        Ok(occupied(change, occupancy, &previous, f))
+    })?;
     Ok(FrameChange { inner })
+}
+
+/// Compare `previous` with `next` when a store vouches for their blocks:
+/// `prevNames[k]` was last written at store revision `prevRevisions[k]`
+/// (whole numbers), and the same for `next`. The box, the atoms block and
+/// its count come first; then a block set that changed, or a block other
+/// than `atoms` at another revision, is a full rebuild (stage
+/// `"revisions"`); otherwise only positions change. `occupancy` as in
+/// `frameChange`.
+///
+/// # Errors
+///
+/// When the names and revisions of one frame differ in length, or a
+/// revision is not a whole number ≥ 0.
+#[wasm_bindgen(js_name = frameChangeByRevision)]
+pub fn frame_change_by_revision(
+    previous: &Frame,
+    next: &Frame,
+    prev_names: Vec<String>,
+    prev_revisions: &[f64],
+    next_names: Vec<String>,
+    next_revisions: &[f64],
+    occupancy: Option<bool>,
+) -> Result<FrameChange, JsValue> {
+    let prev_set = revisions(prev_names, prev_revisions)?;
+    let next_set = revisions(next_names, next_revisions)?;
+    let previous = previous.with_frame(|f| Ok(f.clone()))?;
+    let inner = next.with_frame(|f| {
+        let change =
+            molrs::core::FrameChange::between_revisions(&previous, f, &prev_set, &next_set);
+        Ok(occupied(change, occupancy, &previous, f))
+    })?;
+    Ok(FrameChange { inner })
+}
+
+/// `change`, also judging the occupancy when `occupancy` is `true`.
+fn occupied(
+    change: molrs::core::FrameChange,
+    occupancy: Option<bool>,
+    previous: &RsFrame,
+    next: &RsFrame,
+) -> molrs::core::FrameChange {
+    if occupancy.unwrap_or(false) {
+        change.with_occupancy(previous, next)
+    } else {
+        change
+    }
+}
+
+/// Block names paired with their store revisions.
+fn revisions(names: Vec<String>, revisions: &[f64]) -> Result<Vec<(String, u64)>, JsValue> {
+    if names.len() != revisions.len() {
+        return Err(err(format!(
+            "frameChangeByRevision: {} block names but {} revisions",
+            names.len(),
+            revisions.len()
+        )));
+    }
+    names
+        .into_iter()
+        .zip(revisions)
+        .map(|(name, &revision)| {
+            if revision >= 0.0 && revision.fract() == 0.0 {
+                Ok((name, revision as u64))
+            } else {
+                Err(err(format!(
+                    "frameChangeByRevision: revision {revision} of {name} is not a whole number >= 0"
+                )))
+            }
+        })
+        .collect()
 }
 
 /// The verdict of the boxes alone: a full rebuild when the box appeared,
@@ -457,20 +566,146 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
+    fn with_trajectory_lays_coordinates_on_the_topology_rows_by_id() {
+        let topology = atoms(&[3, 1, 2], &[0.0, 0.0, 0.0]);
+        let frame = atoms(&[1, 2, 3], &[10.0, 20.0, 30.0]);
+        let topology = topology.get("atoms").unwrap();
+        let out = Block::with_trajectory(&topology, &frame.get("atoms").unwrap()).unwrap();
+        assert_eq!(xs(&out), vec![30.0, 10.0, 20.0]);
+        // The topology keeps its own rows.
+        assert_eq!(xs(&topology), vec![0.0, 0.0, 0.0]);
+
+        let stranger = atoms(&[1, 2, 9], &[0.0, 0.0, 0.0]);
+        let err = Block::with_trajectory(&topology, &stranger.get("atoms").unwrap())
+            .err()
+            .expect("unknown id");
+        assert!(
+            err.as_string()
+                .unwrap()
+                .contains("missing from the reference"),
+            "{err:?}"
+        );
+    }
+
+    #[wasm_bindgen_test]
     fn frame_change_names_its_verdict() {
         let a = atoms(&[1, 2], &[0.0, 1.0]);
         let b = atoms(&[1, 2], &[5.0, 6.0]);
-        let change = frame_change(&a, &b).unwrap();
+        let change = frame_change(&a, &b, None).unwrap();
         assert_eq!(
             (change.kind().as_str(), change.stage().as_str()),
             ("positions", "unchanged")
         );
         assert!(cell_change(&a, &b).unwrap().is_none());
         let c = atoms(&[1], &[0.0]);
-        let change = frame_change(&a, &c).unwrap();
+        let change = frame_change(&a, &c, None).unwrap();
         assert_eq!(
             (change.kind().as_str(), change.reason().as_str()),
             ("full", "atom count changed: 2 -> 1")
         );
+    }
+
+    /// Atoms on the x axis (y = z = 0).
+    fn on_axis(x: &[f64]) -> Frame {
+        let mut block = RsBlock::new();
+        let zeros = vec![0.0; x.len()];
+        for (key, values) in [("x", x), ("y", &zeros[..]), ("z", &zeros[..])] {
+            block
+                .insert(
+                    key,
+                    ndarray::Array1::from_vec(values.to_vec()).into_dyn(),
+                    None,
+                )
+                .unwrap();
+        }
+        let mut frame = RsFrame::new();
+        frame.insert("atoms", block);
+        Frame::from_rs(frame).unwrap()
+    }
+
+    #[wasm_bindgen_test]
+    fn frame_change_judges_occupancy_when_asked() {
+        let before = on_axis(&[1.4, 0.0, 0.0]);
+        let after = on_axis(&[1.4, 2.8, 0.0]);
+        let plain = frame_change(&before, &after, None).unwrap();
+        assert_eq!(plain.kind(), "positions");
+        let off = frame_change(&before, &after, Some(false)).unwrap();
+        assert_eq!(off.kind(), "positions");
+        let on = frame_change(&before, &after, Some(true)).unwrap();
+        assert_eq!(
+            (
+                on.kind().as_str(),
+                on.stage().as_str(),
+                on.reason().as_str()
+            ),
+            ("full", "atoms", "occupancy changed: 1 -> 3")
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn frame_change_by_revision_reads_named_revisions() {
+        let a = on_axis(&[0.0, 1.0, 2.0]);
+        let b = on_axis(&[0.5, 1.5, 2.5]);
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let quiet = frame_change_by_revision(
+            &a,
+            &b,
+            names(&["atoms", "bonds"]),
+            &[4.0, 1.0],
+            names(&["bonds", "atoms"]),
+            &[1.0, 5.0],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            (quiet.kind().as_str(), quiet.stage().as_str()),
+            ("positions", "unchanged")
+        );
+        let bumped = frame_change_by_revision(
+            &a,
+            &b,
+            names(&["atoms", "bonds"]),
+            &[4.0, 1.0],
+            names(&["atoms", "bonds"]),
+            &[5.0, 2.0],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                bumped.kind().as_str(),
+                bumped.stage().as_str(),
+                bumped.reason().as_str()
+            ),
+            (
+                "full",
+                "revisions",
+                "store index: bonds block updated (1 -> 2)"
+            )
+        );
+        let grown = on_axis(&[0.0, 0.0, 2.0]);
+        let parked = on_axis(&[0.0, 1.0, 2.0]);
+        let one = names(&["atoms"]);
+        let occupancy = frame_change_by_revision(
+            &grown,
+            &parked,
+            one.clone(),
+            &[0.0],
+            one.clone(),
+            &[1.0],
+            Some(true),
+        )
+        .unwrap();
+        assert_eq!(occupancy.reason(), "occupancy changed: 1 -> 3");
+        // A name without a revision, or a revision that is no whole number,
+        // is refused.
+        assert!(
+            frame_change_by_revision(&a, &b, one.clone(), &[], one.clone(), &[0.0], None).is_err()
+        );
+        assert!(
+            frame_change_by_revision(&a, &b, one.clone(), &[0.5], one.clone(), &[0.0], None)
+                .is_err()
+        );
+        assert!(frame_change_by_revision(&a, &b, one.clone(), &[-1.0], one, &[0.0], None).is_err());
     }
 }

@@ -509,6 +509,74 @@ impl Frame {
             .drop_frame(self.inner.id)
             .map_err(js_err)
     }
+
+    /// A second handle to the same frame; nothing is copied.
+    ///
+    /// A write through either handle is seen through both, and `drop()` on
+    /// either invalidates both. `free()` releases only the handle it is
+    /// called on.
+    ///
+    /// # Example (JavaScript)
+    ///
+    /// ```js
+    /// const alias = frame.clone();
+    /// alias.delBlock("bonds"); // frame.has("bonds") is now false
+    /// ```
+    #[wasm_bindgen(js_name = clone)]
+    pub fn duplicate(&self) -> Frame {
+        Frame {
+            inner: self.inner.clone(),
+        }
+    }
+
+    /// The frames joined end to end, block by block, as a new frame
+    /// ([`Frame::concat`](molrs::core::Frame::concat)); every part stays
+    /// owned by its caller and unchanged.
+    ///
+    /// - Each block name any part has becomes one block of the parts' rows
+    ///   in order. A column a part lacks is filled for its rows (`0`,
+    ///   `false`, `""`) and marked null (`validity`).
+    /// - Row references into a block of the same frame (`atomi` … `atoml`,
+    ///   `members.ibead`, declared targets) are offset by the rows the
+    ///   earlier parts hold in that block, so each part's bonds join its own
+    ///   atoms. Every other column, `id` included, is copied verbatim.
+    /// - `meta` and the box are the first part's.
+    ///
+    /// No parts give an empty frame.
+    ///
+    /// # Errors
+    ///
+    /// Throws when an element is not a `Frame`, two parts carry one column
+    /// under different dtypes or per-row shapes, or a part's relation block
+    /// indexes a block that part lacks.
+    ///
+    /// # Example (JavaScript)
+    ///
+    /// ```js
+    /// const joined = Frame.concat([protein, ligand]);
+    /// joined.get("atoms").nRows; // protein's atoms + ligand's
+    /// ```
+    pub fn concat(
+        #[wasm_bindgen(unchecked_param_type = "Frame[]")] frames: &JsArray,
+    ) -> Result<Frame, JsValue> {
+        use wasm_bindgen::convert::TryFromJsValue;
+        let parts = frames
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let handle = super::duplicate(&item)
+                    .and_then(|dup| Frame::try_from_js_value(dup).ok())
+                    .ok_or_else(|| {
+                        JsValue::from_str(&format!("Frame.concat: element {index} is not a Frame"))
+                    })?;
+                // Blocks share their columns copy-on-write: no data is copied.
+                handle.with_frame(|f| Ok(f.clone()))
+            })
+            .collect::<Result<Vec<_>, JsValue>>()?;
+        let joined = molrs::core::Frame::concat(&parts)
+            .map_err(|e| JsValue::from_str(&format!("Frame.concat: {e}")))?;
+        Frame::from_rs(joined)
+    }
 }
 
 impl Default for Frame {
@@ -806,6 +874,86 @@ mod tests {
             frame.meta_keys().unwrap(),
             vec!["energy".to_string(), "config".to_string()]
         );
+    }
+
+    /// A frame of `n` atoms at x = 0, 1, …, bonded in a chain.
+    fn chain(n: u64) -> Frame {
+        use molrs::core::Block as RsBlock;
+        use ndarray::Array1;
+        let mut atoms = RsBlock::new();
+        atoms
+            .insert(
+                "x",
+                Array1::from_iter((0..n).map(|i| i as f64)).into_dyn(),
+                None,
+            )
+            .unwrap();
+        let mut bonds = RsBlock::new();
+        bonds
+            .insert("atomi", Array1::from_iter(0..n - 1).into_dyn(), None)
+            .unwrap();
+        bonds
+            .insert("atomj", Array1::from_iter(1..n).into_dyn(), None)
+            .unwrap();
+        let mut frame = molrs::core::Frame::new();
+        frame.insert("atoms", atoms);
+        frame.insert("bonds", bonds);
+        Frame::from_rs(frame).unwrap()
+    }
+
+    /// Call JS method `name` on `target` with `args`.
+    fn call(target: &JsValue, name: &str, args: &JsArray) -> Result<JsValue, JsValue> {
+        let method: js_sys::Function =
+            js_sys::Reflect::get(target, &JsValue::from_str(name))?.dyn_into()?;
+        method.apply(target, args)
+    }
+
+    #[wasm_bindgen_test]
+    fn concat_joins_the_parts_and_leaves_every_part_usable() {
+        let (a, b): (JsValue, JsValue) = (chain(2).into(), chain(3).into());
+        let parts = JsArray::of2(&a, &b);
+        let joined = Frame::concat(&parts).unwrap();
+        joined
+            .with_frame(|f| {
+                assert_eq!(f["atoms"].n_rows(), Some(5));
+                let atomi = f["bonds"]
+                    .get("atomi")
+                    .and_then(|c| c.get::<u64>())
+                    .unwrap();
+                // The diatomic's bond, then the triatomic's from atom 2.
+                assert_eq!(atomi.iter().copied().collect::<Vec<_>>(), [0, 2, 3]);
+                Ok(())
+            })
+            .unwrap();
+        // The JS objects still own their frames.
+        for part in [&a, &b] {
+            let has = call(part, "has", &JsArray::of1(&JsValue::from_str("atoms"))).unwrap();
+            assert_eq!(has.as_bool(), Some(true));
+        }
+    }
+
+    #[wasm_bindgen_test]
+    fn concat_of_no_parts_is_an_empty_frame_and_a_stranger_throws() {
+        assert!(
+            Frame::concat(&JsArray::new())
+                .unwrap()
+                .keys()
+                .unwrap()
+                .is_empty()
+        );
+        let parts = JsArray::of2(&chain(2).into(), &JsValue::from_f64(1.0));
+        let text = js_error(Frame::concat(&parts));
+        assert!(text.contains("element 1 is not a Frame"), "{text}");
+    }
+
+    #[wasm_bindgen_test]
+    fn clone_is_a_second_handle_to_the_same_frame() {
+        let frame = chain(2);
+        let other = frame.duplicate();
+        other.del_block("bonds").unwrap();
+        assert!(!frame.has("bonds").unwrap());
+        frame.drop_frame().unwrap();
+        assert!(other.has("atoms").is_err());
     }
 
     #[wasm_bindgen_test]

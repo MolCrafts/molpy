@@ -4,7 +4,7 @@
 use ndarray::{Array1, Array2};
 
 use super::BondPerception;
-use crate::core::{Block, Element, Frame, MolRsError, keys};
+use crate::core::{Block, Element, Frame, MolRsError, keys, origin_placeholders};
 use crate::op::{F, Idx};
 
 /// The bonds-block columns holding the lattice image of `atomj` each bond
@@ -15,9 +15,9 @@ pub const IMAGE_KEYS: [&str; 3] = ["image_a", "image_b", "image_c"];
 /// How a frame's rows enter [`BondPerception::bond_frame`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameBonding {
-    /// Leave out molecules a packer has not placed yet: when more than one
-    /// atom sits exactly at the origin, those atoms (molpack parks unplaced
-    /// molecules there). A single atom at the origin is a real atom.
+    /// Leave out molecules a packer has not placed yet: the
+    /// [`origin_placeholders`] (when more than one atom sits exactly at the
+    /// origin, those atoms; a single atom there is a real atom).
     pub skip_origin_sentinels: bool,
     /// The species an atom with atomic number 0 (unknown) bonds as; `None`
     /// leaves such atoms out.
@@ -59,10 +59,13 @@ impl BondPerception {
             super::BondRule::Distance { .. } => None,
             _ => Some(species_of(atoms, how.unknown_species)?),
         };
-        let parked = |i: usize| positions.row(i).iter().all(|&v| v == 0.0);
-        let skip_origin = how.skip_origin_sentinels && (0..n).filter(|&i| parked(i)).count() > 1;
+        let parked = if how.skip_origin_sentinels {
+            origin_placeholders(positions.view())
+        } else {
+            vec![false; n]
+        };
         let kept: Vec<usize> = (0..n)
-            .filter(|&i| !(skip_origin && parked(i)))
+            .filter(|&i| !parked[i])
             .filter(|&i| species.as_ref().is_none_or(|s| s[i].is_some()))
             .collect();
 

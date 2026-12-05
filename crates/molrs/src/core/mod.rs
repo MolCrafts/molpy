@@ -17,8 +17,9 @@
 //! - the molecular graph: [`MolGraph`], [`Atomistic`], [`CoarseGrain`],
 //!   [`Port`], [`Topology`], [`Element`], [`BondOrder`];
 //! - stable identity — rows named by their `id`: [`Alignment`],
-//!   [`IdGraph`], reversible [`Changeset`]s of [`Edit`]s, and the
-//!   [`FrameChange`] between two frames;
+//!   [`IdGraph`], reversible [`Changeset`]s of [`Edit`]s, the
+//!   [`FrameChange`] between two frames, the packer placeholders
+//!   ([`origin_placeholders`]) it can judge, and [`with_trajectory`];
 //! - space: [`SimBox`], the regions ([`Region`], [`Sphere`], …), neighbour
 //!   search ([`NeighborList`], [`VerletSkin`], …), [`GhostSet`],
 //!   [`TriMesh`], [`Trace`];
@@ -75,6 +76,7 @@ mod frame_access;
 mod frame_view;
 mod identity;
 mod metadata;
+mod occupancy;
 pub(crate) mod precision;
 mod trajectory;
 pub(crate) mod type_labels;
@@ -123,8 +125,12 @@ pub use frame::Frame;
 pub use frame_access::FrameAccess;
 pub use frame_view::FrameView;
 pub use hierarchy::Hierarchy;
-pub use identity::{Alignment, ChangeKind, ChangeStage, Changeset, Edit, FrameChange, IdGraph};
+pub use identity::{
+    Alignment, ChangeKind, ChangeStage, Changeset, Edit, FrameChange, IdGraph, PER_FRAME_KEYS,
+    with_trajectory,
+};
 pub use metadata::{MetaIter, MetaMap, MetaValue};
+pub use occupancy::origin_placeholders;
 pub use precision::{
     PRECISION_MAX, PRECISION_MIN, check_precision, quantize, quantize_in_place, quantum,
 };

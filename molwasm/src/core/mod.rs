@@ -35,7 +35,8 @@
 //!
 //! [`FrameArenaCell`]: molrs_ffi::FrameArenaCell
 
-use wasm_bindgen::JsValue;
+use js_sys::{Function, Reflect};
+use wasm_bindgen::{JsCast, JsValue};
 
 use molrs_ffi::FfiError;
 
@@ -76,6 +77,22 @@ pub use select::{Formula, Selection};
 pub use simbox::{Box, Cell};
 pub use symmetry::SpaceGroup;
 pub use topology::Topology;
+
+/// A second handle to `value`, from its `clone()`, if it has one.
+///
+/// Converting a JS value to a bound class (`TryFromJsValue`) moves the value
+/// out of that JS object and leaves the object unusable; converting this
+/// second handle instead leaves the caller's object owning its value.
+pub(crate) fn duplicate(value: &JsValue) -> Option<JsValue> {
+    if !value.is_object() {
+        return None;
+    }
+    let method = Reflect::get(value, &JsValue::from_str("clone"))
+        .ok()?
+        .dyn_into::<Function>()
+        .ok()?;
+    method.call0(value).ok()
+}
 
 /// Convert an [`FfiError`] into a [`JsValue`] string for propagation
 /// to JavaScript as a thrown exception.

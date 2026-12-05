@@ -2,7 +2,9 @@
 //!
 //! One expression language for every binding: the same text selects the same
 //! atoms here as in Python. A refused expression throws an `Error` named
-//! `SelectError` whose `start` / `end` give the offending range of the text.
+//! `SelectError` whose `start` / `end` give the offending range of the text,
+//! `expression` the text itself; its message reads
+//! `Expression "<text>": <reason> (at <start>..<end>)`.
 //!
 //! # Example (JavaScript)
 //!
@@ -19,19 +21,17 @@ use wasm_bindgen::prelude::*;
 
 use super::frame::Frame;
 
-/// A JS `Error` named `SelectError` carrying the span as `start` / `end`.
-fn select_err(e: molrs::core::SelectError) -> JsValue {
-    let error = js_sys::Error::new(&e.to_string());
+/// A JS `Error` named `SelectError` for the refused `text`, carrying the
+/// span as `start` / `end` and the text as `expression`.
+fn select_err(text: &str, e: molrs::core::SelectError) -> JsValue {
+    let error = js_sys::Error::new(&format!("Expression \"{text}\": {e}"));
     error.set_name("SelectError");
-    let set = |key: &str, value: usize| {
-        let _ = js_sys::Reflect::set(
-            &error,
-            &JsValue::from_str(key),
-            &JsValue::from(value as u32),
-        );
+    let set = |key: &str, value: JsValue| {
+        let _ = js_sys::Reflect::set(&error, &JsValue::from_str(key), &value);
     };
-    set("start", e.span.start);
-    set("end", e.span.end);
+    set("start", JsValue::from(e.span.start as u32));
+    set("end", JsValue::from(e.span.end as u32));
+    set("expression", JsValue::from_str(text));
     error.into()
 }
 
@@ -68,7 +68,7 @@ impl Selection {
     pub fn new(text: &str) -> Result<Selection, JsValue> {
         molrs::core::Selection::parse(text)
             .map(|inner| Selection { inner })
-            .map_err(select_err)
+            .map_err(|e| select_err(text, e))
     }
 
     /// The expression text.
@@ -83,7 +83,11 @@ impl Selection {
     /// @throws SelectError when the expression cannot be evaluated on `frame`.
     pub fn mask(&self, frame: &Frame, named: Option<js_sys::Object>) -> Result<Vec<u8>, JsValue> {
         let named = named_masks(named);
-        let mask = frame.with_frame(|f| self.inner.mask(f, &named).map_err(select_err))?;
+        let mask = frame.with_frame(|f| {
+            self.inner
+                .mask(f, &named)
+                .map_err(|e| select_err(self.inner.text(), e))
+        })?;
         Ok(mask.into_iter().map(u8::from).collect())
     }
 
@@ -96,7 +100,11 @@ impl Selection {
         named: Option<js_sys::Object>,
     ) -> Result<Vec<u32>, JsValue> {
         let named = named_masks(named);
-        let mask = frame.with_frame(|f| self.inner.mask(f, &named).map_err(select_err))?;
+        let mask = frame.with_frame(|f| {
+            self.inner
+                .mask(f, &named)
+                .map_err(|e| select_err(self.inner.text(), e))
+        })?;
         Ok((0..mask.len() as u32)
             .filter(|&i| mask[i as usize])
             .collect())
@@ -119,7 +127,7 @@ impl Formula {
     pub fn new(text: &str) -> Result<Formula, JsValue> {
         molrs::core::Formula::parse(text)
             .map(|inner| Formula { inner })
-            .map_err(select_err)
+            .map_err(|e| select_err(text, e))
     }
 
     /// The expression text.
@@ -133,7 +141,11 @@ impl Formula {
     ///
     /// @throws SelectError when the formula cannot be evaluated on `frame`.
     pub fn values(&self, frame: &Frame) -> Result<Vec<f64>, JsValue> {
-        frame.with_frame(|f| self.inner.values(f).map_err(select_err))
+        frame.with_frame(|f| {
+            self.inner
+                .values(f)
+                .map_err(|e| select_err(self.inner.text(), e))
+        })
     }
 }
 
@@ -236,6 +248,16 @@ mod tests {
                 "{text}"
             );
             assert_eq!(get(&error, "end").as_f64(), span.get(1).as_f64(), "{text}");
+            // The message and an `expression` property name the refused text.
+            assert_eq!(
+                get(&error, "expression").as_string().as_deref(),
+                Some(text.as_str())
+            );
+            let message = get(&error, "message").as_string().unwrap();
+            assert!(
+                message.starts_with(&format!("Expression \"{text}\": ")),
+                "{message}"
+            );
         }
     }
 

@@ -129,6 +129,26 @@ impl Depictor {
         }
         Ok(out)
     }
+
+    /// `mol` itself (a copy) when every atom already has a finite `x` and
+    /// `y` — coordinates someone drew or read win — and otherwise
+    /// [`layout`](Self::layout), which places every atom. A molecule without
+    /// atoms is returned as it is.
+    ///
+    /// # Errors
+    ///
+    /// As [`layout`](Self::layout).
+    pub fn complete(&self, mol: &Atomistic) -> Result<Atomistic, MolRsError> {
+        let placed = |key: &str| {
+            mol.atoms()
+                .all(|(_, atom)| atom.get_f64(key).is_some_and(f64::is_finite))
+        };
+        if placed(keys::X) && placed(keys::Y) {
+            Ok(mol.clone())
+        } else {
+            self.layout(mol)
+        }
+    }
 }
 
 /// The molecule in index space: atom `i` is the `i`-th of `atom_ids`.
@@ -894,6 +914,34 @@ mod tests {
             }
         }
         best
+    }
+
+    #[test]
+    fn complete_keeps_coordinates_every_atom_already_has() {
+        let mut mol = chain(2);
+        let ids: Vec<_> = mol.atom_ids().collect();
+        for (k, id) in ids.iter().enumerate() {
+            mol.set_atom(*id, keys::X, 10.0 * k as f64).unwrap();
+            mol.set_atom(*id, keys::Y, 3.0).unwrap();
+        }
+        let out = Depictor::default().complete(&mol).unwrap();
+        let kept: Vec<[Option<f64>; 2]> = out
+            .atoms()
+            .map(|(_, a)| [a.get_f64(keys::X), a.get_f64(keys::Y)])
+            .collect();
+        assert_eq!(kept, [[Some(0.0), Some(3.0)], [Some(10.0), Some(3.0)]]);
+    }
+
+    #[test]
+    fn complete_lays_out_every_atom_when_one_lacks_a_coordinate() {
+        let mut mol = chain(3);
+        let first = mol.atom_ids().next().unwrap();
+        mol.set_atom(first, keys::X, 10.0).unwrap();
+        mol.set_atom(first, keys::Y, f64::NAN).unwrap();
+        let out = Depictor::default().complete(&mol).unwrap();
+        let p = xy(&out);
+        assert!((dist(p[0], p[1]) - L).abs() < 1e-9);
+        assert!((dist(p[1], p[2]) - L).abs() < 1e-9);
     }
 
     #[test]

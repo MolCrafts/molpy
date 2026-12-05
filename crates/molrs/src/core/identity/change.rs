@@ -1,6 +1,8 @@
 //! What changed between two frames, as a viewer must react to it.
 
-use crate::core::{Block, Element, Frame, keys};
+use ndarray::Array2;
+
+use crate::core::{Block, Element, Frame, keys, origin_placeholders};
 
 /// How much of a frame's drawing a change invalidates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,12 +20,16 @@ pub enum ChangeKind {
 pub enum ChangeStage {
     /// The box appeared, vanished, or changed periodicity, matrix or origin.
     Cell,
-    /// An `atoms` block is missing, or the atom count changed.
+    /// An `atoms` block is missing, the atom count changed, or (with
+    /// [`FrameChange::with_occupancy`]) the occupied count changed.
     Atoms,
     /// The species changed.
     Species,
     /// The bonds appeared, vanished, changed count or were rewired.
     Bonds,
+    /// A store's block revisions say a block other than `atoms` was
+    /// rewritten, appeared or vanished ([`FrameChange::between_revisions`]).
+    Revisions,
     /// Nothing but positions differ.
     Unchanged,
 }
@@ -72,20 +78,10 @@ impl FrameChange {
     pub fn between(previous: &Frame, next: &Frame) -> Self {
         use ChangeKind::{Bonds, Full, Positions};
         use ChangeStage as S;
-        if let Some(cell) = Self::between_cells(previous, next) {
-            return cell;
-        }
-        let (Some(atoms_a), Some(atoms_b)) = (previous.get("atoms"), next.get("atoms")) else {
-            return Self::new(Full, S::Atoms, "an atoms block is missing");
+        let (atoms_a, atoms_b) = match Self::between_atoms(previous, next) {
+            Ok(atoms) => atoms,
+            Err(change) => return change,
         };
-        let (n_a, n_b) = (atoms_a.n_rows().unwrap_or(0), atoms_b.n_rows().unwrap_or(0));
-        if n_a != n_b {
-            return Self::new(
-                Full,
-                S::Atoms,
-                format!("atom count changed: {n_a} -> {n_b}"),
-            );
-        }
         if !same_species(atoms_a, atoms_b) {
             return Self::new(Full, S::Species, "species changed");
         }
@@ -114,6 +110,114 @@ impl FrameChange {
             }
         }
     }
+
+    /// Compare `previous` with `next` when a store vouches for their blocks:
+    /// `previous_revisions` and `next_revisions` name each block of the
+    /// frame's record and the store revision it was last written in (a
+    /// block's revision moves only when its content does; names are
+    /// unique). The box, the atoms block and its count are compared as in
+    /// [`between`](Self::between); then a block set of another size, a
+    /// block of `next` absent from `previous`, or a block other than
+    /// `atoms` at another revision is a full rebuild at
+    /// [`ChangeStage::Revisions`]. Otherwise only positions change: the
+    /// `atoms` revision moves with every step, and species and bonds are
+    /// never read (a store that rewrites species per step must be compared
+    /// with [`between`](Self::between)).
+    pub fn between_revisions<S: AsRef<str>>(
+        previous: &Frame,
+        next: &Frame,
+        previous_revisions: &[(S, u64)],
+        next_revisions: &[(S, u64)],
+    ) -> Self {
+        if let Err(change) = Self::between_atoms(previous, next) {
+            return change;
+        }
+        let full = |reason: String| Self::new(ChangeKind::Full, ChangeStage::Revisions, reason);
+        if previous_revisions.len() != next_revisions.len() {
+            return full("store index: block set changed".into());
+        }
+        for (name, after) in next_revisions {
+            let name = name.as_ref();
+            let before = previous_revisions
+                .iter()
+                .find(|(other, _)| other.as_ref() == name)
+                .map(|&(_, revision)| revision);
+            match before {
+                None => return full(format!("store index: {name} block appeared")),
+                Some(before) if name != "atoms" && before != *after => {
+                    return full(format!(
+                        "store index: {name} block updated ({before} -> {after})"
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        Self::new(
+            ChangeKind::Positions,
+            ChangeStage::Unchanged,
+            "store index: topology blocks unchanged; only atoms updated",
+        )
+    }
+
+    /// This verdict, also judging the occupancy of packer growth: unless it
+    /// is already a full rebuild, a step whose occupied count (the atoms
+    /// [`origin_placeholders`] leaves) differs is a full rebuild at
+    /// [`ChangeStage::Atoms`]. A packer parks unplaced molecules at the
+    /// origin with the row count fixed, so growth keeps every count the
+    /// other comparisons see. The counts are read from `x`/`y`/`z`; when
+    /// either frame lacks them the verdict stands.
+    pub fn with_occupancy(self, previous: &Frame, next: &Frame) -> Self {
+        if self.kind == ChangeKind::Full {
+            return self;
+        }
+        match (occupied(previous), occupied(next)) {
+            (Some(before), Some(after)) if before != after => Self::new(
+                ChangeKind::Full,
+                ChangeStage::Atoms,
+                format!("occupancy changed: {before} -> {after}"),
+            ),
+            _ => self,
+        }
+    }
+
+    /// The box, then the atoms block and its count: both atoms blocks when
+    /// they agree, else the full rebuild the first difference decides.
+    fn between_atoms<'a>(
+        previous: &'a Frame,
+        next: &'a Frame,
+    ) -> Result<(&'a Block, &'a Block), Self> {
+        use ChangeKind::Full;
+        if let Some(cell) = Self::between_cells(previous, next) {
+            return Err(cell);
+        }
+        let (Some(atoms_a), Some(atoms_b)) = (previous.get("atoms"), next.get("atoms")) else {
+            return Err(Self::new(
+                Full,
+                ChangeStage::Atoms,
+                "an atoms block is missing",
+            ));
+        };
+        let (n_a, n_b) = (atoms_a.n_rows().unwrap_or(0), atoms_b.n_rows().unwrap_or(0));
+        if n_a != n_b {
+            return Err(Self::new(
+                Full,
+                ChangeStage::Atoms,
+                format!("atom count changed: {n_a} -> {n_b}"),
+            ));
+        }
+        Ok((atoms_a, atoms_b))
+    }
+}
+
+/// The frame's occupied atom count: its atoms less the
+/// [`origin_placeholders`], or `None` without `x`/`y`/`z`.
+fn occupied(frame: &Frame) -> Option<usize> {
+    let atoms = frame.get("atoms")?;
+    let [x, y, z] = keys::COORDS.map(|key| atoms.get(key).and_then(|c| c.to_numbers()));
+    let axes = [x?, y?, z?];
+    let positions = Array2::from_shape_fn((axes[0].len(), 3), |(i, axis)| axes[axis][i]);
+    let parked = origin_placeholders(positions.view());
+    Some(parked.iter().filter(|&&p| !p).count())
 }
 
 /// The frame's bond block when it has rows.

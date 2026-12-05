@@ -10,7 +10,9 @@
 //! - [`Changeset`] is a list of reversible [`Edit`]s naming rows by `id`:
 //!   applying one yields the edited frame and the changeset that undoes it;
 //! - [`FrameChange`] says what changed between two frames — only
-//!   positions, the bonds, or everything a viewer must rebuild.
+//!   positions, the bonds, or everything a viewer must rebuild;
+//! - [`with_trajectory`] lays a trajectory frame's [`PER_FRAME_KEYS`]
+//!   columns over a topology's atoms, aligned by `id`.
 
 use crate::core::Block;
 use crate::core::keys;
@@ -20,11 +22,13 @@ mod alignment;
 mod change;
 mod changeset;
 mod graph;
+mod trajectory;
 
 pub use alignment::Alignment;
 pub use change::{ChangeKind, ChangeStage, FrameChange};
 pub use changeset::{Changeset, Edit};
 pub use graph::IdGraph;
+pub use trajectory::{PER_FRAME_KEYS, with_trajectory};
 
 /// The ids in `block`'s `id` column, or `None` without one (or when it
 /// holds anything but non-negative whole numbers).

@@ -1,7 +1,7 @@
 use ndarray::Array1;
 
 use super::*;
-use crate::core::{Cell, Column, Frame, SimBox};
+use crate::core::{Cell, Column, Frame, MolRsError, SimBox};
 use crate::op::F;
 
 fn uints(values: &[Idx]) -> Column {
@@ -437,4 +437,318 @@ fn frame_change_reads_species_from_element_symbols_too() {
     b.insert("atoms", block(&[("element", symbols(&["C", "N"]))]));
     assert_eq!(FrameChange::between(&a, &b).stage, ChangeStage::Species);
     assert_eq!(FrameChange::between(&a, &a).kind, ChangeKind::Positions);
+}
+
+/// Carbons at `x` on the x axis (y = z = 0).
+fn carbons_at(x: &[F]) -> Frame {
+    let n = x.len();
+    let mut frame = Frame::new();
+    frame.insert(
+        "atoms",
+        block(&[
+            ("atomic_number", uints(&vec![6; n])),
+            ("x", floats(x)),
+            ("y", floats(&vec![0.0; n])),
+            ("z", floats(&vec![0.0; n])),
+        ]),
+    );
+    frame
+}
+
+#[test]
+fn occupancy_rebuilds_molpack_growth_both_ways() {
+    // Four atoms parked at the origin, then two of them placed.
+    let before = carbons_at(&[1.4, 2.8, 0.0, 0.0, 0.0, 0.0]);
+    let after = carbons_at(&[1.4, 2.8, 4.2, 5.6, 0.0, 0.0]);
+    assert_eq!(
+        FrameChange::between(&before, &after).kind,
+        ChangeKind::Positions
+    );
+    let forward = FrameChange::between(&before, &after).with_occupancy(&before, &after);
+    assert_eq!(
+        forward,
+        FrameChange {
+            kind: ChangeKind::Full,
+            stage: ChangeStage::Atoms,
+            reason: "occupancy changed: 2 -> 4".into(),
+        }
+    );
+    let reverse = FrameChange::between(&after, &before).with_occupancy(&after, &before);
+    assert_eq!(reverse.reason, "occupancy changed: 4 -> 2");
+
+    // One atom at the origin is real: 3 -> 3 occupied, positions only.
+    let one = carbons_at(&[1.4, 2.8, 0.0]);
+    let moved = carbons_at(&[1.5, 2.9, 0.0]);
+    let change = FrameChange::between(&one, &moved).with_occupancy(&one, &moved);
+    assert_eq!(change.kind, ChangeKind::Positions);
+    // Two parked -> one parked: 1 -> 3 occupied.
+    let two = carbons_at(&[1.4, 0.0, 0.0]);
+    let change = FrameChange::between(&two, &one).with_occupancy(&two, &one);
+    assert_eq!(change.reason, "occupancy changed: 1 -> 3");
+}
+
+#[test]
+fn occupancy_keeps_a_full_verdict_rewires_to_full_and_needs_coordinates() {
+    let before = carbons_at(&[1.4, 0.0, 0.0]);
+    let after = carbons_at(&[1.4, 2.8, 4.2]);
+    // An earlier full verdict stands with its own reason.
+    let more = carbons_at(&[1.4, 0.0, 0.0, 0.0]);
+    let change = FrameChange::between(&before, &more).with_occupancy(&before, &more);
+    assert_eq!(change.reason, "atom count changed: 3 -> 4");
+    // Rewired bonds plus growth: a full rebuild.
+    let bonded = |frame: &Frame, j: Idx| {
+        let mut frame = frame.clone();
+        frame.insert(
+            "bonds",
+            block(&[("atomi", uints(&[0])), ("atomj", uints(&[j]))]),
+        );
+        frame
+    };
+    let (a, b) = (bonded(&before, 1), bonded(&after, 2));
+    assert_eq!(FrameChange::between(&a, &b).kind, ChangeKind::Bonds);
+    let change = FrameChange::between(&a, &b).with_occupancy(&a, &b);
+    assert_eq!(
+        (change.kind, change.stage, change.reason.as_str()),
+        (
+            ChangeKind::Full,
+            ChangeStage::Atoms,
+            "occupancy changed: 1 -> 3"
+        )
+    );
+    // Without x/y/z on either side there is nothing to count.
+    let flat = with_species(&[6, 6, 6], &[1.4, 0.0, 0.0]);
+    let change = FrameChange::between(&flat, &after).with_occupancy(&flat, &after);
+    assert_eq!(change.kind, ChangeKind::Positions);
+}
+
+#[test]
+fn revisions_decide_the_blocks_after_the_box_and_the_counts() {
+    let a = carbons_at(&[0.0, 1.0, 2.0]);
+    // Species differ on purpose: the revisions vouch for every block but
+    // `atoms`, so the species are never compared.
+    let mut b = carbons_at(&[0.5, 1.5, 2.5]);
+    b.get_mut("atoms")
+        .unwrap()
+        .insert("atomic_number", uints(&[8, 1, 1]), None)
+        .unwrap();
+    let quiet = FrameChange::between_revisions(
+        &a,
+        &b,
+        &[("atoms", 4), ("bonds", 1)],
+        &[("bonds", 1), ("atoms", 5)],
+    );
+    assert_eq!(
+        quiet,
+        FrameChange {
+            kind: ChangeKind::Positions,
+            stage: ChangeStage::Unchanged,
+            reason: "store index: topology blocks unchanged; only atoms updated".into(),
+        }
+    );
+
+    let full = |prev: &[(&str, u64)], next: &[(&str, u64)]| {
+        let change = FrameChange::between_revisions(&a, &b, prev, next);
+        assert_eq!(change.kind, ChangeKind::Full);
+        (change.stage, change.reason)
+    };
+    assert_eq!(
+        full(&[("atoms", 4), ("bonds", 1)], &[("atoms", 5), ("bonds", 2)]),
+        (
+            ChangeStage::Revisions,
+            "store index: bonds block updated (1 -> 2)".into()
+        )
+    );
+    assert_eq!(
+        full(&[("atoms", 0)], &[("atoms", 1), ("angles", 0)]),
+        (
+            ChangeStage::Revisions,
+            "store index: block set changed".into()
+        )
+    );
+    assert_eq!(
+        full(
+            &[("atoms", 0), ("angles", 0)],
+            &[("atoms", 1), ("bonds", 0)]
+        ),
+        (
+            ChangeStage::Revisions,
+            "store index: bonds block appeared".into()
+        )
+    );
+}
+
+#[test]
+fn revisions_still_check_the_box_the_atoms_and_the_occupancy() {
+    let revisions: &[(&str, u64)] = &[("atoms", 0)];
+    let a = carbons_at(&[1.4, 0.0, 0.0]);
+    let decide = |prev: &Frame, next: &Frame| {
+        let change = FrameChange::between_revisions(prev, next, revisions, revisions);
+        (change.kind, change.stage, change.reason)
+    };
+
+    let mut boxed = a.clone();
+    boxed.simbox = Some(SimBox::new(Cell::Lengths([5.0; 3]), [0.0; 3], [true; 3]).unwrap());
+    assert_eq!(
+        decide(&a, &boxed),
+        (
+            ChangeKind::Full,
+            ChangeStage::Cell,
+            "box presence changed".into()
+        )
+    );
+    assert_eq!(
+        decide(&a, &Frame::new()),
+        (
+            ChangeKind::Full,
+            ChangeStage::Atoms,
+            "an atoms block is missing".into()
+        )
+    );
+    assert_eq!(
+        decide(&a, &carbons_at(&[1.4, 2.8])),
+        (
+            ChangeKind::Full,
+            ChangeStage::Atoms,
+            "atom count changed: 3 -> 2".into()
+        )
+    );
+    // The occupancy is not a block revision: molpack growth keeps the
+    // count, so a quiet index still rebuilds it.
+    let grown = carbons_at(&[1.4, 2.8, 4.2]);
+    let change =
+        FrameChange::between_revisions(&a, &grown, revisions, revisions).with_occupancy(&a, &grown);
+    assert_eq!(
+        (change.kind, change.stage, change.reason.as_str()),
+        (
+            ChangeKind::Full,
+            ChangeStage::Atoms,
+            "occupancy changed: 1 -> 3"
+        )
+    );
+}
+
+fn column_numbers(block: &Block, key: &str) -> Vec<F> {
+    block.get(key).unwrap().to_numbers().unwrap()
+}
+
+fn ints(values: &[crate::op::I]) -> Column {
+    Array1::from_vec(values.to_vec()).into_dyn().into()
+}
+
+fn strings(values: &[&str]) -> Column {
+    Array1::from_iter(values.iter().map(|s| s.to_string()))
+        .into_dyn()
+        .into()
+}
+
+#[test]
+fn with_trajectory_puts_each_coordinate_on_the_topology_row_of_its_id() {
+    // A LAMMPS data file keeps file order (ids 3, 1, 2); the DCD frame is in
+    // id order 1, 2, 3.
+    let topology = block(&[
+        ("id", uints(&[3, 1, 2])),
+        ("element", strings(&["C", "O", "H"])),
+    ]);
+    let trajectory = block(&[
+        ("id", uints(&[1, 2, 3])),
+        ("x", floats(&[0.0, 0.1, 0.2])),
+        ("y", floats(&[0.0, 0.2, 0.4])),
+        ("z", floats(&[0.0, 0.3, 0.6])),
+    ]);
+    let out = with_trajectory(&topology, &trajectory).unwrap();
+    assert_eq!(column_numbers(&out, "id"), [3.0, 1.0, 2.0]);
+    assert_eq!(column_numbers(&out, "x"), [0.2, 0.0, 0.1]);
+    assert_eq!(column_numbers(&out, "y"), [0.4, 0.0, 0.2]);
+    assert_eq!(column_numbers(&out, "z"), [0.6, 0.0, 0.3]);
+    let element = out.get("element").and_then(|c| c.get::<String>()).unwrap();
+    assert_eq!(element.iter().collect::<Vec<_>>(), ["C", "O", "H"]);
+    assert_eq!(
+        out.keys().collect::<Vec<_>>(),
+        ["id", "element", "x", "y", "z"]
+    );
+}
+
+#[test]
+fn with_trajectory_takes_per_frame_columns_from_the_trajectory_only() {
+    let topology = block(&[
+        ("id", uints(&[1, 2])),
+        ("element", strings(&["C", "O"])),
+        ("x", floats(&[-1.0, -1.0])),
+        ("ix", ints(&[0, 0])),
+        ("mass", floats(&[12.0, 16.0])),
+    ]);
+    let trajectory = block(&[
+        ("id", uints(&[2, 1])),
+        ("element", strings(&["X", "X"])),
+        ("x", floats(&[2.0, 1.0])),
+        ("xu", floats(&[12.0, 11.0])),
+        ("vx", floats(&[0.2, 0.1])),
+        ("fx", floats(&[-0.2, -0.1])),
+        ("ix", ints(&[1, -1])),
+        ("charge", floats(&[-0.5, 0.5])),
+    ]);
+    let out = with_trajectory(&topology, &trajectory).unwrap();
+    // Per frame: from the aligned trajectory, image flags included.
+    assert_eq!(column_numbers(&out, "x"), [1.0, 2.0]);
+    assert_eq!(column_numbers(&out, "xu"), [11.0, 12.0]);
+    assert_eq!(column_numbers(&out, "vx"), [0.1, 0.2]);
+    assert_eq!(column_numbers(&out, "fx"), [-0.1, -0.2]);
+    assert_eq!(column_numbers(&out, "ix"), [-1.0, 1.0]);
+    // Everything else: the topology's where it has it, else the trajectory's.
+    let element = out.get("element").and_then(|c| c.get::<String>()).unwrap();
+    assert_eq!(element.iter().collect::<Vec<_>>(), ["C", "O"]);
+    assert_eq!(column_numbers(&out, "id"), [1.0, 2.0]);
+    assert_eq!(column_numbers(&out, "mass"), [12.0, 16.0]);
+    assert_eq!(column_numbers(&out, "charge"), [0.5, -0.5]);
+}
+
+#[test]
+fn with_trajectory_aligns_an_id_less_trajectory_in_increasing_id_order() {
+    let topology = block(&[("id", uints(&[201, 203, 202, 204]))]);
+    let trajectory = block(&[("x", floats(&[10.0, 20.0, 30.0, 40.0]))]);
+    let out = with_trajectory(&topology, &trajectory).unwrap();
+    assert_eq!(column_numbers(&out, "x"), [10.0, 30.0, 20.0, 40.0]);
+
+    // Neither side has ids: rows correspond as they are.
+    let bare = block(&[("element", strings(&["C", "N", "O", "H"]))]);
+    let out = with_trajectory(&bare, &trajectory).unwrap();
+    assert_eq!(column_numbers(&out, "x"), [10.0, 20.0, 30.0, 40.0]);
+}
+
+#[test]
+fn with_trajectory_refuses_what_the_alignment_refuses() {
+    let coords = |ids: &[Idx]| block(&[("id", uints(ids)), ("x", floats(&vec![0.0; ids.len()]))]);
+    let cases = [
+        (coords(&[1, 1, 2]), coords(&[1, 2, 3]), "duplicate id"),
+        (
+            coords(&[1, 2, 3]),
+            coords(&[1, 2, 9]),
+            "missing from the reference",
+        ),
+        (coords(&[1, 2, 3]), coords(&[1, 2, 2]), "not a permutation"),
+        (
+            coords(&[1, 2, 3]),
+            coords(&[1, 2]),
+            "cannot align 2 rows onto 3",
+        ),
+    ];
+    for (topology, trajectory, message) in cases {
+        let err = with_trajectory(&topology, &trajectory).unwrap_err();
+        assert!(matches!(err, MolRsError::Validation { .. }), "{err}");
+        assert!(err.to_string().contains(message), "{message}: {err}");
+    }
+}
+
+#[test]
+fn per_frame_keys_are_the_coordinate_velocity_force_and_image_groups() {
+    for key in keys::COORDS
+        .into_iter()
+        .chain(keys::VELOCITIES)
+        .chain(keys::FORCES)
+        .chain(keys::IMAGES)
+        .chain(["xu", "yu", "zu"])
+    {
+        assert!(PER_FRAME_KEYS.contains(&key), "{key}");
+    }
+    assert_eq!(PER_FRAME_KEYS.len(), 15);
 }

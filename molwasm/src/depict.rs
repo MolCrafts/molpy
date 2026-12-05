@@ -9,6 +9,7 @@
 //! ```js
 //! const flat = new Depictor().layout(SmilesIr.parse("c1ccccc1O").toFrame());
 //! flat.get("atoms").copy("x");   // drawing coordinates, bonds 1.5 long
+//! new Depictor().complete(frame); // keeps x/y every atom already has
 //! ```
 
 use wasm_bindgen::prelude::*;
@@ -53,6 +54,15 @@ impl Depictor {
     /// @throws when the frame cannot be read as a molecule.
     pub fn layout(&self, frame: &Frame) -> Result<Frame, JsValue> {
         frame_out(frame, "Depictor.layout", |mol| self.inner.layout(mol))
+    }
+
+    /// A new frame: `frame` unchanged when every atom already has a finite
+    /// `x` and `y` (drawn or read coordinates win), otherwise
+    /// [`layout`](Self::layout) of it.
+    ///
+    /// @throws when the frame cannot be read as a molecule.
+    pub fn complete(&self, frame: &Frame) -> Result<Frame, JsValue> {
+        frame_out(frame, "Depictor.complete", |mol| self.inner.complete(mol))
     }
 }
 
@@ -100,6 +110,20 @@ mod tests {
             assert!((d - 2.0).abs() < 1e-9, "bond {k} is {d} long");
             assert_eq!(a[2], 0.0);
         }
+    }
+
+    #[wasm_bindgen_test]
+    fn complete_keeps_drawn_coordinates_and_lays_out_the_rest() {
+        let drawn = Depictor::new(Some(2.0)).unwrap().layout(&ring()).unwrap();
+        let before = drawn.with_frame(crate::core::frame_coords).unwrap();
+        // A wider depictor keeps the 2.0-long drawing as it is.
+        let kept = Depictor::new(Some(5.0)).unwrap().complete(&drawn).unwrap();
+        assert_eq!(kept.with_frame(crate::core::frame_coords).unwrap(), before);
+        // The ring without coordinates is laid out.
+        let placed = Depictor::new(Some(5.0)).unwrap().complete(&ring()).unwrap();
+        let xyz = placed.with_frame(crate::core::frame_coords).unwrap();
+        let (a, b) = (xyz.row(0), xyz.row(1));
+        assert!((((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt() - 5.0).abs() < 1e-9);
     }
 
     #[wasm_bindgen_test]

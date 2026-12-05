@@ -3,6 +3,7 @@
 mod column;
 mod dtype;
 mod error;
+mod overlay;
 
 mod access;
 mod block_view;
