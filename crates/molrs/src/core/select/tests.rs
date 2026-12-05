@@ -188,6 +188,48 @@ fn within_uses_the_minimum_image_in_a_periodic_box() {
 }
 
 #[test]
+fn within_without_a_box_matches_every_pairwise_distance() {
+    // A small reference cluster among points scattered far beyond it, some
+    // just inside and just outside the radius: the result must equal the
+    // all-pairs answer.
+    let mut seed = 0x9e37_79b9_u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        F::from(seed) / F::from(u32::MAX)
+    };
+    let n = 2000;
+    let (mut x, mut y, mut z) = (Vec::new(), Vec::new(), Vec::new());
+    for i in 0..n {
+        let (span, offset) = if i < 5 { (2.0, 9.0) } else { (40.0, -10.0) };
+        x.push(offset + next() * span);
+        y.push(offset + next() * span);
+        z.push(offset + next() * span);
+    }
+    let radius: F = 3.5;
+    let expected: Vec<bool> = (0..n)
+        .map(|i| {
+            (0..5).any(|j| {
+                let d2 = (x[i] - x[j]).powi(2) + (y[i] - y[j]).powi(2) + (z[i] - z[j]).powi(2);
+                d2 <= radius * radius
+            })
+        })
+        .collect();
+    assert!(expected.iter().filter(|&&b| b).count() > 5);
+    let mut atoms = Block::new();
+    for (key, values) in [("x", x), ("y", y), ("z", z)] {
+        atoms
+            .insert(key, Array1::from_vec(values).into_dyn(), None)
+            .unwrap();
+    }
+    let mut frame = Frame::new();
+    frame.insert("atoms", atoms);
+    let near = Selection::parse("within 3.5 of index 0:4").unwrap();
+    assert_eq!(near.mask(&frame, &HashMap::new()).unwrap(), expected);
+}
+
+#[test]
 fn a_frame_without_atoms_selects_nothing() {
     let frame = Frame::new();
     assert!(

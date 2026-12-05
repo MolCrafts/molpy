@@ -449,17 +449,56 @@ impl<'a> Scope<'a> {
         let reference = ndarray::Array2::from_shape_fn((selected.len(), 3), |(k, axis)| {
             [x, y, z][axis][selected[k]]
         });
+        let periodic = self
+            .frame
+            .simbox
+            .as_ref()
+            .is_some_and(|b| b.pbc().iter().any(|&p| p));
         let query = match &self.frame.simbox {
             Some(simbox) => NeighborQuery::new(simbox, reference.view(), radius),
             None => NeighborQuery::unbounded(reference.view(), radius),
         }
         .map_err(|e| err(e.to_string(), span))?;
         let mut out = inner;
-        for &i in query
-            .query(Points::Columns([x, y, z]))
+        if periodic {
+            for &i in query
+                .query(Points::Columns([x, y, z]))
+                .query_point_indices()
+            {
+                out[i as usize] = true;
+            }
+            return Ok(out);
+        }
+        // Without periodic axes the cell index spans only the reference
+        // atoms' padded bounds, and a point beyond them is clamped into an
+        // edge cell whose atoms it then scans: over a large system that is
+        // every point times the reference set. A point more than `radius`
+        // outside those bounds on any axis cannot be within `radius`, so
+        // only the rest are queried.
+        let mut lo = [F::INFINITY; 3];
+        let mut hi = [F::NEG_INFINITY; 3];
+        for &i in &selected {
+            for (axis, c) in [x, y, z].into_iter().enumerate() {
+                lo[axis] = lo[axis].min(c[i] - radius);
+                hi[axis] = hi[axis].max(c[i] + radius);
+            }
+        }
+        let candidates: Vec<usize> = (0..self.n)
+            .filter(|&i| {
+                !out[i]
+                    && [x, y, z]
+                        .into_iter()
+                        .enumerate()
+                        .all(|(axis, c)| (lo[axis]..=hi[axis]).contains(&c[i]))
+            })
+            .collect();
+        let gather = |c: &[F]| candidates.iter().map(|&i| c[i]).collect::<Vec<F>>();
+        let (cx, cy, cz) = (gather(x), gather(y), gather(z));
+        for &k in query
+            .query(Points::Columns([&cx, &cy, &cz]))
             .query_point_indices()
         {
-            out[i as usize] = true;
+            out[candidates[k as usize]] = true;
         }
         Ok(out)
     }
