@@ -368,6 +368,20 @@ pub fn frame_change(previous: &Frame, next: &Frame) -> Result<FrameChange, JsVal
     Ok(FrameChange { inner })
 }
 
+/// The verdict of the boxes alone: a full rebuild when the box appeared,
+/// vanished, or changed periodicity, matrix or origin; `undefined` when it
+/// is the same.
+#[wasm_bindgen(js_name = cellChange)]
+pub fn cell_change(previous: &Frame, next: &Frame) -> Result<Option<FrameChange>, JsValue> {
+    let previous = previous.with_frame(|f| Ok(f.clone()))?;
+    next.with_frame(|f| {
+        Ok(
+            molrs::core::FrameChange::between_cells(&previous, f)
+                .map(|inner| FrameChange { inner }),
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,6 +465,7 @@ mod tests {
             (change.kind().as_str(), change.stage().as_str()),
             ("positions", "unchanged")
         );
+        assert!(cell_change(&a, &b).unwrap().is_none());
         let c = atoms(&[1], &[0.0]);
         let change = frame_change(&a, &c).unwrap();
         assert_eq!(

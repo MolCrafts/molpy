@@ -357,6 +357,14 @@ fn frame_change_rebuilds_on_count_species_or_cell() {
     let change = FrameChange::between(&boxed, &bigger);
     assert_eq!(change.reason, "box matrix changed");
 
+    assert_eq!(FrameChange::between_cells(&boxed, &boxed), None);
+    assert_eq!(FrameChange::between_cells(&a, &a), None);
+    let cell = FrameChange::between_cells(&boxed, &bigger).unwrap();
+    assert_eq!(
+        (cell.kind, cell.stage),
+        (ChangeKind::Full, ChangeStage::Cell)
+    );
+
     let mut missing = Frame::new();
     missing.insert("bonds", Block::new());
     let change = FrameChange::between(&a, &missing);

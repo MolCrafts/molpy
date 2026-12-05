@@ -48,6 +48,22 @@ impl FrameChange {
         }
     }
 
+    /// The verdict of the box alone: `Some` (a full rebuild) when the box
+    /// appeared, vanished, or changed periodicity, matrix or origin; `None`
+    /// when it is the same. A caller that knows the blocks' fate from
+    /// elsewhere (a store's update ids) still needs this.
+    pub fn between_cells(previous: &Frame, next: &Frame) -> Option<Self> {
+        let full = |reason: &str| Some(Self::new(ChangeKind::Full, ChangeStage::Cell, reason));
+        match (&previous.simbox, &next.simbox) {
+            (None, None) => None,
+            (Some(_), None) | (None, Some(_)) => full("box presence changed"),
+            (Some(a), Some(b)) if a.pbc() != b.pbc() => full("box periodicity changed"),
+            (Some(a), Some(b)) if a.matrix() != b.matrix() => full("box matrix changed"),
+            (Some(a), Some(b)) if a.origin() != b.origin() => full("box origin changed"),
+            (Some(_), Some(_)) => None,
+        }
+    }
+
     /// Compare `previous` with `next`: the box, then the atoms block and its
     /// count, then the species (`atomic_number`, else `element`; neither on
     /// both sides is no change), then the bonds (`atomi` / `atomj`, and
@@ -56,22 +72,8 @@ impl FrameChange {
     pub fn between(previous: &Frame, next: &Frame) -> Self {
         use ChangeKind::{Bonds, Full, Positions};
         use ChangeStage as S;
-        match (&previous.simbox, &next.simbox) {
-            (Some(_), None) | (None, Some(_)) => {
-                return Self::new(Full, S::Cell, "box presence changed");
-            }
-            (Some(a), Some(b)) => {
-                if a.pbc() != b.pbc() {
-                    return Self::new(Full, S::Cell, "box periodicity changed");
-                }
-                if a.matrix() != b.matrix() {
-                    return Self::new(Full, S::Cell, "box matrix changed");
-                }
-                if a.origin() != b.origin() {
-                    return Self::new(Full, S::Cell, "box origin changed");
-                }
-            }
-            (None, None) => {}
+        if let Some(cell) = Self::between_cells(previous, next) {
+            return cell;
         }
         let (Some(atoms_a), Some(atoms_b)) = (previous.get("atoms"), next.get("atoms")) else {
             return Self::new(Full, S::Atoms, "an atoms block is missing");

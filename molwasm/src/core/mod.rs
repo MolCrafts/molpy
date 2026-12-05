@@ -62,7 +62,9 @@ pub use boundary::cell_with_boundary;
 pub use element::{covalent_radius, fill_atomic_numbers, fill_symbols};
 pub use frame::Frame;
 pub use hierarchy::Hierarchy;
-pub use identity::{Alignment, AppliedChangeset, Changeset, FrameChange, IdGraph, frame_change};
+pub use identity::{
+    Alignment, AppliedChangeset, Changeset, FrameChange, IdGraph, cell_change, frame_change,
+};
 pub use image_pairs::{ImagePairs, image_pairs, needs_images};
 pub use mesh::TriMesh;
 pub use nd_array::NDArray;
