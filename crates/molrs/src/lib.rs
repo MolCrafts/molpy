@@ -89,6 +89,10 @@ pub mod builder;
 // feature.
 pub mod perceive;
 
+// Molecular surfaces as triangle meshes (voxel grids, marching cubes, hulls,
+// alpha shapes): one layer above `core`. Always compiled.
+pub mod surface;
+
 // The line notations' shared grammar (SMILES, SMARTS, SMILES fragment
 // bodies): one AST, scanner, parser, writer and error. Crate-private; its
 // public faces are `io::smiles` / `io::cgsmiles` and `perceive::smarts`, so
