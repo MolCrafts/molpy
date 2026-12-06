@@ -529,6 +529,39 @@ impl Frame {
         }
     }
 
+    /// A new frame holding the given rows of one block, in the given order
+    /// ([`Frame::subset`](molrs::core::Frame::subset)); this frame is
+    /// unchanged.
+    ///
+    /// - `block` keeps exactly `rows`; every reference into it from the
+    ///   same frame (bond `atomi`/`atomj`, angle and dihedral endpoints,
+    ///   `members.ibead`, declared targets) is renumbered.
+    /// - A relation row whose endpoints all lie in the selection survives;
+    ///   any other is dropped. Other blocks, the box and `meta` are copied.
+    ///
+    /// An empty `rows` gives zero-row blocks.
+    ///
+    /// # Errors
+    ///
+    /// Throws (`Frame.subset: …`) when there is no block `block`, a row is
+    /// past its end or repeated, or a relation block indexing it lacks one
+    /// of its endpoint columns.
+    ///
+    /// # Example (JavaScript)
+    ///
+    /// ```js
+    /// // The ligand's atoms, with the bonds among them.
+    /// const ligand = frame.subset("atoms", new Uint32Array([12, 13, 14]));
+    /// ```
+    pub fn subset(&self, block: &str, rows: &[u32]) -> Result<Frame, JsValue> {
+        let rows: Vec<usize> = rows.iter().map(|&r| r as usize).collect();
+        let part = self.with_frame(|f| {
+            f.subset(block, &rows)
+                .map_err(|e| JsValue::from_str(&format!("Frame.subset: {e}")))
+        })?;
+        Frame::from_rs(part)
+    }
+
     /// The frames joined end to end, block by block, as a new frame
     /// ([`Frame::concat`](molrs::core::Frame::concat)); every part stays
     /// owned by its caller and unchanged.
@@ -906,6 +939,41 @@ mod tests {
         let method: js_sys::Function =
             js_sys::Reflect::get(target, &JsValue::from_str(name))?.dyn_into()?;
         method.apply(target, args)
+    }
+
+    #[wasm_bindgen_test]
+    fn subset_keeps_the_chosen_atoms_and_the_bonds_between_them() {
+        let frame = chain(3);
+        let one = frame.subset("atoms", &[2, 1]).unwrap();
+        one.with_frame(|f| {
+            let x = f["atoms"].get("x").and_then(|c| c.get::<f64>()).unwrap();
+            assert_eq!(x.iter().copied().collect::<Vec<_>>(), [2.0, 1.0]);
+            assert_eq!(f["bonds"].n_rows(), Some(1));
+            let atomi = f["bonds"]
+                .get("atomi")
+                .and_then(|c| c.get::<u64>())
+                .unwrap();
+            let atomj = f["bonds"]
+                .get("atomj")
+                .and_then(|c| c.get::<u64>())
+                .unwrap();
+            assert_eq!((atomi[[0]], atomj[[0]]), (1, 0));
+            Ok(())
+        })
+        .unwrap();
+        // The source is untouched.
+        frame
+            .with_frame(|f| {
+                assert_eq!(f["atoms"].n_rows(), Some(3));
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[wasm_bindgen_test]
+    fn subset_rejects_a_row_past_the_block() {
+        let err = chain(2).subset("atoms", &[2]).err().unwrap();
+        assert!(err.as_string().unwrap().starts_with("Frame.subset:"));
     }
 
     #[wasm_bindgen_test]

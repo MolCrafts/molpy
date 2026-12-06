@@ -62,7 +62,10 @@ namespace itself is flat. Every operation has exactly one door: no `Str` /
   (`atomi` … `atoml`, `members.ibead`, declared targets) are offset so each
   part's bonds join its own atoms, other columns — `id` included — are
   copied verbatim, and `meta` and the box are the first part's. The parts
-  stay owned by the caller, unchanged
+  stay owned by the caller, unchanged.
+  `subset(block, rows)` is a new frame holding those rows of `block` in
+  order (`Frame::subset`): references into it are renumbered, relation rows
+  reaching outside the selection are dropped, the source is unchanged
 - **`Block`** — column store with typed arrays. Float columns are `Float64Array` (dtype `f64`).
   `block.overlay(top)` returns a new block of the same rows with `top`'s
   columns winning and this block's other columns kept (`Block::overlay`;
