@@ -2,7 +2,7 @@
 
 use ndarray::Array2;
 
-use crate::core::{Block, Element, Frame, keys, origin_placeholders};
+use crate::core::{Block, Element, Frame, keys, unplaced_atoms};
 
 /// How much of a frame's drawing a change invalidates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,7 +161,7 @@ impl FrameChange {
 
     /// This verdict, also judging the occupancy of packer growth: unless it
     /// is already a full rebuild, a step whose occupied count (the atoms
-    /// [`origin_placeholders`] leaves) differs is a full rebuild at
+    /// [`unplaced_atoms`] leaves) differs is a full rebuild at
     /// [`ChangeStage::Atoms`]. A packer parks unplaced molecules at the
     /// origin with the row count fixed, so growth keeps every count the
     /// other comparisons see. The counts are read from `x`/`y`/`z`; when
@@ -210,13 +210,13 @@ impl FrameChange {
 }
 
 /// The frame's occupied atom count: its atoms less the
-/// [`origin_placeholders`], or `None` without `x`/`y`/`z`.
+/// [`unplaced_atoms`], or `None` without `x`/`y`/`z`.
 fn occupied(frame: &Frame) -> Option<usize> {
     let atoms = frame.get("atoms")?;
     let [x, y, z] = keys::COORDS.map(|key| atoms.get(key).and_then(|c| c.to_numbers()));
     let axes = [x?, y?, z?];
     let positions = Array2::from_shape_fn((axes[0].len(), 3), |(i, axis)| axes[axis][i]);
-    let parked = origin_placeholders(positions.view());
+    let parked = unplaced_atoms(positions.view());
     Some(parked.iter().filter(|&&p| !p).count())
 }
 

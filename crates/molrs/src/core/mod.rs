@@ -18,8 +18,8 @@
 //!   [`Port`], [`Topology`], [`Element`], [`BondOrder`];
 //! - stable identity — rows named by their `id`: [`Alignment`],
 //!   [`IdGraph`], reversible [`Changeset`]s of [`Edit`]s, the
-//!   [`FrameChange`] between two frames, the packer placeholders
-//!   ([`origin_placeholders`]) it can judge, and [`with_trajectory`];
+//!   [`FrameChange`] between two frames, the packer's unplaced atoms
+//!   ([`unplaced_atoms`]) it can judge, and [`with_trajectory`];
 //! - space: [`SimBox`], the regions ([`Region`], [`Sphere`], …), neighbour
 //!   search ([`NeighborList`], [`VerletSkin`], …), [`GhostSet`],
 //!   [`TriMesh`], [`Trace`];
@@ -130,7 +130,7 @@ pub use identity::{
     with_trajectory,
 };
 pub use metadata::{MetaIter, MetaMap, MetaValue};
-pub use occupancy::origin_placeholders;
+pub use occupancy::unplaced_atoms;
 pub use precision::{
     PRECISION_MAX, PRECISION_MIN, check_precision, quantize, quantize_in_place, quantum,
 };

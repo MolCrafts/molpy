@@ -20,11 +20,12 @@
 //!
 //! frameChange(previous, next).kind; // "positions" | "bonds" | "full"
 //! frameChange(previous, next, true); // also rebuilds on packer growth
+//! unplacedAtoms(atoms); // Uint8Array, 1 where a packer has not placed the atom
 //! frameChangeByRevision(previous, next, ["atoms", "bonds"], Float64Array.of(4, 1),
 //!                       ["atoms", "bonds"], Float64Array.of(5, 1), true);
 //! ```
 
-use molrs::core::{Block as RsBlock, ChangeKind, ChangeStage, Edit, Frame as RsFrame};
+use molrs::core::{Block as RsBlock, ChangeKind, ChangeStage, Edit, Frame as RsFrame, keys};
 use molrs::op::Idx;
 use wasm_bindgen::prelude::*;
 
@@ -387,11 +388,33 @@ impl FrameChange {
     }
 }
 
+/// Which atoms a packer has not placed yet: 1 for each row of `atoms` that
+/// sits exactly at the origin when more than one atom does (molpack parks
+/// molecules it has not placed there with the row count fixed), 0 for every
+/// other row. A single atom at the origin is a real atom.
+///
+/// @throws when `atoms` lacks a float `x`, `y` or `z` column
+#[wasm_bindgen(js_name = unplacedAtoms)]
+pub fn unplaced_atoms(atoms: &Block) -> Result<Vec<u8>, JsValue> {
+    atoms.with_rs(|block| {
+        let [x, y, z] = keys::COORDS.map(|key| block.get(key).and_then(|c| c.get::<f64>()));
+        let (Some(x), Some(y), Some(z)) = (x, y, z) else {
+            return Err(err("unplacedAtoms: atoms need float x, y and z columns"));
+        };
+        let axes = [x, y, z].map(|axis| axis.iter().copied().collect::<Vec<f64>>());
+        let positions = ndarray::Array2::from_shape_fn((axes[0].len(), 3), |(i, k)| axes[k][i]);
+        Ok(molrs::core::unplaced_atoms(positions.view())
+            .into_iter()
+            .map(u8::from)
+            .collect())
+    })?
+}
+
 /// Compare `previous` with `next`: the box, the atom count, the species,
 /// then the bonds; the first difference decides. Coordinates are never
 /// compared, except that with `occupancy` a step that changes how many
-/// atoms are not packer placeholders (more than one atom exactly at the
-/// origin) is a full rebuild unless it already was one.
+/// atoms are placed (see [`unplaced_atoms`]) is a full rebuild
+/// unless it already was one.
 #[wasm_bindgen(js_name = frameChange)]
 pub fn frame_change(
     previous: &Frame,
@@ -607,6 +630,13 @@ mod tests {
 
     /// Atoms on the x axis (y = z = 0).
     fn on_axis(x: &[f64]) -> Frame {
+        let mut frame = RsFrame::new();
+        frame.insert("atoms", axis_block(x));
+        Frame::from_rs(frame).unwrap()
+    }
+
+    /// Atoms along the x axis (`y = z = 0`).
+    fn axis_block(x: &[f64]) -> RsBlock {
         let mut block = RsBlock::new();
         let zeros = vec![0.0; x.len()];
         for (key, values) in [("x", x), ("y", &zeros[..]), ("z", &zeros[..])] {
@@ -618,9 +648,18 @@ mod tests {
                 )
                 .unwrap();
         }
-        let mut frame = RsFrame::new();
-        frame.insert("atoms", block);
-        Frame::from_rs(frame).unwrap()
+        block
+    }
+
+    #[wasm_bindgen_test]
+    fn unplaced_atoms_marks_the_atoms_parked_at_the_origin() {
+        let parked = Block::from_rs(axis_block(&[0.0, 1.4, 0.0])).unwrap();
+        assert_eq!(unplaced_atoms(&parked).unwrap(), [1, 0, 1]);
+        // A single atom at the origin is a real atom.
+        let single = Block::from_rs(axis_block(&[0.0, 1.4])).unwrap();
+        assert_eq!(unplaced_atoms(&single).unwrap(), [0, 0]);
+        let bare = Block::from_rs(RsBlock::new()).unwrap();
+        assert!(unplaced_atoms(&bare).is_err());
     }
 
     #[wasm_bindgen_test]

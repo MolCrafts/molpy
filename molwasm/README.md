@@ -250,8 +250,9 @@ trajectory's rows onto a topology's by `id`; a `Changeset` of edits returns
 the edited frame and the changeset that undoes it; `frameChange` says what a
 step between frames invalidates. Its optional third argument also judges
 packer growth: when more than one atom sits exactly at the origin those
-atoms are placeholders (molpack parks unplaced molecules there with the row
-count fixed), and a change in the occupied count is a full rebuild.
+atoms are unplaced (molpack parks molecules it has not placed there with the
+row count fixed; `unplacedAtoms(atoms)` marks them), and a change in the
+placed count is a full rebuild.
 `frameChangeByRevision` takes a store's block revisions instead of comparing
 species and bonds: after the box and the atom count, a block other than
 `atoms` at another revision, or a block set that changed, is a full rebuild
@@ -300,7 +301,7 @@ bond then names the lattice image it reaches. `imagePairs(frame, cutoff)`
 is that search on its own: every pair within the cutoff through every image,
 with `i()`, `j()`, `images()`, `disp()` and `distance()`.
 
-`rule.bondFrame(frame, skipOriginSentinels, unknownSpecies, useCell)`
+`rule.bondFrame(frame, skipUnplaced, unknownSpecies, useCell)`
 returns a new frame whose `bonds` block holds the perceived bonds as frame
 rows (`atomi`/`atomj`, plus the `bondImageKeys()` columns for a bond
 through an image the minimum image misses). It leaves out atoms parked at

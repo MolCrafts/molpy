@@ -91,7 +91,7 @@ impl BondPerception {
     /// block, the metadata and the box are kept, and a frame without any
     /// bond has no `bonds` block.
     ///
-    /// `skipOriginSentinels` leaves out atoms parked at the origin when more
+    /// `skipUnplaced` leaves out atoms parked at the origin when more
     /// than one sits there (unplaced molecules of a packer). An atom with
     /// atomic number 0 bonds as `unknownSpecies` (a symbol), or takes no
     /// part when it is `undefined`. `useCell` searches through the box along
@@ -105,7 +105,7 @@ impl BondPerception {
     pub fn bond_frame(
         &self,
         frame: &Frame,
-        skip_origin_sentinels: bool,
+        skip_unplaced: bool,
         unknown_species: Option<String>,
         use_cell: bool,
     ) -> Result<Frame, JsValue> {
@@ -115,7 +115,7 @@ impl BondPerception {
             })
             .transpose()?;
         let how = FrameBonding {
-            skip_origin_sentinels,
+            skip_unplaced,
             unknown_species,
             use_cell,
         };

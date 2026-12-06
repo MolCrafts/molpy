@@ -4,7 +4,7 @@
 use ndarray::{Array1, Array2};
 
 use super::BondPerception;
-use crate::core::{Block, Element, Frame, MolRsError, keys, origin_placeholders};
+use crate::core::{Block, Element, Frame, MolRsError, keys, unplaced_atoms};
 use crate::op::{F, Idx};
 
 /// The bonds-block columns holding the lattice image of `atomj` each bond
@@ -16,9 +16,9 @@ pub const IMAGE_KEYS: [&str; 3] = ["image_a", "image_b", "image_c"];
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameBonding {
     /// Leave out molecules a packer has not placed yet: the
-    /// [`origin_placeholders`] (when more than one atom sits exactly at the
+    /// [`unplaced_atoms`] (when more than one atom sits exactly at the
     /// origin, those atoms; a single atom there is a real atom).
-    pub skip_origin_sentinels: bool,
+    pub skip_unplaced: bool,
     /// The species an atom with atomic number 0 (unknown) bonds as; `None`
     /// leaves such atoms out.
     pub unknown_species: Option<Element>,
@@ -59,8 +59,8 @@ impl BondPerception {
             super::BondRule::Distance { .. } => None,
             _ => Some(species_of(atoms, how.unknown_species)?),
         };
-        let parked = if how.skip_origin_sentinels {
-            origin_placeholders(positions.view())
+        let parked = if how.skip_unplaced {
+            unplaced_atoms(positions.view())
         } else {
             vec![false; n]
         };
@@ -216,7 +216,7 @@ mod tests {
     }
 
     const FREE: FrameBonding = FrameBonding {
-        skip_origin_sentinels: false,
+        skip_unplaced: false,
         unknown_species: None,
         use_cell: true,
     };
@@ -273,7 +273,7 @@ mod tests {
     fn parked_atoms_are_left_out_only_when_more_than_one_sits_at_the_origin() {
         let rule = BondPerception::new(BondRule::Distance { cutoff: 1.6 });
         let skip = FrameBonding {
-            skip_origin_sentinels: true,
+            skip_unplaced: true,
             ..FREE
         };
         // Two parked atoms at the origin and a real one 1 Å away.
