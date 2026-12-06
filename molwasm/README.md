@@ -251,7 +251,7 @@ the edited frame and the changeset that undoes it; `frameChange` says what a
 step between frames invalidates. Its optional third argument also judges
 packer growth: when more than one atom sits exactly at the origin those
 atoms are unplaced (molpack parks molecules it has not placed there with the
-row count fixed; `unplacedAtoms(atoms)` marks them), and a change in the
+row count fixed; `unplacedAtoms(x, y, z)` marks them), and a change in the
 placed count is a full rebuild.
 `frameChangeByRevision` takes a store's block revisions instead of comparing
 species and bonds: after the box and the atom count, a block other than
