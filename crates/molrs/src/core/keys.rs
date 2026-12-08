@@ -166,6 +166,38 @@ named_keys! {
     pub const LAMMPS_TYPE_MASSES: &str = "lammps_type_masses";
 }
 
+named_keys! {
+    THERMO_KEYS,
+    "Thermodynamic quantity keys: the columns of a thermo table read from an \
+     engine's output, and the frame-meta keys native MD writes each step. A \
+     key names one quantity, whichever engine printed it, in the units preset \
+     its reader was given. The bindings project this slice.";
+    /// The integration step, an integer.
+    pub const STEP: &str = "step";
+    /// The simulated time.
+    pub const TIME: &str = "time";
+    /// The instantaneous temperature.
+    pub const TEMPERATURE: &str = "temperature";
+    /// The potential energy of the whole system.
+    pub const POTENTIAL_ENERGY: &str = "potential_energy";
+    /// The kinetic energy of the whole system, ½ Σ m v².
+    pub const KINETIC_ENERGY: &str = "kinetic_energy";
+    /// Potential plus kinetic energy.
+    pub const TOTAL_ENERGY: &str = "total_energy";
+    /// The quantity an extended-system integrator conserves: the total
+    /// energy plus the thermostat's and barostat's own (GROMACS's "Conserved
+    /// En.", LAMMPS's `econserve`).
+    pub const CONSERVED_ENERGY: &str = "conserved_energy";
+    /// Total energy plus pressure times volume.
+    pub const ENTHALPY: &str = "enthalpy";
+    /// The instantaneous pressure (the virial and kinetic parts).
+    pub const PRESSURE: &str = "pressure";
+    /// The volume of the periodic box.
+    pub const VOLUME: &str = "volume";
+    /// Mass per volume.
+    pub const DENSITY: &str = "density";
+}
+
 /// The preset a frame's [`UNITS`] meta value names: the `preset` of a units
 /// object. `None` for a value that names no preset.
 pub fn units_preset(value: &crate::core::MetaValue) -> Option<&str> {
@@ -190,13 +222,15 @@ fn named_values(specs: &[schema::NamedConst]) -> Vec<NamedValue> {
 
 /// Column keys, groups, block names, and frame-meta keys, from the tables.
 ///
-/// `meta` is the frame-meta slice, then the graph-prop keys and the LAMMPS
-/// meta keys. Python exports all three (`molpy.core.keys`); the document is
-/// the same list so the TypeScript mirror does not drop them.
+/// `meta` is the frame-meta slice, then the graph-prop keys, the LAMMPS
+/// meta keys and the thermo keys. Python exports all four
+/// (`molpy.core.keys`); the document is the same list so the TypeScript
+/// mirror does not drop them.
 pub fn keys_document() -> KeysDocument {
     let mut meta = named_values(META_KEYS);
     meta.extend(named_values(GRAPH_KEYS));
     meta.extend(named_values(LAMMPS_META_KEYS));
+    meta.extend(named_values(THERMO_KEYS));
     KeysDocument {
         columns: schema::SCHEMA_COLUMNS
             .iter()
@@ -265,7 +299,7 @@ mod tests {
         }
         assert_eq!(
             doc.meta.len(),
-            META_KEYS.len() + GRAPH_KEYS.len() + LAMMPS_META_KEYS.len()
+            META_KEYS.len() + GRAPH_KEYS.len() + LAMMPS_META_KEYS.len() + THERMO_KEYS.len()
         );
         for (got, spec) in doc.meta.iter().zip(META_KEYS) {
             assert_eq!(got.const_name, spec.const_name);
@@ -281,7 +315,7 @@ mod tests {
                 spec.value
             );
         }
-        for spec in GRAPH_KEYS.iter().chain(LAMMPS_META_KEYS) {
+        for spec in GRAPH_KEYS.iter().chain(LAMMPS_META_KEYS).chain(THERMO_KEYS) {
             assert!(
                 doc.meta
                     .iter()

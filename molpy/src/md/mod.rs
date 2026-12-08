@@ -333,7 +333,8 @@ impl PyMD {
     }
 
     /// Advance `frame` for `n_steps`. Coordinates, velocities, forces, image
-    /// flags, and `meta["energy"]` / `meta["kinetic"]` are written on `frame`.
+    /// flags, and `meta["potential_energy"]` / `meta["kinetic_energy"]` are
+    /// written on `frame`.
     ///
     /// A native run releases the GIL, so other Python threads run meanwhile;
     /// the frame stays write-locked, so one touching it gets ``FrameBusy``.

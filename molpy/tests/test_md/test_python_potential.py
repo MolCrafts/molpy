@@ -90,7 +90,7 @@ def test_the_bond_is_priced_by_hand():
     # W_xx = f1 * d = 80 * 0.6.
     frame = _pair(0.8)
     _md(Bond()).run(frame, 0)
-    assert frame.meta["energy"] == pytest.approx(16.0, abs=1e-9)
+    assert frame.meta["potential_energy"] == pytest.approx(16.0, abs=1e-9)
     assert np.asarray(frame["atoms"]["fx"]) == pytest.approx([-80.0, 80.0], abs=1e-9)
     assert frame.meta["virial"][0] == pytest.approx(48.0, abs=1e-9)
 
@@ -259,7 +259,7 @@ def test_a_compiled_potentials_of_native_kernels_is_accepted():
     sim.set_evaluator(holder)
     frame = _pair(0.8)
     sim.run(frame, 0)
-    assert frame.meta["energy"] == pytest.approx(16.0, abs=1e-9)
+    assert frame.meta["potential_energy"] == pytest.approx(16.0, abs=1e-9)
 
 
 def test_reading_the_stepped_frame_from_compute_is_refused_by_name():

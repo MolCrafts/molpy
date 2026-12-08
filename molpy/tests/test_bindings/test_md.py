@@ -33,7 +33,7 @@ class TestDriver:
         sim.set_neighbor(NeighborList(3.0), skin=0.5)
         sim.set_evaluator(PairLjCut(1.0, 1.0, 2.5))
         sim.run(frame, 1)
-        energy = frame.meta["energy"]
+        energy = frame.meta["potential_energy"]
         assert energy != 0.0
         assert np.isfinite(energy)
         fx = np.asarray(frame["atoms"]["fx"])

@@ -2885,6 +2885,18 @@ class keys:
     LAMMPS_COEFFS_TEXT: Key
     LAMMPS_UNITS: Key
     LAMMPS_TYPE_MASSES: Key
+    # Thermodynamic quantities: thermo-table columns and native MD frame meta.
+    STEP: Key
+    TIME: Key
+    TEMPERATURE: Key
+    POTENTIAL_ENERGY: Key
+    KINETIC_ENERGY: Key
+    TOTAL_ENERGY: Key
+    CONSERVED_ENERGY: Key
+    ENTHALPY: Key
+    PRESSURE: Key
+    VOLUME: Key
+    DENSITY: Key
 
 class constants:
     """``molpy.core.constants``: every constant of ``molrs::core::constants``."""
