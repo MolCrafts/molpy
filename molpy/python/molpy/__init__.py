@@ -61,6 +61,7 @@ if typing.TYPE_CHECKING:
         optimize,
         perceive,
         resources,
+        simulation,
         stream,
         tool,
     )
@@ -85,6 +86,7 @@ _LAZY_SUBMODULES = frozenset(
         "op",
         "optimize",
         "perceive",
+        "simulation",
         "stream",
         "tool",
     }
@@ -141,6 +143,7 @@ __all__ = [
     "op",
     "optimize",
     "perceive",
+    "simulation",
     "stream",
     "tool",
     # promoted core data classes

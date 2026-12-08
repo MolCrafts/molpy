@@ -4,14 +4,18 @@
 directives (``read``) or the whole system (``read_system``);
 :class:`GromacsTopForcefieldWriter` is the inverse (``write`` /
 ``write_system``). Structures are :func:`molpy.io.read_gro`'s.
+:class:`GromacsMdpWriter` writes the run parameters (``.mdp``) of one stage
+of a :class:`molpy.simulation.Simulation`.
 """
 
 from molpy._core import (
+    GromacsMdpWriter,
     GromacsTopForcefieldReader,
     GromacsTopForcefieldWriter,
 )
 
 __all__ = [
+    "GromacsMdpWriter",
     "GromacsTopForcefieldReader",
     "GromacsTopForcefieldWriter",
 ]

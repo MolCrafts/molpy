@@ -15,7 +15,8 @@ This module holds the family's classes: :class:`LammpsDumpReader` /
 :class:`LammpsDumpWriter`, every snapshot of a dump;
 :class:`LammpsForcefieldReader` / :class:`LammpsForcefieldWriter`, the
 force-field include (``*.ff``), a data file's ``* Coeffs`` sections and the
-``fix cmap`` file; :class:`BondReactTemplate`, one reaction's pre/post
+``fix cmap`` file; :class:`LammpsInputWriter`, the input script of a
+:class:`molpy.simulation.Simulation`; :class:`BondReactTemplate`, one reaction's pre/post
 template pair; the log records :func:`~molpy.io.read_lammps_log` hands out —
 :class:`LammpsLog` and its runs, thermo tables, warnings, and performance and
 timing summaries; :func:`is_lammps_log`, which tells a log by its first
@@ -42,6 +43,7 @@ from molpy._core import (
     LammpsDumpWriter,
     LammpsForcefieldReader,
     LammpsForcefieldWriter,
+    LammpsInputWriter,
     LammpsLoadBalance,
     LammpsLog,
     LammpsLogHeader,
@@ -161,6 +163,7 @@ __all__ = [
     "LammpsDumpWriter",
     "LammpsForcefieldReader",
     "LammpsForcefieldWriter",
+    "LammpsInputWriter",
     "LammpsLoadBalance",
     "LammpsLog",
     "LammpsLogHeader",

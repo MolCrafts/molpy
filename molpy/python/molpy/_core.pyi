@@ -3933,6 +3933,63 @@ class XmlForcefieldWriter:
     def __new__(cls) -> Self: ...
     def write(self, sink: _IoSink, forcefield: ForceField) -> None: ...
 
+@final
+class LammpsInputWriter:
+    """Writer of the LAMMPS input script of a :class:`Simulation`."""
+
+    def __new__(
+        cls,
+        data_file: str,
+        settings_file: str,
+        *,
+        units: str = "real",
+        atom_style: str | None = None,
+        kspace_style: str | None = None,
+        final_data: str = "final.data",
+    ) -> Self: ...
+    def write(
+        self,
+        sink: _IoSink,
+        simulation: Simulation,
+        forcefield: ForceField,
+        frame: Frame,
+    ) -> None: ...
+
+@final
+class GromacsMdpWriter:
+    """Writer of the GROMACS run parameters (``.mdp``) of one stage of a
+    :class:`Simulation`."""
+
+    def __new__(cls) -> Self: ...
+    def write(
+        self,
+        sink: _IoSink,
+        simulation: Simulation,
+        stage: str,
+        forcefield: ForceField,
+        frame: Frame,
+    ) -> None: ...
+
+@final
+class OpenmmScriptWriter:
+    """Writer of the OpenMM Python script of a :class:`Simulation`."""
+
+    def __new__(
+        cls,
+        pdb_file: str,
+        forcefield_file: str,
+        *,
+        platform: str | None = None,
+        final_pdb: str = "final.pdb",
+    ) -> Self: ...
+    def write(
+        self,
+        sink: _IoSink,
+        simulation: Simulation,
+        forcefield: ForceField,
+        frame: Frame,
+    ) -> None: ...
+
 class mrec:
     """The ``_core.mrec`` submodule, surfaced as :mod:`molpy.io.mrec`: a
     record's per-section reads, the trajectory store's reader, writer and
@@ -5107,6 +5164,219 @@ class PotentialCompiler:
     def __new__(cls, forcefield: ForceField) -> Self: ...
     def compile(self, frame: Frame) -> Potentials: ...
     def compile_typed(self, frame: Frame) -> WeightedTerms: ...
+
+# ---------------------------------------------------------------------------
+# simulation — molrs::simulation (molpy.simulation)
+# ---------------------------------------------------------------------------
+
+class Thermostat:
+    """A thermostat, named by its algorithm."""
+
+    @final
+    class Langevin(Thermostat):
+        """A Langevin bath of friction ``γ``."""
+
+        __match_args__ = ("temperature", "friction", "seed")
+        def __new__(cls, temperature: float, friction: float, seed: int) -> Self: ...
+        @property
+        def temperature(self) -> float: ...
+        @property
+        def friction(self) -> float: ...
+        @property
+        def seed(self) -> int: ...
+
+    @final
+    class NoseHoover(Thermostat):
+        """A Nosé–Hoover chain, ``Q = N_f·k·T·tau²``."""
+
+        __match_args__ = ("temperature", "tau", "chain_length")
+        def __new__(cls, temperature: float, tau: float, chain_length: int) -> Self: ...
+        @property
+        def temperature(self) -> float: ...
+        @property
+        def tau(self) -> float: ...
+        @property
+        def chain_length(self) -> int: ...
+
+    @final
+    class VRescale(Thermostat):
+        """Stochastic velocity rescaling."""
+
+        __match_args__ = ("temperature", "tau", "seed")
+        def __new__(cls, temperature: float, tau: float, seed: int) -> Self: ...
+        @property
+        def temperature(self) -> float: ...
+        @property
+        def tau(self) -> float: ...
+        @property
+        def seed(self) -> int: ...
+
+class Barostat:
+    """An isotropic barostat, named by its algorithm."""
+
+    @final
+    class Berendsen(Barostat):
+        """Berendsen's first-order relaxation."""
+
+        __match_args__ = ("pressure", "tau", "bulk_modulus")
+        def __new__(cls, pressure: float, tau: float, bulk_modulus: float) -> Self: ...
+        @property
+        def pressure(self) -> float: ...
+        @property
+        def tau(self) -> float: ...
+        @property
+        def bulk_modulus(self) -> float: ...
+
+    @final
+    class CRescale(Barostat):
+        """Stochastic cell rescaling."""
+
+        __match_args__ = ("pressure", "tau", "bulk_modulus")
+        def __new__(cls, pressure: float, tau: float, bulk_modulus: float) -> Self: ...
+        @property
+        def pressure(self) -> float: ...
+        @property
+        def tau(self) -> float: ...
+        @property
+        def bulk_modulus(self) -> float: ...
+
+    @final
+    class MonteCarlo(Barostat):
+        """Monte Carlo volume moves."""
+
+        __match_args__ = ("pressure", "frequency", "seed")
+        def __new__(cls, pressure: float, frequency: int, seed: int) -> Self: ...
+        @property
+        def pressure(self) -> float: ...
+        @property
+        def frequency(self) -> int: ...
+        @property
+        def seed(self) -> int: ...
+
+    @final
+    class Mtk(Barostat):
+        """The Martyna–Tobias–Klein equations of motion."""
+
+        __match_args__ = ("pressure", "tau")
+        def __new__(cls, pressure: float, tau: float) -> Self: ...
+        @property
+        def pressure(self) -> float: ...
+        @property
+        def tau(self) -> float: ...
+
+class ForceTolerance:
+    """A minimisation's force tolerance, named by its norm."""
+
+    @final
+    class MaxAtom(ForceTolerance):
+        """The largest force on one atom."""
+
+        __match_args__ = ("value",)
+        def __new__(cls, value: float) -> Self: ...
+        @property
+        def value(self) -> float: ...
+
+    @final
+    class Rms(ForceTolerance):
+        """The root mean square of the force components."""
+
+        __match_args__ = ("value",)
+        def __new__(cls, value: float) -> Self: ...
+        @property
+        def value(self) -> float: ...
+
+    @final
+    class Norm(ForceTolerance):
+        """The length of the force vector."""
+
+        __match_args__ = ("value",)
+        def __new__(cls, value: float) -> Self: ...
+        @property
+        def value(self) -> float: ...
+
+@final
+class Velocities:
+    """Maxwell–Boltzmann velocities drawn at the start of a stage."""
+
+    def __new__(cls, temperature: float, seed: int) -> Self: ...
+    @property
+    def temperature(self) -> float: ...
+    @property
+    def seed(self) -> int: ...
+
+@final
+class Minimize:
+    """An energy minimisation stage."""
+
+    def __new__(
+        cls,
+        name: str,
+        minimizer: str,
+        tolerance: ForceTolerance,
+        max_iterations: int,
+        *,
+        energy_tolerance: float | None = None,
+        max_evaluations: int | None = None,
+    ) -> Self: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def minimizer(self) -> str: ...
+    @property
+    def tolerance(self) -> ForceTolerance: ...
+    @property
+    def max_iterations(self) -> int: ...
+    @property
+    def energy_tolerance(self) -> float | None: ...
+    @property
+    def max_evaluations(self) -> int | None: ...
+
+@final
+class Dynamics:
+    """A stretch of molecular dynamics."""
+
+    def __new__(
+        cls,
+        name: str,
+        n_steps: int,
+        timestep: float,
+        *,
+        thermostat: Thermostat | None = None,
+        barostat: Barostat | None = None,
+        constraints: str = "none",
+        velocities: Velocities | None = None,
+        trajectory_every: int | None = None,
+        thermo_every: int | None = None,
+    ) -> Self: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def n_steps(self) -> int: ...
+    @property
+    def timestep(self) -> float: ...
+    @property
+    def thermostat(self) -> Thermostat | None: ...
+    @property
+    def barostat(self) -> Barostat | None: ...
+    @property
+    def constraints(self) -> str: ...
+    @property
+    def velocities(self) -> Velocities | None: ...
+    @property
+    def trajectory_every(self) -> int | None: ...
+    @property
+    def thermo_every(self) -> int | None: ...
+
+@final
+class Simulation:
+    """Stages run in order, every value in one unit preset."""
+
+    def __new__(cls, units: str, stages: Sequence[Minimize | Dynamics]) -> Self: ...
+    @property
+    def units(self) -> str: ...
+    @property
+    def stages(self) -> list[Minimize | Dynamics]: ...
+    def stage(self, name: str) -> Minimize | Dynamics: ...
 
 class Lbfgs:
     """L-BFGS geometry optimizer over a force-field Potential — the mirror of

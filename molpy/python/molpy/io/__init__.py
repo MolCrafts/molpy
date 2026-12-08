@@ -57,6 +57,12 @@ XML, :class:`molpy.io.xml.XmlForcefieldReader` /
 maps a format onto the force-field IR (adopts the LAMMPS standard), units
 and factors included; each writer is the inverse.
 
+A :class:`molpy.simulation.Simulation` is written as an engine's input by
+:class:`molpy.io.lammps.LammpsInputWriter` (the input script),
+:class:`molpy.io.gromacs.GromacsMdpWriter` (one stage's ``.mdp``) and
+:class:`molpy.io.openmm_script.OpenmmScriptWriter` (the Python script); what
+the engine cannot run is refused by name before anything is written.
+
 A ``*.mrec`` scientific record is written by :func:`write_mrec` and read by
 :class:`molpy.io.mrec.MrecFile` (per section) and
 :class:`~molpy.io.mrec.MrecReader` (its trajectory, frame by frame). Those
@@ -145,6 +151,7 @@ from molpy.io import (
     gromacs,
     lammps,
     mol2,
+    openmm_script,
     openmm_xml,
     pdb,
     sdf,
@@ -170,6 +177,7 @@ __all__ = [
     "gromacs",
     "lammps",
     "mol2",
+    "openmm_script",
     "openmm_xml",
     "pdb",
     "read_ac",
