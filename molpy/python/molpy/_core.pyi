@@ -3405,6 +3405,9 @@ def write_wire_frame(frame: Frame, encoding: Literal["msgpack", "json"]) -> byte
 def read_lammps_log(source: _IoSource, style: str = "default") -> LammpsLog:
     """Read a LAMMPS log into a structured ``LammpsLog``."""
 
+def read_edr(source: _IoSource, units: str) -> Block:
+    """A GROMACS ``.edr`` energy file as the thermo table, in ``units``."""
+
 def read_openmm_state_data(source: _IoSource, units: str) -> Block:
     """OpenMM ``StateDataReporter`` output as the thermo table, in ``units``."""
 

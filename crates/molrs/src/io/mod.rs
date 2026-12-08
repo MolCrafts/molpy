@@ -86,6 +86,7 @@ pub mod cp2k;
 mod csv;
 mod cube;
 pub mod dcd;
+mod edr;
 pub mod espresso;
 #[cfg(feature = "stream")]
 mod frame_encoding;
@@ -135,6 +136,7 @@ pub use cp2k::read_cp2k_input;
 pub use csv::{read_csv_block, write_csv_block};
 pub use cube::{CubeReader, read_cube, write_cube};
 pub use dcd::codec::{read_dcd, write_dcd};
+pub use edr::read_edr;
 pub use espresso::read_qe_input;
 #[cfg(feature = "stream")]
 pub use frame_encoding::{read_wire_frame, write_wire_frame};

@@ -1,0 +1,293 @@
+//! GROMACS `.edr` energy files, read into the thermo schema.
+//!
+//! The layout is `src/gromacs/fileio/enxio.cpp` at `enx_version` 5 (every
+//! GROMACS since 4.6), all of it XDR:
+//!
+//! - **names**, once: int `-55555`, int version, int `nre`, then `nre` ×
+//!   (XDR string name, XDR string unit);
+//! - **frames**, to the end: a real probe (`-2e10`), int `-7777777`, int
+//!   version, double `t` (ps), int64 `step`, int `nsum`, int64 `nsteps`,
+//!   double `dt`, int `nre`, int reserved, int `nblock`, per block int `id`
+//!   and int `nsub`, per sub-block int type and int count, int `e_size`, two
+//!   reserved ints; then `nre` × real `e` (each followed by two reals, its
+//!   sum of squared deviations and its sum, when `nsum > 0`), then each
+//!   sub-block's values.
+//!
+//! A real is a float in a single-precision file and a double in a
+//! double-precision one; `e_size` is `nre · 4 · sizeof(real)`, which tells
+//! them apart. Names and units are GROMACS's (`ebin.cpp`, `units.h`):
+//! energies in `kJ/mol`, `Temperature` in `K`, `Pressure` in `bar`,
+//! `Volume` in `nm^3`, `Density` in `kg/m^3`.
+
+use std::io::{self, Cursor};
+
+use super::Source;
+use super::thermo::{Cells, thermo_block};
+use super::xdr::{decode_f64, decode_i32, decode_i64, decode_real, decode_string};
+use crate::core::keys;
+use crate::core::{Block, UnitPreset, UnitRegistry};
+use crate::op::F;
+
+/// The `.edr` format version this reader reads (`enx_version`).
+const VERSION: i32 = 5;
+/// The int that opens the names (`do_enxnms_count`).
+const NAMES_MAGIC: i32 = -55555;
+/// The int that opens a frame header (`do_eheader`).
+const FRAME_MAGIC: i32 = -7777777;
+/// A frame header's first real is below this (`first_real_to_check`).
+const PROBE_BELOW: f64 = -1e10;
+
+/// The [`keys::THERMO_KEYS`] quantity a GROMACS term is, and the unit
+/// GROMACS writes it in.
+fn quantity(term: &str) -> Option<(&'static str, &'static str)> {
+    Some(match term {
+        "Potential" => (keys::POTENTIAL_ENERGY, "kJ/mol"),
+        "Kinetic En." => (keys::KINETIC_ENERGY, "kJ/mol"),
+        "Total Energy" => (keys::TOTAL_ENERGY, "kJ/mol"),
+        "Conserved En." => (keys::CONSERVED_ENERGY, "kJ/mol"),
+        "Enthalpy" => (keys::ENTHALPY, "kJ/mol"),
+        "Temperature" => (keys::TEMPERATURE, "K"),
+        "Pressure" => (keys::PRESSURE, "bar"),
+        "Volume" => (keys::VOLUME, "nm^3"),
+        "Density" => (keys::DENSITY, "kg/m^3"),
+        _ => return None,
+    })
+}
+
+/// Read a GROMACS `.edr` energy file into the thermo block: a row per
+/// frame, its `step` and `time` (from the frame header), each term GROMACS
+/// names (`Potential`, `Kinetic En.`, `Total Energy`, `Conserved En.`,
+/// `Enthalpy`, `Temperature`, `Pressure`, `Volume`, `Density`) under its
+/// [`keys::THERMO_KEYS`] name and converted to the unit preset `units`, and
+/// every other term (`LJ (SR)`, `Box-X`, `Pres. DC`) under GROMACS's name with
+/// GROMACS's numbers. Each frame's instantaneous value is read; the sums
+/// GROMACS keeps for its averages, and the blocks (free-energy, restraint
+/// and AWH data), are skipped.
+///
+/// # Errors
+///
+/// `InvalidInput` when `units` names no built-in unit preset, or one
+/// GROMACS's cannot be converted to (`lj`). `InvalidData` for what is not a
+/// version-5 `.edr`, or not one this reader can read without guessing: a
+/// wrong magic number, another version, a truncated names section or frame,
+/// a frame of another term count or `e_size`, a named term in another unit
+/// than GROMACS writes, or a block of characters or strings.
+pub fn read_edr<'a>(src: impl Into<Source<'a>>, units: &str) -> io::Result<Block> {
+    let src = src.into();
+    let to = UnitPreset::builtin(units).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("`{units}` is no unit preset"),
+        )
+    })?;
+    let bytes = src.bytes()?;
+    let columns = parse(&bytes).map_err(|e| super::invalid_data(format!("{}: {e}", src.name())))?;
+    thermo_block(columns, &UnitPreset::openmm(), &to)
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", src.name())))
+}
+
+/// One energy term of the names section.
+struct Term {
+    name: String,
+    unit: String,
+}
+
+/// The values of every frame, by term.
+struct Series {
+    steps: Vec<F>,
+    times: Vec<F>,
+    terms: Vec<Vec<F>>,
+}
+
+/// A decode error as what it means here: running out of bytes is a
+/// truncated file.
+fn short(e: io::Error) -> String {
+    if e.kind() == io::ErrorKind::UnexpectedEof {
+        "truncated".to_owned()
+    } else {
+        e.to_string()
+    }
+}
+
+/// A count read from the file, refused when negative.
+fn count(r: &mut Cursor<&[u8]>, what: &str) -> Result<usize, String> {
+    let n = decode_i32(r).map_err(short)?;
+    usize::try_from(n).map_err(|_| format!("{what} is {n}"))
+}
+
+fn parse(bytes: &[u8]) -> Result<Vec<(String, Cells)>, String> {
+    let mut r = Cursor::new(bytes);
+    let terms = names(&mut r).map_err(|e| format!("the energy names: {e}"))?;
+    let mut series = Series {
+        steps: Vec::new(),
+        times: Vec::new(),
+        terms: vec![Vec::new(); terms.len()],
+    };
+    if (r.position() as usize) < bytes.len() {
+        let is_double = precision(&bytes[r.position() as usize..])?;
+        while (r.position() as usize) < bytes.len() {
+            let index = series.steps.len();
+            frame(&mut r, is_double, &mut series).map_err(|e| format!("frame {index}: {e}"))?;
+        }
+    }
+    let density = UnitRegistry::global()
+        .factor("kilogram / meter ** 3", UnitPreset::openmm().density())
+        .map_err(|e| format!("density from kg/m^3: {e}"))?;
+    let mut columns = vec![
+        (keys::STEP.to_owned(), Cells::numbers(series.steps)),
+        (keys::TIME.to_owned(), Cells::numbers(series.times)),
+    ];
+    for (term, values) in terms.into_iter().zip(series.terms) {
+        let column = match quantity(&term.name) {
+            Some((_, unit)) if term.unit != unit => {
+                return Err(format!(
+                    "`{}` is in `{}`, not the `{unit}` GROMACS writes it in",
+                    term.name, term.unit
+                ));
+            }
+            // The `openmm` preset states a density in g/cm³.
+            Some((keys::DENSITY, _)) => (
+                keys::DENSITY.to_owned(),
+                Cells::numbers(values.into_iter().map(|v| v * density)),
+            ),
+            Some((key, _)) => (key.to_owned(), Cells::numbers(values)),
+            None => (term.name, Cells::numbers(values)),
+        };
+        columns.push(column);
+    }
+    Ok(columns)
+}
+
+/// The names section: every term's name and unit.
+fn names(r: &mut Cursor<&[u8]>) -> Result<Vec<Term>, String> {
+    let magic = decode_i32(r).map_err(short)?;
+    if magic > 0 {
+        return Err(format!(
+            "a pre-4.0 energy file (version 1, {magic} terms); this reader reads version {VERSION}"
+        ));
+    }
+    if magic != NAMES_MAGIC {
+        return Err(format!(
+            "magic {magic}, not GROMACS's {NAMES_MAGIC}: no .edr"
+        ));
+    }
+    let version = decode_i32(r).map_err(short)?;
+    if version != VERSION {
+        return Err(format!(
+            "version {version}; this reader reads version {VERSION}"
+        ));
+    }
+    let n = count(r, "the term count")?;
+    (0..n)
+        .map(|_| {
+            Ok(Term {
+                name: decode_string(r).map_err(short)?,
+                unit: decode_string(r).map_err(short)?,
+            })
+        })
+        .collect()
+}
+
+/// Whether the frames hold doubles: the first frame's probe and magic read
+/// as a float, or else as a double.
+fn precision(frames: &[u8]) -> Result<bool, String> {
+    let opens = |is_double: bool| {
+        let mut r = Cursor::new(frames);
+        matches!(
+            (decode_real(&mut r, is_double), decode_i32(&mut r)),
+            (Ok(probe), Ok(FRAME_MAGIC)) if probe < PROBE_BELOW
+        )
+    };
+    match (opens(false), opens(true)) {
+        (true, _) => Ok(false),
+        (false, true) => Ok(true),
+        (false, false) => Err(format!(
+            "frame 0: no frame header (a real below {PROBE_BELOW}, then {FRAME_MAGIC})"
+        )),
+    }
+}
+
+/// A sub-block's XDR type (`XdrDataType`) and value count.
+struct SubBlock {
+    kind: i32,
+    n: usize,
+}
+
+/// One frame: its header, its energies, its blocks skipped.
+fn frame(r: &mut Cursor<&[u8]>, is_double: bool, series: &mut Series) -> Result<(), String> {
+    let real_size = if is_double { 8 } else { 4 };
+    decode_real(r, is_double).map_err(short)?;
+    let magic = decode_i32(r).map_err(short)?;
+    if magic != FRAME_MAGIC {
+        return Err(format!("magic {magic}, not {FRAME_MAGIC}"));
+    }
+    let version = decode_i32(r).map_err(short)?;
+    if version != VERSION {
+        return Err(format!(
+            "version {version}; this reader reads version {VERSION}"
+        ));
+    }
+    let time = decode_f64(r).map_err(short)?;
+    let step = decode_i64(r).map_err(short)?;
+    let nsum = decode_i32(r).map_err(short)?;
+    decode_i64(r).map_err(short)?; // nsteps
+    decode_f64(r).map_err(short)?; // dt
+    let nre = count(r, "the term count")?;
+    if nre != series.terms.len() {
+        return Err(format!(
+            "{nre} terms, the names section {}",
+            series.terms.len()
+        ));
+    }
+    decode_i32(r).map_err(short)?; // reserved
+    let nblock = count(r, "the block count")?;
+    let mut sub_blocks = Vec::new();
+    for _ in 0..nblock {
+        decode_i32(r).map_err(short)?; // block id
+        for _ in 0..count(r, "a sub-block count")? {
+            let kind = decode_i32(r).map_err(short)?;
+            let n = count(r, "a sub-block size")?;
+            sub_blocks.push(SubBlock { kind, n });
+        }
+    }
+    let e_size = decode_i32(r).map_err(short)?;
+    if usize::try_from(e_size).ok() != Some(nre * 4 * real_size) {
+        return Err(format!(
+            "e_size {e_size}, not {} for {nre} terms of {real_size}-byte reals",
+            nre * 4 * real_size
+        ));
+    }
+    decode_i32(r).map_err(short)?; // reserved
+    decode_i32(r).map_err(short)?; // reserved
+
+    for values in &mut series.terms {
+        values.push(decode_real(r, is_double).map_err(short)?);
+        if nsum > 0 {
+            decode_real(r, is_double).map_err(short)?; // sum of squared deviations
+            decode_real(r, is_double).map_err(short)?; // sum
+        }
+    }
+    for sub in sub_blocks {
+        let width = match sub.kind {
+            0 | 1 => 4, // int, float
+            2 | 3 => 8, // double, int64
+            4 | 5 => {
+                return Err(
+                    "a block of characters or strings, which this reader does not skip".into(),
+                );
+            }
+            other => return Err(format!("a sub-block of XDR type {other}")),
+        };
+        let skip = (sub.n * width) as u64;
+        if r.position() + skip > r.get_ref().len() as u64 {
+            return Err("truncated".into());
+        }
+        r.set_position(r.position() + skip);
+    }
+    series.steps.push(step as F);
+    series.times.push(time);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
