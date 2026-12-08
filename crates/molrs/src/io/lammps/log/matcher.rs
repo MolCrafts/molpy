@@ -112,6 +112,16 @@ pub(super) fn match_load_balance(line: &str) -> Option<(String, f64, f64, f64)> 
     Some((name.to_string(), average, maximum, minimum))
 }
 
+/// An echoed `units real` command (a trailing `# comment` allowed) as its
+/// style.
+pub(super) fn match_units(line: &str) -> Option<&str> {
+    let code = line.split('#').next().unwrap_or("");
+    match code.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["units", style] => Some(style),
+        _ => None,
+    }
+}
+
 pub(super) fn match_warning(line: &str) -> Option<String> {
     line.strip_prefix("WARNING:")
         .map(|m| m.trim_start().to_string())

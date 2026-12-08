@@ -2,13 +2,10 @@
 
 use std::collections::HashSet;
 
-use crate::core::{PresetDim, UnitPreset, UnitRegistry};
+use crate::core::{PresetDim, UnitPreset};
 use crate::op::F;
 
 use super::Stage;
-
-/// The reduced unit system, which converts to no other.
-const LJ: &str = "lj";
 
 /// What to simulate, independent of the engine that runs it: an ordered list
 /// of [`Stage`]s and the unit system their numbers are in.
@@ -84,27 +81,8 @@ impl Simulation {
     /// units convert to nothing without the reference scales), or the unit
     /// registry cannot convert between the two unit names.
     pub fn factor_to(&self, to: &UnitPreset, dim: PresetDim) -> Result<F, String> {
-        if self.units == to.name() {
-            return Ok(1.0);
-        }
-        if (self.units == LJ) != (to.name() == LJ) {
-            return Err(format!(
-                "a simulation in `{}` units cannot be written in `{}` units: reduced lj units \
-                 convert to no other system",
-                self.units,
-                to.name()
-            ));
-        }
-        let from = UnitPreset::builtin(&self.units)
-            .ok_or_else(|| format!("simulation units {:?} are no unit preset", self.units))?;
-        let unit_of = |preset: &UnitPreset| {
-            preset.unit(dim.name()).map(str::to_owned).ok_or_else(|| {
-                format!("unit preset `{}` has no {} unit", preset.name(), dim.name())
-            })
-        };
-        let (source, target) = (unit_of(&from)?, unit_of(to)?);
-        UnitRegistry::global()
-            .factor(&source, &target)
-            .map_err(|e| format!("{} from {source} to {target}: {e}", dim.name()))
+        UnitPreset::builtin(&self.units)
+            .ok_or_else(|| format!("simulation units {:?} are no unit preset", self.units))?
+            .factor_to(to, dim)
     }
 }

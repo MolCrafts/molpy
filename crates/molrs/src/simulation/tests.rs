@@ -305,7 +305,7 @@ fn reduced_units_convert_to_no_other_system_in_either_direction() {
         .factor_to(&UnitPreset::real(), PresetDim::Time)
         .unwrap_err();
     assert!(
-        err.contains("`lj` units cannot be written in `real` units"),
+        err.contains("`lj` units cannot be stated in `real` units"),
         "{err}"
     );
 
@@ -314,7 +314,7 @@ fn reduced_units_convert_to_no_other_system_in_either_direction() {
         .factor_to(&UnitPreset::lj(), PresetDim::Time)
         .unwrap_err();
     assert!(
-        err.contains("`real` units cannot be written in `lj` units"),
+        err.contains("`real` units cannot be stated in `lj` units"),
         "{err}"
     );
 }

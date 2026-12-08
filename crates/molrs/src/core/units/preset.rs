@@ -399,6 +399,40 @@ impl UnitPreset {
         self.units.get(dimension).map(String::as_str)
     }
 
+    /// The factor that takes a quantity of dimension `dim` from this
+    /// preset's unit to `to`'s: `value_in_to = value * factor`. The same
+    /// preset (by name) is exactly `1.0`.
+    ///
+    /// # Errors
+    ///
+    /// One side is the reduced `lj` system and the other is not (reduced
+    /// units convert to nothing without the reference scales), a preset has
+    /// no unit for `dim`, or the unit registry cannot convert between the
+    /// two unit names.
+    pub fn factor_to(&self, to: &UnitPreset, dim: PresetDim) -> Result<F, String> {
+        const LJ: &str = "lj";
+        if self.name == to.name {
+            return Ok(1.0);
+        }
+        if (self.name == LJ) != (to.name == LJ) {
+            return Err(format!(
+                "a quantity in `{}` units cannot be stated in `{}` units: reduced lj units \
+                 convert to no other system",
+                self.name, to.name
+            ));
+        }
+        let unit_of = |preset: &UnitPreset| {
+            preset
+                .unit(dim.name())
+                .map(str::to_owned)
+                .ok_or_else(|| format!("unit preset `{}` has no {} unit", preset.name, dim.name()))
+        };
+        let (source, target) = (unit_of(self)?, unit_of(to)?);
+        UnitRegistry::global()
+            .factor(&source, &target)
+            .map_err(|e| format!("{} from {source} to {target}: {e}", dim.name()))
+    }
+
     /// LAMMPS `force->ftm2v`: this system's force·time/mass → velocity.
     ///
     /// A LAMMPS style's is its literal ([`UnitConstants::ftm2v`](super::UnitConstants),

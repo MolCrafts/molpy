@@ -5085,6 +5085,13 @@ class LammpsRun:
     def unparsed_log(self) -> list[str]: ...
     @property
     def raw_text(self) -> str: ...
+    @property
+    def units(self) -> str | None:
+        """The last ``units`` command the log echoes before the run."""
+    def thermo_block(
+        self, units: str, *, deck_units: str | None = None
+    ) -> Block | None:
+        """The thermo table under :mod:`molpy.core.keys` names, in ``units``."""
 
 @final
 class LammpsLog:

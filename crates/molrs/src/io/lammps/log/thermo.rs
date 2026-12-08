@@ -11,8 +11,89 @@
 //! rows, and the table goes on after them; what is no row stays unconsumed,
 //! so the run's warnings or `unparsed_log` keep it.
 
-use super::LammpsThermo;
+use std::io;
+
 use super::matcher::{is_float, match_warning};
+use super::{LammpsRun, LammpsThermo};
+use crate::core::keys;
+use crate::core::{Block, UnitPreset};
+
+/// The [`keys::THERMO_KEYS`] quantity a LAMMPS thermo keyword prints.
+fn quantity(keyword: &str) -> Option<&'static str> {
+    Some(match keyword {
+        "Step" => keys::STEP,
+        "Time" => keys::TIME,
+        "Temp" => keys::TEMPERATURE,
+        "PotEng" => keys::POTENTIAL_ENERGY,
+        "KinEng" => keys::KINETIC_ENERGY,
+        "TotEng" => keys::TOTAL_ENERGY,
+        "Econserve" => keys::CONSERVED_ENERGY,
+        "Enthalpy" => keys::ENTHALPY,
+        "Press" => keys::PRESSURE,
+        "Volume" => keys::VOLUME,
+        "Density" => keys::DENSITY,
+        _ => return None,
+    })
+}
+
+impl LammpsRun {
+    /// The run's thermo table as the one thermo schema every engine reader
+    /// returns: a row per output step, each quantity LAMMPS names
+    /// (`Step`, `Temp`, `PotEng`, `Press`, …) under its
+    /// [`keys::THERMO_KEYS`] name and converted to the unit preset `units`;
+    /// every other column (`E_pair`, `CPU`, `c_myTemp`) under LAMMPS's name,
+    /// with LAMMPS's numbers. `None` for a run that printed no table.
+    ///
+    /// The table is printed in the run's LAMMPS unit style: the echoed
+    /// [`units`](Self::units), or `deck_units` when the log echoes none.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when the run's unit style is unknown (no echo and no
+    /// `deck_units`), when `deck_units` contradicts the echo, when it or
+    /// `units` names no built-in unit preset, or when a quantity cannot be
+    /// converted (LAMMPS `lj` to any other preset); `InvalidData` when the
+    /// table names a column twice or prints a step that is no whole number.
+    pub fn thermo_block(&self, deck_units: Option<&str>, units: &str) -> io::Result<Option<Block>> {
+        let refused = |message: String| io::Error::new(io::ErrorKind::InvalidInput, message);
+        let printed = match (self.units.as_deref(), deck_units) {
+            (Some(echoed), Some(stated)) if echoed != stated => {
+                return Err(refused(format!(
+                    "run {} echoes `units {echoed}`, not the `{stated}` stated",
+                    self.index
+                )));
+            }
+            (Some(echoed), _) => echoed,
+            (None, Some(stated)) => stated,
+            (None, None) => {
+                return Err(refused(format!(
+                    "run {} echoes no `units` command: state the deck's units",
+                    self.index
+                )));
+            }
+        };
+        let from = UnitPreset::builtin(printed)
+            .filter(|preset| preset.style().is_some())
+            .ok_or_else(|| refused(format!("`{printed}` is no LAMMPS unit style")))?;
+        let to = UnitPreset::builtin(units)
+            .ok_or_else(|| refused(format!("`{units}` is no unit preset")))?;
+        let Some(thermo) = &self.thermo else {
+            return Ok(None);
+        };
+        let columns = thermo
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(at, name)| {
+                let key = quantity(name).map_or_else(|| name.clone(), str::to_owned);
+                (key, thermo.rows.iter().map(|row| row[at]).collect())
+            })
+            .collect();
+        crate::io::thermo::thermo_block(columns, &from, &to)
+            .map(Some)
+            .map_err(|e| io::Error::new(e.kind(), format!("run {}: {e}", self.index)))
+    }
+}
 
 /// How a run prints its thermo output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -103,6 +103,7 @@ pub mod sdf;
 #[cfg(feature = "ff")]
 pub(crate) mod simulation_codec;
 mod stl;
+pub(crate) mod thermo;
 pub mod trr;
 pub mod vasp;
 #[cfg(feature = "ff")]

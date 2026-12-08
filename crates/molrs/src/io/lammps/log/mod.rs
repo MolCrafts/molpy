@@ -184,6 +184,11 @@ pub struct LammpsRun {
     pub warnings: Vec<LammpsWarning>,
     pub unparsed_log: Vec<String>,
     pub raw_text: String,
+    /// The LAMMPS unit style of the run: the last `units` command the log
+    /// echoes before it, `None` when it echoes none (`echo none`, or a log
+    /// opened after the command). [`thermo_block`](Self::thermo_block) reads
+    /// the table in it.
+    pub units: Option<String>,
 }
 
 /// Parsed LAMMPS log with one structured entry per run.
@@ -266,7 +271,12 @@ fn parse_log(
         .iter()
         .enumerate()
         .map(|(index, &(start, end))| {
-            parse_run(index, &lines[start..end], start, thermo_style)
+            let units = lines[..start]
+                .iter()
+                .rev()
+                .find_map(|line| match_units(line))
+                .map(str::to_owned);
+            parse_run(index, &lines[start..end], start, thermo_style, units)
                 .map_err(|e| format!("run {index}: {e}"))
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -335,6 +345,7 @@ fn parse_run(
     lines: &[&str],
     line_offset: usize,
     style: ThermoStyle,
+    units: Option<String>,
 ) -> Result<LammpsRun, String> {
     let mut consumed = vec![false; lines.len()];
 
@@ -394,6 +405,7 @@ fn parse_run(
         warnings,
         unparsed_log,
         raw_text: lines.join("\n"),
+        units,
     })
 }
 

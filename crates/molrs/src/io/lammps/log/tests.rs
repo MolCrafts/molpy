@@ -413,3 +413,132 @@ fn an_unknown_thermo_style_is_refused() {
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     assert!(err.to_string().contains("thermo style `yaml`"), "{err}");
 }
+
+fn echoed(units: &str, table: &str) -> String {
+    one_run(table).replacen(
+        "LAMMPS (1 Jan 2026)\n",
+        &format!("LAMMPS (1 Jan 2026)\nunits {units}\n"),
+        1,
+    )
+}
+
+fn float_column(block: &crate::core::Block, key: &str) -> Vec<f64> {
+    block
+        .get(key)
+        .and_then(|c| c.get::<f64>())
+        .unwrap_or_else(|| panic!("no float column {key}"))
+        .iter()
+        .copied()
+        .collect()
+}
+
+/// The last `units` command echoed before a run is the run's; a trailing
+/// comment is no part of it, and a log that echoes none says so.
+#[test]
+fn a_run_takes_the_last_units_command_echoed_before_it() {
+    let table = "Step Temp\n0 300\n";
+    let text = one_run(table).replacen(
+        "LAMMPS (1 Jan 2026)\n",
+        "LAMMPS (1 Jan 2026)\nunits metal\nunits    real   # kcal/mol, fs\n",
+        1,
+    );
+    let log = read_lammps_log(text.as_bytes(), "default").unwrap();
+    assert_eq!(log.runs[0].units.as_deref(), Some("real"));
+    let silent = read_lammps_log(one_run(table).as_bytes(), "default").unwrap();
+    assert_eq!(silent.runs[0].units, None);
+}
+
+/// Each quantity LAMMPS names is read under its thermo key and converted;
+/// every other column keeps LAMMPS's name and number. `real` to `openmm`:
+/// fs → ps is 1e-3, kcal/mol → kJ/mol 4.184, atm → bar 1.01325,
+/// Å³ → nm³ 1e-3; K is K.
+#[test]
+fn the_thermo_block_names_each_quantity_and_converts_it() {
+    let text = echoed(
+        "real",
+        "Step Time Temp PotEng E_pair Press Volume\n\
+         0 0 300 -100 -90 1 27000\n\
+         10 20 310 -110 -95 2 27100\n",
+    );
+    let run = &read_lammps_log(text.as_bytes(), "default").unwrap().runs[0];
+    let block = run.thermo_block(None, "openmm").unwrap().unwrap();
+    assert_eq!(
+        block.keys().collect::<Vec<_>>(),
+        [
+            "step",
+            "time",
+            "temperature",
+            "potential_energy",
+            "pressure",
+            "volume",
+            "E_pair"
+        ]
+    );
+    let steps: Vec<i64> = block
+        .get("step")
+        .and_then(|c| c.get::<i64>())
+        .unwrap()
+        .iter()
+        .copied()
+        .collect();
+    assert_eq!(steps, [0, 10]);
+    let close = |got: Vec<f64>, want: [f64; 2]| {
+        for (g, w) in got.iter().zip(want) {
+            assert!(
+                (g - w).abs() <= 1e-9 * w.abs().max(1.0),
+                "{got:?} vs {want:?}"
+            );
+        }
+    };
+    close(float_column(&block, "time"), [0.0, 0.02]);
+    close(float_column(&block, "temperature"), [300.0, 310.0]);
+    close(float_column(&block, "potential_energy"), [-418.4, -460.24]);
+    close(float_column(&block, "pressure"), [1.01325, 2.0265]);
+    close(float_column(&block, "volume"), [27.0, 27.1]);
+    assert_eq!(float_column(&block, "E_pair"), [-90.0, -95.0]);
+    // In its own units nothing changes, and a `multi` table reads the same
+    // way, its CPU column LAMMPS's.
+    let same = run.thermo_block(Some("real"), "real").unwrap().unwrap();
+    assert_eq!(float_column(&same, "potential_energy"), [-100.0, -110.0]);
+    let multi = echoed(
+        "metal",
+        "---------------- Step        0 ----- CPU =      0.5000 (sec) ----------------\n\
+         TotEng   =        -1.0000 Temp     =       300.0000 \n",
+    );
+    let run = &read_lammps_log(multi.as_bytes(), "multi").unwrap().runs[0];
+    let block = run.thermo_block(None, "metal").unwrap().unwrap();
+    assert_eq!(
+        block.keys().collect::<Vec<_>>(),
+        ["step", "temperature", "total_energy", "CPU"]
+    );
+    assert_eq!(float_column(&block, "CPU"), [0.5]);
+}
+
+#[test]
+fn the_thermo_block_is_read_only_in_the_units_it_was_printed_in() {
+    use std::io::ErrorKind::InvalidInput;
+    let table = "Step PotEng\n0 -1\n";
+    let refusal = |text: &str, deck: Option<&str>, units: &str| {
+        let run = &read_lammps_log(text.as_bytes(), "default").unwrap().runs[0];
+        let err = run.thermo_block(deck, units).unwrap_err();
+        assert_eq!(err.kind(), InvalidInput, "{err}");
+        err.to_string()
+    };
+    let silent = one_run(table);
+    assert!(refusal(&silent, None, "real").contains("echoes no `units` command"));
+    assert!(refusal(&echoed("real", table), Some("metal"), "real").contains("echoes `units real`"));
+    assert!(refusal(&silent, Some("openmm"), "real").contains("`openmm` is no LAMMPS unit style"));
+    assert!(refusal(&silent, Some("real"), "furlongs").contains("`furlongs` is no unit preset"));
+    assert!(refusal(&echoed("lj", table), None, "real").contains("reduced lj units"));
+    // A stated deck stands in for the missing echo.
+    let run = &read_lammps_log(silent.as_bytes(), "default").unwrap().runs[0];
+    assert!(run.thermo_block(Some("real"), "real").unwrap().is_some());
+}
+
+#[test]
+fn a_run_that_printed_no_table_has_no_thermo_block() {
+    let text = echoed("real", "");
+    let run = &read_lammps_log(text.as_bytes(), "default").unwrap().runs[0];
+    assert!(run.thermo.is_none());
+    assert!(run.thermo_block(None, "real").unwrap().is_none());
+}

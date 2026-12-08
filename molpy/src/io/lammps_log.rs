@@ -17,6 +17,7 @@ use numpy::{PyArray1, PyArray2};
 use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
 
+use crate::core::block::PyBlock;
 use crate::core::frame::json_map_to_plain_dict;
 use pyo3::types::PyDict;
 use serde_json::Value as JsonValue;
@@ -695,6 +696,49 @@ impl PyLammpsRun {
     #[getter]
     fn raw_text(&self) -> String {
         self.inner.raw_text.clone()
+    }
+    /// The LAMMPS unit style of the run: the last ``units`` command the log
+    /// echoes before it, ``None`` when it echoes none.
+    #[getter]
+    fn units(&self) -> Option<String> {
+        self.inner.units.clone()
+    }
+    /// The run's thermo table in the thermo schema every engine reader
+    /// returns (``molrs::io::lammps::LammpsRun::thermo_block``).
+    ///
+    /// Each quantity LAMMPS names (``Step``, ``Temp``, ``PotEng``, ``Press``,
+    /// …) is the column of its :mod:`molpy.core.keys` name (``step``,
+    /// ``temperature``, ``potential_energy``, ``pressure``, …), converted to
+    /// the unit preset ``units``; every other column (``E_pair``, ``CPU``,
+    /// ``c_myTemp``) keeps LAMMPS's name and numbers.
+    ///
+    /// Parameters
+    /// ----------
+    /// units : str
+    ///     The unit preset to state the quantities in (``"real"``,
+    ///     ``"openmm"``, …).
+    /// deck_units : str, optional
+    ///     The deck's LAMMPS unit style, for a log that echoes no ``units``
+    ///     command; it must agree with an echoed one.
+    ///
+    /// Returns
+    /// -------
+    /// Block | None
+    ///     A row per output step; ``None`` for a run that printed no table.
+    ///
+    /// Raises
+    /// ------
+    /// ValueError
+    ///     If the run's units are unknown or contradicted, a preset is
+    ///     unknown, a quantity cannot be converted (``lj`` to any other), or
+    ///     the table names a column twice.
+    #[pyo3(signature = (units, *, deck_units = None))]
+    fn thermo_block(&self, units: &str, deck_units: Option<&str>) -> PyResult<Option<PyBlock>> {
+        self.inner
+            .thermo_block(deck_units, units)
+            .map_err(io_error_to_pyerr)?
+            .map(PyBlock::from_core_block)
+            .transpose()
     }
     fn __repr__(&self) -> String {
         format!(
