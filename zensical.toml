@@ -7,7 +7,7 @@ site_url = "https://docs.molcrafts.org/molpy/"
 repo_url = "https://github.com/MolCrafts/molpy"
 repo_name = "MolCrafts/molpy"
 site_description = "MolPy: the Python toolkit that ties molecular modeling together."
-copyright = "Copyright &copy; 2024 - 2026 MolCrafts Team"
+copyright = "Copyright &copy; 2025-2026 MolCrafts"
 docs_dir = "docs"
 site_dir = "site"
 
