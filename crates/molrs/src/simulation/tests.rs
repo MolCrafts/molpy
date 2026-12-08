@@ -197,7 +197,30 @@ fn a_monte_carlo_barostat_needs_the_thermostat_whose_temperature_accepts_its_mov
         seed: 1,
     });
     let err = refusal(vec![stage.clone().into()]);
-    assert!(err.contains("the stage has no thermostat"), "{err}");
+    assert_eq!(
+        err,
+        "stage `npt`: a monte-carlo barostat accepts its moves at the thermostat's temperature, \
+         and the stage has no thermostat"
+    );
+
+    stage.thermostat = Some(langevin());
+    assert!(Simulation::new("real", vec![stage.into()]).is_ok());
+}
+
+#[test]
+fn a_stochastic_cell_rescaling_barostat_needs_the_thermostat_whose_temperature_draws_its_noise() {
+    let mut stage = Dynamics::new("npt", 10, 1.0);
+    stage.barostat = Some(Barostat::CRescale {
+        pressure: 1.0,
+        tau: 1000.0,
+        bulk_modulus: 20_000.0,
+    });
+    let err = refusal(vec![stage.clone().into()]);
+    assert_eq!(
+        err,
+        "stage `npt`: a c-rescale barostat draws its noise at the thermostat's temperature, and \
+         the stage has no thermostat"
+    );
 
     stage.thermostat = Some(langevin());
     assert!(Simulation::new("real", vec![stage.into()]).is_ok());

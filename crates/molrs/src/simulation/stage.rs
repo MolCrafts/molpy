@@ -294,10 +294,16 @@ impl Dynamics {
         }
         if let Some(barostat) = &self.barostat {
             barostat.check().map_err(nested)?;
-            if matches!(barostat, Barostat::MonteCarlo { .. }) && self.thermostat.is_none() {
+            let needs_temperature = match barostat {
+                Barostat::MonteCarlo { .. } => Some("accepts its moves"),
+                Barostat::CRescale { .. } => Some("draws its noise"),
+                Barostat::Berendsen { .. } | Barostat::Mtk { .. } => None,
+            };
+            if let (Some(what), None) = (needs_temperature, &self.thermostat) {
                 return Err(format!(
-                    "{owner}: a monte-carlo barostat accepts its moves at the thermostat's \
-                     temperature, and the stage has no thermostat"
+                    "{owner}: a {} barostat {what} at the thermostat's temperature, and the stage \
+                     has no thermostat",
+                    barostat.name()
                 ));
             }
         }

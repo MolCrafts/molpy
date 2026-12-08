@@ -111,7 +111,9 @@ pub enum Barostat {
         bulk_modulus: F,
     },
     /// Stochastic cell rescaling (Bernetti & Bussi, 2020): Berendsen's
-    /// relaxation plus the noise that makes it sample the ensemble.
+    /// relaxation plus the noise that makes it sample the ensemble. The noise
+    /// is drawn at the thermostat's temperature; the stage must have a
+    /// thermostat.
     CRescale {
         /// Target pressure.
         pressure: F,

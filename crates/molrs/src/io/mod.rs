@@ -32,6 +32,7 @@
 //! | [`amber`] | AMBER prmtop, inpcrd, antechamber `.ac`, prep, frcmod |
 //! | [`gromacs`] | GROMACS `.top` / `.itp` |
 //! | [`openmm_xml`] | OpenMM force-field XML |
+//! | simulation inputs | [`lammps::LammpsInputWriter`], [`gromacs::GromacsMdpWriter`], [`openmm_script::OpenmmScriptWriter`]: a [`Simulation`](crate::simulation::Simulation) in one engine's spelling |
 //! | force-field XML | [`XmlForcefieldReader`] / [`XmlForcefieldWriter`] — every style of a force field as one element, in its declared units |
 //! | [`clpol`] | CL&Pol `alpha.ff`: `read_clpol_alpha` |
 //! | [`smiles`], [`cgsmiles`], `bigsmiles` | the SMILES, CGsmiles and (generative) BigSMILES line notations |
@@ -94,9 +95,13 @@ pub mod gromacs;
 pub mod lammps;
 pub mod mol2;
 #[cfg(feature = "ff")]
+pub mod openmm_script;
+#[cfg(feature = "ff")]
 pub mod openmm_xml;
 pub mod pdb;
 pub mod sdf;
+#[cfg(feature = "ff")]
+pub(crate) mod simulation_codec;
 mod stl;
 pub mod trr;
 pub mod vasp;
