@@ -152,6 +152,7 @@ nav = [
     { "I/O" = "api/io.md" },
     { "Tool" = "api/tool.md" },
     # High-level operations
+    { "Simulation" = "api/simulation.md" },
     { "Engine" = "api/engine.md" },
     { "Config" = "api/config.md" },
     { "Optimization" = "api/optimize.md" },

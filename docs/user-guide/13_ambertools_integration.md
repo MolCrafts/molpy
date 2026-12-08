@@ -249,36 +249,50 @@ system = GencanPack().with_seed(12345).run(targets, max_loops=200).frame
 system.box = mp.Box(mp.core.Cell.lengths([box_size] * 3))
 ```
 
-## The LAMMPS deck sets the cutoff and the long-range solver
+## The force field states the cutoff, the simulation the protocol
 
-Neither the prmtop nor GAFF states a cutoff: it is a run setting, so the deck
-names it. `generate_inputs` writes the data file, the force-field settings
-(coefficients, AMBER's 1-4 `special_bonds`, `pair_modify mix`), the init
-(`units`, `atom_style`, `boundary`, `pair_style`) and the input script. The
-`pair_style` given here replaces the force field's cut-off Coulomb with
-`coul/long`, whose PPPM solver the body sets:
+The deck writes the nonbonded treatment the force field states on its pair
+styles, never one of its own. GAFF's styles state AMBER's 10 Å with a
+cut-off Coulomb; tleap's prmtop states no cutoff, so the merged force field
+is given one on every pair style before it is written (a cutoff it leaves
+unstated is refused, not guessed). What runs is a
+[`Simulation`](12_engine.md): here a conjugate-gradient minimisation, then
+Langevin dynamics.
 
 ```python
 # docs: skip — needs AmberTools and molpack
 from molpy.engine import LammpsEngine
 
+sim = mp.simulation
+for style in ff.get_styles("pair"):
+    style.set(cutoff=12.0)
 # full atom style needs mol_id: one per connected molecule
 system["atoms"]["mol_id"] = mp.Topology.from_frame(system).connected_components() + 1
-deck = LammpsEngine().generate_inputs(
-    system,
-    ff,
-    output_dir / "lammps",
-    pair_style="lj/cut/coul/long 12.0",
-    body="kspace_style pppm 1.0e-4\nthermo 100\nminimize 1.0e-4 1.0e-6 1000 10000\n",
+simulation = sim.Simulation(
+    "real",
+    [
+        sim.Minimize("em", "conjugate-gradient", sim.ForceTolerance.MaxAtom(1.0), 1000),
+        sim.Dynamics(
+            "nvt",
+            100_000,
+            1.0,
+            thermostat=sim.Thermostat.Langevin(temperature=353.0, friction=0.01, seed=1),
+            velocities=sim.Velocities(353.0, seed=2),
+            thermo_every=1000,
+        ),
+    ],
 )
-print(sorted(deck))  # ['data', 'init', 'input', 'settings']
+deck = LammpsEngine(check_executable=False).generate_inputs(
+    system, ff, simulation, output_dir / "lammps"
+)
+print(sorted(deck))  # ['data', 'input', 'settings']
 ```
 
-`LammpsEngine().run(deck["input"], workdir=output_dir / "lammps")` runs it;
-it is the starting point for the equilibration you add to `body`. The four
-terms `GaffTypifier` estimated for TFSI (it marks them `estimated`, with the
-penalty, method and analog) export like any other: every writer skips
-the provenance and writes the parameters.
+`LammpsEngine().simulate(system, ff, simulation, workdir=output_dir / "lammps")`
+runs it and returns the equilibrated frame. The four terms `GaffTypifier`
+estimated for TFSI (it marks them `estimated`, with the penalty, method and
+analog) export like any other: every writer skips the provenance and writes
+the parameters.
 
 ## When the AmberTools typifiers are still the route
 

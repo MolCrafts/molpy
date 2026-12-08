@@ -49,7 +49,8 @@ module they belong to (`mp.core`, `mp.io`, `mp.ff`, …).
 | Sample polydisperse polymer systems | `System`, `StochasticObject`, `ChainSize`, `mp.io.bigsmiles.read_bigsmiles` | [Builder](builder.md) |
 | Compute mean-squared displacement, correlations, RDF, clustering | `Msd`, `OnsagerCorrelation`, `Rdf` | [Compute](compute.md) |
 | Locate bundled data files and built-in force fields | `get_path`, `list_files`, `exists` | [Resources](resources.md) |
-| Generate LAMMPS, GROMACS, or OpenMM input decks | `LammpsEngine.generate_inputs`, `GromacsEngine.generate_inputs`, `OpenmmEngine.generate_inputs` | [Engine](engine.md) |
+| Describe a minimisation or MD protocol once for every engine | `mp.simulation.Simulation`, `Minimize`, `Dynamics` | [Simulation](simulation.md) |
+| Generate or run LAMMPS, GROMACS, or OpenMM inputs | `generate_inputs` / `simulate` on `LammpsEngine`, `GromacsEngine`, `OpenmmEngine` | [Engine](engine.md) |
 | Set an engine's or AmberTools program's executable, environment, launcher, time limit | `mp.config.load_config`, `tool_settings`, `molpy.toml` | [Config](config.md) |
 
 ## Package Responsibilities
@@ -66,7 +67,8 @@ module they belong to (`mp.core`, `mp.io`, `mp.ff`, …).
 | [Potential](potential.md) | `mp.ff.potential` kernels, `mp.ff.PotentialCompiler`, `mp.ff.style_registry` style registration |
 | [I/O](io.md) | `mp.io`: every file reader and writer — structure, trajectory and force-field files, SMILES, `*.mrec` records, LAMMPS logs — and molpy's metric readers |
 | [Tool](tool.md) | The one core every external program shares: settings, environment, executable, `ToolError` |
-| [Engine](engine.md) | Simulation engines (LAMMPS, GROMACS, OpenMM, CP2K): one `generate_inputs` each, `run`, `Script` |
+| [Simulation](simulation.md) | The engine-independent simulation protocol: stages, thermostats, barostats, minimisers |
+| [Engine](engine.md) | Simulation engines (LAMMPS, GROMACS, OpenMM, CP2K): `generate_inputs` / `simulate` of a `Simulation`, `run`, `Script` |
 | [Config](config.md) | Layered configuration (molcfg) the engines and AmberTools programs read: executables, environments, launchers, time limits |
 | [Optimization](optimize.md) | Native L-BFGS minimizer (`mp.optimize.Lbfgs`, `mp.optimize.OptimizationReport`) |
 | [Compute](compute.md) | Trajectory analysis: MSD, Onsager, transport, dielectric, RDF, clustering, … |

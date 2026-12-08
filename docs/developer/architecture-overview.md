@@ -21,7 +21,8 @@ root holds those modules, the core data classes a user handles directly
 | `io` | Every file reader and writer (structure, trajectory and force-field files, SMILES, `*.mrec` records, frame bytes, LAMMPS logs) as one door per format, `read_<fmt>[_<what>]` / `write_<fmt>[_<what>]`, and one submodule per format that owns classes (`smiles`, `cgsmiles`, `lammps`, `mrec`, `pdb`, `xyz`, `gro`, `dcd`, `trr`, `xtc`); molpy's metric readers, published in the `molcrafts.metric_readers` entry-point group, are `io.lammps.LammpsLogMetricReader`, `io.mrec.MrecMetricReader` and `io.mlp_jsonl.MlpJsonlMetricReader` |
 | `builder` | The native builders (assembly, `Coarsener`, graphene and nanotubes); plus polymer planning, crystals, virtual sites, `PackingTemplate`, `AmberPolymerBuilder` |
 | `compute`, `md`, `op` | Every analysis (one `Correlator` engine under the time correlations, the fits and spectra), in-process MD, the numeric base |
-| `engine` | External engines: one `generate_inputs` each for LAMMPS, GROMACS and OpenMM, CP2K running a hand-written input, `run`, `Script` |
+| `simulation` | The engine-independent simulation protocol: `Simulation` of `Minimize` / `Dynamics` stages naming their thermostat, barostat and minimiser |
+| `engine` | External engines: `generate_inputs` / `simulate` of a `Simulation` for LAMMPS, GROMACS and OpenMM (molrs's input writers), CP2K running a hand-written input, `run`, `Script` |
 | `tool` | The one core every external program shares (`Tool`, `ToolError`, `EnvironmentSpec`); the AmberTools pipeline (antechamber, parmchk2, prepgen, tleap) behind the AmberTools typifiers and `AmberPolymerBuilder` lives under it, in `molpy.tool.ambertools` |
 | `resources` | Bundled package files: force-field files |
 

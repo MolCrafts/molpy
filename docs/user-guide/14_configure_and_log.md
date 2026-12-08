@@ -144,7 +144,7 @@ one logger per subsystem:
 
 | Logger | Emits |
 |--------|-------|
-| `molpy.engine.lammps`, `.gromacs`, `.openmm`, `.cp2k` | every subprocess (and, at DEBUG, each `conda run … which` executable lookup); `inputs written` from `generate_inputs`; `relaxation finished` / `relaxation output missing` from LAMMPS `minimize` / `md` |
+| `molpy.engine.lammps`, `.gromacs`, `.openmm`, `.cp2k` | every subprocess (and, at DEBUG, each `conda run … which` executable lookup); `inputs written` from `generate_inputs`; `simulation finished` / `output missing` from `simulate` |
 | `molpy.ambertools.antechamber`, `.tleap`, `.parmchk2`, `.prepgen` | every subprocess; `step output missing` when a step exits 0 without its file |
 | `molpy.config` | `config loaded` (the layers read), `tool settings resolved` (each setting's source), at DEBUG |
 
@@ -210,7 +210,16 @@ pairs.def_type("OW", ow, epsilon=0.1521, sigma=3.1507)
 pairs.def_type("HW", hw, epsilon=0.0, sigma=0.0)
 ff.def_style("pair", "coul/cut", {"cutoff": 10.0})  # the charges' pair term
 
-lmp.generate_inputs(water, ff, project / "lammps")
+bath = mp.simulation.Dynamics(
+    "nvt",
+    1000,
+    1.0,
+    thermostat=mp.simulation.Thermostat.Langevin(
+        temperature=300.0, friction=0.01, seed=42
+    ),
+)
+simulation = mp.simulation.Simulation("real", [bath])
+lmp.generate_inputs(water, ff, simulation, project / "lammps")
 
 record = json.loads((project / "run.log").read_text(encoding="utf-8").splitlines()[-1])
 print(record["logger_name"], record["message"])  # molpy.engine.lammps inputs written
@@ -223,11 +232,11 @@ same file:
 
 ```python
 # docs: skip — launches LAMMPS under srun
-relaxed = lmp.minimize(water, ff, workdir=project / "minimize")
+final = lmp.simulate(water, ff, simulation, workdir=project / "md")
 ```
 
 ```json
-{"timestamp": "…", "level": "INFO", "logger_name": "molpy.engine.lammps", "message": "process finished", "command": ["srun", "--ntasks=16", "lmp_mpi", "-in", "system.in", "-log", "log.lammps", "-screen", "none"], "cwd": "14_output/minimize", "returncode": 0, "elapsed_s": 41.7}
+{"timestamp": "…", "level": "INFO", "logger_name": "molpy.engine.lammps", "message": "process finished", "command": ["srun", "--ntasks=16", "lmp_mpi", "-in", "system.in", "-log", "log.lammps", "-screen", "none"], "cwd": "14_output/md", "returncode": 0, "elapsed_s": 41.7}
 ```
 
 Levels follow the logger tree: `mollog.get_logger("molpy.ambertools").set_level("WARNING")`

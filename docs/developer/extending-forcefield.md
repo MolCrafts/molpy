@@ -123,8 +123,7 @@ and the terms land in the frame's `urey_bradleys` block.
 ## Engines
 
 Exporting to an engine is the Rust core's job, and Python adds no formatter of its
-own: `LammpsEngine.generate_inputs` (and the `minimize` / `md` runs built on
-it) takes every `*_style` line and coefficient from the core's LAMMPS writer
+own: `LammpsEngine.generate_inputs` (and `simulate`, built on it) takes every `*_style` line and coefficient from the core's LAMMPS writer
 (`mp.io.lammps.LammpsForcefieldWriter`), so it writes whatever that can write —
 `hybrid` styles and `angle charmm` with its Urey-Bradley term included — and a
 style an engine cannot hold is refused by the core, by name, never written
