@@ -3405,6 +3405,9 @@ def write_wire_frame(frame: Frame, encoding: Literal["msgpack", "json"]) -> byte
 def read_lammps_log(source: _IoSource, style: str = "default") -> LammpsLog:
     """Read a LAMMPS log into a structured ``LammpsLog``."""
 
+def read_openmm_state_data(source: _IoSource, units: str) -> Block:
+    """OpenMM ``StateDataReporter`` output as the thermo table, in ``units``."""
+
 def is_lammps_log(text: str) -> bool:
     """Whether ``text`` holds a LAMMPS run (a ``Per MPI rank memory allocation`` line)."""
 

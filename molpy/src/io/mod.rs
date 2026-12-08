@@ -14,6 +14,7 @@
 //! | [`frame_encoding`]      | a frame in the stream's wire encodings                   |
 //! | [`smiles`], [`cgsmiles`], [`bigsmiles`] | the SMILES, CGsmiles and BigSMILES line notations |
 //! | [`lammps_log`]          | LAMMPS log files                                         |
+//! | [`thermo`]              | engine thermo output as one `Block` (OpenMM, GROMACS)    |
 //! | [`lammps_bond_react`]   | LAMMPS `fix bond/react` templates                        |
 //! | [`mrec`]                | `*.mrec` scientific records                              |
 //!
@@ -41,6 +42,7 @@ pub(crate) mod smiles;
 mod source;
 mod stl;
 mod structure;
+mod thermo;
 
 use pyo3::prelude::*;
 
@@ -62,6 +64,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     bigsmiles::register(m)?;
     lammps_bond_react::register(m)?;
     lammps_log::register(m)?;
+    thermo::register(m)?;
     #[cfg(feature = "fs")]
     {
         mrec::register_doors(m)?;

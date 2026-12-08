@@ -17,6 +17,7 @@ use super::matcher::{is_float, match_warning};
 use super::{LammpsRun, LammpsThermo};
 use crate::core::keys;
 use crate::core::{Block, UnitPreset};
+use crate::io::thermo::Cells;
 
 /// The [`keys::THERMO_KEYS`] quantity a LAMMPS thermo keyword prints.
 fn quantity(keyword: &str) -> Option<&'static str> {
@@ -86,7 +87,7 @@ impl LammpsRun {
             .enumerate()
             .map(|(at, name)| {
                 let key = quantity(name).map_or_else(|| name.clone(), str::to_owned);
-                (key, thermo.rows.iter().map(|row| row[at]).collect())
+                (key, Cells::numbers(thermo.rows.iter().map(|row| row[at])))
             })
             .collect();
         crate::io::thermo::thermo_block(columns, &from, &to)

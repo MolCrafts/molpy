@@ -96,6 +96,7 @@ pub mod lammps;
 pub mod mol2;
 #[cfg(feature = "ff")]
 pub mod openmm_script;
+mod openmm_state_data;
 #[cfg(feature = "ff")]
 pub mod openmm_xml;
 pub mod pdb;
@@ -149,6 +150,7 @@ pub use lammps::molecule::{
     write_lammps_molecule_json,
 };
 pub use mol2::codec::{read_mol2, write_mol2};
+pub use openmm_state_data::read_openmm_state_data;
 pub use pdb::codec::{read_pdb, write_pdb};
 pub use sdf::codec::read_sdf;
 pub use stl::read_stl;
