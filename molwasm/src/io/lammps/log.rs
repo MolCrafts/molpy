@@ -27,8 +27,9 @@ use wasm_bindgen::prelude::*;
 /// `performance`, `CPU_use`,
 /// `MPI_task_timing`, `thread_timing`, `load_balance`,
 /// `neighbor_statistics`, `warnings`, `setup_log`, `unparsed_log` and
-/// `raw_text`. `style` is the thermo style the run printed; only `"default"`
-/// tables are parsed.
+/// `raw_text`. `style` is the thermo style the runs printed: `"default"` (a
+/// column per quantity) or `"multi"` (a block per step, read into the same
+/// table: `Step`, `CPU`, then the quantities); any other is refused.
 ///
 /// # Example (JavaScript)
 ///

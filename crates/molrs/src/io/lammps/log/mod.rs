@@ -4,6 +4,12 @@ use serde::Serialize;
 
 use crate::io::Source;
 
+mod matcher;
+mod thermo;
+
+use matcher::*;
+use thermo::{ThermoStyle, parse_thermo};
+
 // ---------------------------------------------------------------------------
 // Public types
 // ---------------------------------------------------------------------------
@@ -205,26 +211,39 @@ pub struct LammpsLog {
 
 /// Read a LAMMPS log.
 ///
-/// `style` is the thermo style the run printed; only `"default"` thermo
-/// tables are currently parsed. The result's [`path`](LammpsLog::path) is the
-/// file read, and empty for bytes.
+/// `style` is the thermo style the runs printed: `"default"` (a column per
+/// quantity under a header line, LAMMPS's `one` and `custom`) or `"multi"`
+/// (a block of `Name = value` triples per step, read into the same table:
+/// `Step`, `CPU`, then the quantities). Warnings and constraint statistics
+/// LAMMPS prints between the rows are no rows; the table goes on after them.
+/// The result's [`path`](LammpsLog::path) is the file read, and empty for
+/// bytes.
 ///
 /// # Errors
 ///
-/// Returns [`std::io::Error`] if the file cannot be read, or `InvalidData`
-/// for a log that is not UTF-8 text.
+/// Returns [`std::io::Error`] if the file cannot be read; `InvalidInput`
+/// for a style the reader cannot read; `InvalidData` for a log that is not
+/// UTF-8 text, or a thermo table that cannot be read without guessing (a
+/// `multi` block naming other quantities than the run's first).
 pub fn read_lammps_log<'a>(src: impl Into<Source<'a>>, style: &str) -> std::io::Result<LammpsLog> {
     let src = src.into();
     let name = src
         .path()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
-    Ok(parse_log(&src.text()?, &name, style))
+    let thermo_style = ThermoStyle::parse(style)?;
+    parse_log(&src.text()?, &name, style, thermo_style)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
 /// Parse a LAMMPS log's text; `source_name` is recorded as the result's
 /// [`path`](LammpsLog::path) and never opened.
-fn parse_log(text: &str, source_name: &str, style: &str) -> LammpsLog {
+fn parse_log(
+    text: &str,
+    source_name: &str,
+    style: &str,
+    thermo_style: ThermoStyle,
+) -> Result<LammpsLog, String> {
     let lines: Vec<&str> = text.lines().collect();
     let run_ranges = find_run_ranges(&lines);
     let mut header_end = run_ranges.first().map(|(s, _)| *s).unwrap_or(lines.len());
@@ -246,11 +265,14 @@ fn parse_log(text: &str, source_name: &str, style: &str) -> LammpsLog {
     let runs = run_ranges
         .iter()
         .enumerate()
-        .map(|(index, &(start, end))| parse_run(index, &lines[start..end], start, style))
-        .collect();
+        .map(|(index, &(start, end))| {
+            parse_run(index, &lines[start..end], start, thermo_style)
+                .map_err(|e| format!("run {index}: {e}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let warnings = collect_warnings(&lines, 0, None);
 
-    LammpsLog {
+    Ok(LammpsLog {
         path: source_name.to_string(),
         version,
         header,
@@ -259,7 +281,7 @@ fn parse_log(text: &str, source_name: &str, style: &str) -> LammpsLog {
         warnings,
         raw_text: text.to_string(),
         style: style.to_string(),
-    }
+    })
 }
 
 /// Whether `text` holds a LAMMPS run: a `Per MPI rank memory allocation
@@ -308,12 +330,17 @@ fn find_run_ranges(lines: &[&str]) -> Vec<(usize, usize)> {
     ranges
 }
 
-fn parse_run(index: usize, lines: &[&str], line_offset: usize, style: &str) -> LammpsRun {
+fn parse_run(
+    index: usize,
+    lines: &[&str],
+    line_offset: usize,
+    style: ThermoStyle,
+) -> Result<LammpsRun, String> {
     let mut consumed = vec![false; lines.len()];
 
     let memory = parse_memory(lines, &mut consumed);
     let loop_idx = first_index(lines, |line| match_loop_time(line.trim()).is_some());
-    let thermo = parse_thermo(lines, &mut consumed, loop_idx, style);
+    let thermo = parse_thermo(lines, &mut consumed, loop_idx, style)?;
     let loop_time = parse_loop_time(lines, &mut consumed);
     let minimization = parse_minimization(lines, &mut consumed);
     let performance = parse_performance(lines, &mut consumed);
@@ -351,7 +378,7 @@ fn parse_run(index: usize, lines: &[&str], line_offset: usize, style: &str) -> L
         .map(|(_, line)| (*line).to_string())
         .collect();
 
-    LammpsRun {
+    Ok(LammpsRun {
         index,
         setup_log,
         memory,
@@ -367,7 +394,7 @@ fn parse_run(index: usize, lines: &[&str], line_offset: usize, style: &str) -> L
         warnings,
         unparsed_log,
         raw_text: lines.join("\n"),
-    }
+    })
 }
 
 fn parse_memory(lines: &[&str], consumed: &mut [bool]) -> Option<LammpsMemoryUsage> {
@@ -384,77 +411,6 @@ fn parse_memory(lines: &[&str], consumed: &mut [bool]) -> Option<LammpsMemoryUsa
         }
     }
     None
-}
-
-fn parse_thermo(
-    lines: &[&str],
-    consumed: &mut [bool],
-    loop_idx: i64,
-    style: &str,
-) -> Option<LammpsThermo> {
-    if style != "default" || loop_idx < 0 {
-        return None;
-    }
-
-    let mut start = first_index(lines, |line| match_memory(line.trim()).is_some());
-    if start < 0 {
-        start = -1;
-    }
-    let body_indices: Vec<usize> = ((start + 1) as usize..loop_idx as usize)
-        .filter(|&idx| !lines[idx].trim().is_empty())
-        .collect();
-    if body_indices.len() < 2 {
-        return None;
-    }
-
-    let header_idx = body_indices[0];
-    let columns: Vec<String> = lines[header_idx]
-        .split_whitespace()
-        .map(str::to_string)
-        .collect();
-    if columns.is_empty() {
-        return None;
-    }
-
-    let mut data_indices: Vec<usize> = Vec::new();
-    for &idx in &body_indices[1..] {
-        let parts: Vec<&str> = lines[idx].split_whitespace().collect();
-        if parts.len() != columns.len() || !parts.iter().all(|p| is_float(p)) {
-            break;
-        }
-        data_indices.push(idx);
-    }
-    if data_indices.is_empty() {
-        return None;
-    }
-
-    let mut rows = Vec::with_capacity(data_indices.len());
-    for &idx in &data_indices {
-        let row: Result<Vec<f64>, _> = lines[idx]
-            .split_whitespace()
-            .map(|p| p.parse::<f64>())
-            .collect();
-        match row {
-            Ok(r) => rows.push(r),
-            Err(_) => return None,
-        }
-    }
-
-    consumed[header_idx] = true;
-    for &idx in &data_indices {
-        consumed[idx] = true;
-    }
-    let mut raw_lines = Vec::with_capacity(1 + data_indices.len());
-    raw_lines.push(lines[header_idx].to_string());
-    for &idx in &data_indices {
-        raw_lines.push(lines[idx].to_string());
-    }
-
-    Some(LammpsThermo {
-        columns,
-        rows,
-        raw_lines,
-    })
 }
 
 fn parse_loop_time(lines: &[&str], consumed: &mut [bool]) -> Option<LammpsLoopTime> {
@@ -784,426 +740,5 @@ fn total_wall_time_indices(lines: &[&str]) -> Vec<usize> {
         .collect()
 }
 
-// ---------------------------------------------------------------------------
-// Line matchers (no regex dependency)
-// ---------------------------------------------------------------------------
-
-/// Memory: `Per MPI rank memory allocation (min/avg/max) = A | B | C units`
-fn match_memory(line: &str) -> Option<(f64, f64, f64, String)> {
-    const PREFIX: &str = "Per MPI rank memory allocation (min/avg/max) = ";
-    let rest = line.strip_prefix(PREFIX)?;
-    let mut parts = rest.split('|');
-    let minimum = parts.next()?.trim().parse().ok()?;
-    let average = parts.next()?.trim().parse().ok()?;
-    let tail = parts.next()?.trim();
-    let mut tokens = tail.split_whitespace();
-    let maximum = tokens.next()?.parse().ok()?;
-    let units = tokens.next()?.to_string();
-    if parts.next().is_some() {
-        return None;
-    }
-    Some((minimum, average, maximum, units))
-}
-
-/// Loop: `Loop time of S on P procs` optional ` for N steps with A atoms`
-fn match_loop_time(line: &str) -> Option<(f64, i64, Option<i64>, Option<i64>)> {
-    const PREFIX: &str = "Loop time of ";
-    let rest = line.strip_prefix(PREFIX)?;
-    let (seconds_s, rest) = rest.split_once(" on ")?;
-    let seconds = seconds_s.trim().parse().ok()?;
-    let (procs_s, rest) = rest.split_once(" procs")?;
-    let procs = procs_s.trim().parse().ok()?;
-    let rest = rest.trim();
-    if rest.is_empty() {
-        return Some((seconds, procs, None, None));
-    }
-    // " for N steps with A atoms"
-    let rest = rest.strip_prefix("for ")?.trim();
-    let (steps_s, rest) = rest.split_once(" steps with ")?;
-    let steps = steps_s.trim().parse().ok()?;
-    let atoms_s = rest.strip_suffix(" atoms")?.trim();
-    let atoms = atoms_s.parse().ok()?;
-    Some((seconds, procs, Some(steps), Some(atoms)))
-}
-
-/// Performance: `Performance: A ns/day, B hours/ns, C timesteps/s` optional `, D units`
-type PerformanceMatch = (f64, f64, f64, Option<f64>, Option<String>);
-fn match_performance(line: &str) -> Option<PerformanceMatch> {
-    const PREFIX: &str = "Performance:";
-    let rest = line.strip_prefix(PREFIX)?.trim();
-    let (ns_s, rest) = rest.split_once(" ns/day,")?;
-    let ns_per_day = ns_s.trim().parse().ok()?;
-    let (hours_s, rest) = rest.split_once(" hours/ns,")?;
-    let hours_per_ns = hours_s.trim().parse().ok()?;
-    let rest = rest.trim();
-    // either "C timesteps/s" or "C timesteps/s, D units"
-    let (tps_s, atom_part) = if let Some((a, b)) = rest.split_once(" timesteps/s,") {
-        (a, Some(b.trim()))
-    } else {
-        let a = rest.strip_suffix(" timesteps/s")?;
-        (a, None)
-    };
-    let timesteps_per_second = tps_s.trim().parse().ok()?;
-    let (atom_steps, atom_units) = match atom_part {
-        Some(tail) => {
-            let mut tokens = tail.split_whitespace();
-            let val = tokens.next()?.parse().ok()?;
-            let units = tokens.next()?.to_string();
-            (Some(val), Some(units))
-        }
-        None => (None, None),
-    };
-    Some((
-        ns_per_day,
-        hours_per_ns,
-        timesteps_per_second,
-        atom_steps,
-        atom_units,
-    ))
-}
-
-/// CPU: `P% CPU use with N MPI tasks` optional ` x T OpenMP threads`
-fn match_cpu_use(line: &str) -> Option<(f64, i64, Option<i64>)> {
-    let (percent_s, rest) = line.split_once("% CPU use with ")?;
-    let percent = percent_s.trim().parse().ok()?;
-    let (tasks_s, rest) = rest.split_once(" MPI tasks")?;
-    let mpi_tasks = tasks_s.trim().parse().ok()?;
-    let rest = rest.trim();
-    if rest.is_empty() {
-        return Some((percent, mpi_tasks, None));
-    }
-    let rest = rest.strip_prefix('x')?.trim();
-    let threads_s = rest.strip_suffix(" OpenMP threads")?.trim();
-    let omp = threads_s.parse().ok()?;
-    Some((percent, mpi_tasks, Some(omp)))
-}
-
-/// Load balance: `Name: A ave B max C min`
-fn match_load_balance(line: &str) -> Option<(String, f64, f64, f64)> {
-    let (name, rest) = line.split_once(':')?;
-    let name = name.trim();
-    if !matches!(name, "Nlocal" | "Nghost" | "Neighs") {
-        return None;
-    }
-    let rest = rest.trim();
-    let (ave_s, rest) = rest.split_once(" ave ")?;
-    let average = ave_s.trim().parse().ok()?;
-    let (max_s, rest) = rest.split_once(" max ")?;
-    let maximum = max_s.trim().parse().ok()?;
-    let min_s = rest.strip_suffix(" min")?.trim();
-    let minimum = min_s.parse().ok()?;
-    Some((name.to_string(), average, maximum, minimum))
-}
-
-fn match_warning(line: &str) -> Option<String> {
-    line.strip_prefix("WARNING:")
-        .map(|m| m.trim_start().to_string())
-}
-
-// ---------------------------------------------------------------------------
-// Small helpers
-// ---------------------------------------------------------------------------
-
-fn first_index(lines: &[&str], predicate: impl Fn(&str) -> bool) -> i64 {
-    for (idx, line) in lines.iter().enumerate() {
-        if predicate(line) {
-            return idx as i64;
-        }
-    }
-    -1
-}
-
-fn first_line(text: &str) -> Option<String> {
-    text.lines().next().map(str::to_string)
-}
-
-fn is_float(value: &str) -> bool {
-    value.parse::<f64>().is_ok()
-}
-
-fn parse_int_from_float_str(value: &str) -> Option<i64> {
-    // Python does converter(float(raw_value)) for int fields.
-    value.parse::<f64>().ok().map(|v| v as i64)
-}
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_log_is_recognised_by_its_run_and_not_by_its_banner() {
-        assert!(is_lammps_log(sample_full_log()));
-        // A run that died in setup printed the banner but never a run.
-        assert!(!is_lammps_log(
-            "LAMMPS (1 Jan 2026)\nERROR: Unknown command\n"
-        ));
-        assert!(!is_lammps_log(""));
-        // The reader agrees: what the sniffer refuses has no run.
-        let banner_only = "LAMMPS (1 Jan 2026)\nTotal wall time: 0:00:00\n";
-        assert!(!is_lammps_log(banner_only));
-        assert!(
-            read_lammps_log(banner_only.as_bytes(), "default")
-                .unwrap()
-                .runs
-                .is_empty()
-        );
-    }
-
-    fn sample_full_log() -> &'static str {
-        r#"LAMMPS (1 Jan 2026)
-using 1 OpenMP thread(s) per MPI task
-Per MPI rank memory allocation (min/avg/max) = 4.5 | 4.75 | 5.0 Mbytes
-Step Temp PotEng E_pair
-0 300.0 -1000.0 -900.0
-10 305.0 -1010.0 -910.0
-Loop time of 0.2 on 2 procs for 10 steps with 100 atoms
-Performance: 432.0 ns/day, 0.056 hours/ns, 50.0 timesteps/s, 5.0 katom-step/s
-98.5% CPU use with 2 MPI tasks x 1 OpenMP threads
-
-MPI task timing breakdown:
-Section |  min time  |  avg time  |  max time  |%varavg| %total
----------------------------------------------------------------
-Pair    | 0.010 | 0.011 | 0.012 | 0.0 | 55.0
-Neigh   | 0.002 | 0.003 | 0.004 | 0.0 | 15.0
-
-Thread timings breakdown:
-Section |  min time  |  avg time  |  max time  |%varavg| %total
----------------------------------------------------------------
-Pair    | 0.005 | 0.006 | 0.007 | 0.0 | 30.0
-
-Nlocal:    50 ave 55 max 45 min
-Histogram: 1 0 0 0 0 0 0 0 0 1
-Nghost:    10 ave 12 max 8 min
-Histogram: 0 1 0 0 0 0 0 0 1 0
-Neighs:    150 ave 160 max 140 min
-Histogram: 0 0 1 0 0 0 0 1 0 0
-Total # of neighbors = 300
-Ave neighs/atom = 3.0
-Ave special neighs/atom = 2.0
-Neighbor list builds = 1
-Dangerous builds = 0
-WARNING: test warning
-Total wall time: 0:00:01
-"#
-    }
-
-    #[test]
-    fn parses_nested_run_structure() {
-        let log = read_lammps_log(sample_full_log().as_bytes(), "default").unwrap();
-        assert_eq!(log.version.as_deref(), Some("LAMMPS (1 Jan 2026)"));
-        assert_eq!(log.total_wall_time.as_deref(), Some("0:00:01"));
-        assert_eq!(log.runs.len(), 1);
-
-        let run = &log.runs[0];
-        assert_eq!(run.memory.as_ref().unwrap().average, 4.75);
-        assert_eq!(
-            run.thermo.as_ref().unwrap().columns,
-            vec!["Step", "Temp", "PotEng", "E_pair"]
-        );
-        assert_eq!(run.thermo.as_ref().unwrap().rows[0][0], 0.0);
-        assert_eq!(run.thermo.as_ref().unwrap().rows[1][0], 10.0);
-        assert_eq!(run.loop_time.as_ref().unwrap().procs, 2);
-        assert_eq!(run.loop_time.as_ref().unwrap().steps, Some(10));
-        assert_eq!(run.loop_time.as_ref().unwrap().atoms, Some(100));
-        assert_eq!(
-            run.performance
-                .as_ref()
-                .unwrap()
-                .atom_steps_units
-                .as_deref(),
-            Some("katom-step/s")
-        );
-        assert_eq!(run.cpu_use.as_ref().unwrap().mpi_tasks, 2);
-        assert_eq!(run.cpu_use.as_ref().unwrap().omp_threads, Some(1));
-        assert_eq!(
-            run.mpi_task_timing.as_ref().unwrap().rows[0].section,
-            "Pair"
-        );
-        assert_eq!(
-            run.thread_timing.as_ref().unwrap().rows[0].percent_total,
-            30.0
-        );
-        assert_eq!(run.load_balance[0].name, "Nlocal");
-        assert_eq!(
-            run.load_balance[0].histogram,
-            vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 1]
-        );
-        assert_eq!(
-            run.neighbor_statistics.as_ref().unwrap().total_neighbors,
-            Some(300)
-        );
-        assert_eq!(
-            run.neighbor_statistics.as_ref().unwrap().dangerous_builds,
-            Some(0)
-        );
-        assert_eq!(run.warnings[0].message, "test warning");
-        assert!(run.raw_text.contains("Step Temp PotEng E_pair"));
-    }
-
-    fn minimize_log(stats: &str) -> String {
-        format!(
-            "\
-LAMMPS (1 Jan 2026)
-Per MPI rank memory allocation (min/avg/max) = 1 | 1 | 1 Mbytes
-Step Temp PotEng
-0 0.0 500.0
-7 0.0 -12.5
-Loop time of 0.1 on 1 procs for 7 steps with 4 atoms
-
-{stats}
-MPI task timing breakdown:
-Total wall time: 0:00:01
-"
-        )
-    }
-
-    const STATS: &str = "\
-Minimization stats:
-  Stopping criterion = energy tolerance
-  Energy initial, next-to-last, final = 
-      500.25   -12.5   -12.75
-  Force two-norm initial, final = 1.5e+03 0.25
-  Force max component initial, final = 800 0.125
-  Final line search alpha, max atom move = 0.5 0.0625
-  Iterations, force evaluations = 7 15
-";
-
-    #[test]
-    fn minimization_stats_are_read_from_a_minimize_run() {
-        let log = read_lammps_log(minimize_log(STATS).as_bytes(), "default").unwrap();
-        let stats = log.runs[0].minimization.as_ref().unwrap();
-        assert_eq!(stats.stopping_criterion, "energy tolerance");
-        assert_eq!(stats.energy, [500.25, -12.5, -12.75]);
-        assert_eq!(stats.force_two_norm, [1500.0, 0.25]);
-        assert_eq!(stats.force_max_component, [800.0, 0.125]);
-        assert_eq!(stats.line_search_alpha, 0.5);
-        assert_eq!(stats.max_atom_move, 0.0625);
-        assert_eq!((stats.iterations, stats.force_evaluations), (7, 15));
-        assert_eq!(stats.raw_lines.len(), 8);
-        assert!(
-            log.runs[0]
-                .unparsed_log
-                .iter()
-                .all(|line| !line.contains("Stopping criterion")),
-            "a parsed block is not also unparsed"
-        );
-    }
-
-    #[test]
-    fn a_dynamics_run_has_no_minimization() {
-        let log = read_lammps_log(sample_full_log().as_bytes(), "default").unwrap();
-        assert!(log.runs[0].minimization.is_none());
-    }
-
-    #[test]
-    fn an_incomplete_minimization_block_stays_unparsed() {
-        let broken = STATS.replace("  Iterations, force evaluations = 7 15\n", "");
-        let log = read_lammps_log(minimize_log(&broken).as_bytes(), "default").unwrap();
-        assert!(log.runs[0].minimization.is_none());
-        assert!(
-            log.runs[0]
-                .unparsed_log
-                .iter()
-                .any(|line| line.contains("Stopping criterion = energy tolerance"))
-        );
-    }
-
-    #[test]
-    fn parses_two_stages() {
-        let text = "\
-LAMMPS (1 Jan 2026)
-...
-Per MPI rank memory allocation (min/avg/max) = 1 | 1 | 1 Mbytes
-Step Temp PotEng
-0 300.0 -1000.0
-10 305.0 -1010.0
-Loop time of 0.1 on 1 procs
-...
-Per MPI rank memory allocation (min/avg/max) = 1 | 1 | 1 Mbytes
-Step Temp PotEng
-20 310.0 -1020.0
-30 315.0 -1030.0
-Loop time of 0.1 on 1 procs
-";
-        let log = read_lammps_log(text.as_bytes(), "default").unwrap();
-        assert_eq!(log.runs.len(), 2);
-        assert_eq!(log.runs[0].thermo.as_ref().unwrap().rows[0][0], 0.0);
-        assert_eq!(log.runs[1].thermo.as_ref().unwrap().rows[0][0], 20.0);
-    }
-
-    #[test]
-    fn handles_no_thermo_block() {
-        let text = "LAMMPS (1 Jan 2026)\n# nothing happened\n";
-        let log = read_lammps_log(text.as_bytes(), "default").unwrap();
-        assert!(log.runs.is_empty());
-        assert!(log.version.as_ref().unwrap().starts_with("LAMMPS"));
-    }
-
-    #[test]
-    fn matchers_cover_optional_tails() {
-        assert!(match_loop_time("Loop time of 0.1 on 1 procs").is_some());
-        assert_eq!(
-            match_loop_time("Loop time of 0.2 on 2 procs for 10 steps with 100 atoms")
-                .unwrap()
-                .2,
-            Some(10)
-        );
-        let perf = match_performance(
-            "Performance: 432.0 ns/day, 0.056 hours/ns, 50.0 timesteps/s, 5.0 katom-step/s",
-        )
-        .unwrap();
-        assert_eq!(perf.4.as_deref(), Some("katom-step/s"));
-        let perf2 =
-            match_performance("Performance: 0.071 ns/day, 336.080 hours/ns, 1.653 timesteps/s")
-                .unwrap();
-        assert!(perf2.3.is_none());
-    }
-
-    /// A log written with `log ... append` carries one `Total wall time:` per
-    /// LAMMPS invocation. Clamping every run to the first of them put the end
-    /// index before the start for runs belonging to a later invocation, and
-    /// `lines[start..end]` panicked with
-    /// `slice index starts at N but ends at M`.
-    #[test]
-    fn appended_restart_log_keeps_runs_of_every_invocation() {
-        let text = "\
-LAMMPS (30 Mar 2026)
-Per MPI rank memory allocation (min/avg/max) = 1 | 1 | 1 Mbytes
-   Step          Temp
-         0   400
-      1000   398
-Loop time of 1.0 on 1 procs for 1000 steps with 10 atoms
-Total wall time: 0:00:01
-Per MPI rank memory allocation (min/avg/max) = 1 | 1 | 1 Mbytes
-   Step          Temp
-      1000   398
-      2000   396
-Loop time of 1.0 on 1 procs for 1000 steps with 10 atoms
-Total wall time: 0:00:02
-";
-        let log = read_lammps_log(text.as_bytes(), "default").unwrap();
-        assert_eq!(log.runs.len(), 2, "both invocations' runs survive");
-        for run in &log.runs {
-            let thermo = run.thermo.as_ref().expect("thermo");
-            assert_eq!(thermo.n_rows(), 2);
-        }
-        // The second run's rows come from the second invocation, not the first.
-        assert_eq!(log.runs[1].thermo.as_ref().unwrap().rows[0][0], 1000.0);
-    }
-
-    #[test]
-    fn run_ranges_never_invert_when_wall_time_precedes_a_run() {
-        let lines = vec![
-            "Per MPI rank memory allocation (min/avg/max) = 1 | 1 | 1 Mbytes",
-            "Total wall time: 0:00:01",
-            "Per MPI rank memory allocation (min/avg/max) = 1 | 1 | 1 Mbytes",
-        ];
-        for (start, end) in find_run_ranges(&lines) {
-            assert!(start <= end, "range {start}..{end} inverted");
-        }
-    }
-}
+mod tests;

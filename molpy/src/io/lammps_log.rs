@@ -805,7 +805,11 @@ impl PyLammpsLog {
 ///     The log file (e.g. ``log.lammps``), or its whole content. The record's
 ///     ``path`` is the file's path, ``""`` for content in memory.
 /// style : str, optional
-///     Thermo style. Only ``"default"`` tables are parsed.
+///     The thermo style the runs printed: ``"default"`` (a column per
+///     quantity, LAMMPS's ``one`` and ``custom``) or ``"multi"`` (a block
+///     per step, read into the same table: ``Step``, ``CPU``, then the
+///     quantities). Warnings and constraint statistics between rows are no
+///     rows; the table goes on after them.
 ///
 /// Returns
 /// -------
@@ -818,7 +822,9 @@ impl PyLammpsLog {
 /// FileNotFoundError
 ///     If the file does not exist.
 /// ValueError
-///     If the content is not UTF-8 text.
+///     If the content is not UTF-8 text, ``style`` is neither, or a thermo
+///     table cannot be read without guessing (a ``multi`` block naming other
+///     quantities than the first).
 /// OSError
 ///     On other I/O failures.
 #[pyfunction]

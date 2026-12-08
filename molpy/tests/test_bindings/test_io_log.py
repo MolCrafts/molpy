@@ -117,6 +117,13 @@ def test_missing_file_is_file_not_found(tmp_path):
         mp.io.read_lammps_log(tmp_path / "nope.log")
 
 
+def test_a_style_the_reader_cannot_read_is_a_value_error():
+    import pytest
+
+    with pytest.raises(ValueError, match="thermo style `yaml`"):
+        mp.io.read_lammps_log(mp.io.Text(_LOG), "yaml")
+
+
 def test_a_path_and_its_content_read_alike(tmp_path):
     path = tmp_path / "log.lammps"
     path.write_text(_LOG, encoding="utf-8")
