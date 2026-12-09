@@ -16,6 +16,10 @@
 //! - columnar data: [`Block`], [`Frame`], [`Trajectory`] and their metadata;
 //! - the molecular graph: [`MolGraph`], [`Atomistic`], [`CoarseGrain`],
 //!   [`Port`], [`Topology`], [`Element`], [`BondOrder`];
+//! - stable identity — rows named by their `id`: [`Alignment`],
+//!   [`IdGraph`], reversible [`Changeset`]s of [`Edit`]s, the
+//!   [`FrameChange`] between two frames, the packer's unplaced atoms
+//!   ([`unplaced_atoms`]) it can judge, and [`with_trajectory`];
 //! - space: [`SimBox`], the regions ([`Region`], [`Sphere`], …), neighbour
 //!   search ([`NeighborList`], [`VerletSkin`], …), [`GhostSet`],
 //!   [`TriMesh`], [`Trace`];
@@ -60,6 +64,7 @@
 
 // Vocabularies: the only public submodules.
 pub mod constants;
+pub mod hierarchy;
 pub mod keys;
 pub mod schema;
 pub mod unit_factors;
@@ -69,7 +74,9 @@ mod block;
 mod frame;
 mod frame_access;
 mod frame_view;
+mod identity;
 mod metadata;
+mod occupancy;
 pub(crate) mod precision;
 mod trajectory;
 pub(crate) mod type_labels;
@@ -98,6 +105,7 @@ mod mesh;
 pub(crate) mod neighbors;
 mod periodic;
 mod region;
+mod select;
 mod simbox;
 mod symmetry;
 mod trace;
@@ -116,10 +124,17 @@ pub use block::{
 pub use frame::Frame;
 pub use frame_access::FrameAccess;
 pub use frame_view::FrameView;
+pub use hierarchy::Hierarchy;
+pub use identity::{
+    Alignment, ChangeKind, ChangeStage, Changeset, Edit, FrameChange, IdGraph, PER_FRAME_KEYS,
+    with_trajectory,
+};
 pub use metadata::{MetaIter, MetaMap, MetaValue};
+pub use occupancy::unplaced_atoms;
 pub use precision::{
     PRECISION_MAX, PRECISION_MIN, check_precision, quantize, quantize_in_place, quantum,
 };
+pub use select::{Formula, SelectError, Selection};
 pub use symmetry::{SpaceGroup, SymOp};
 pub use trajectory::{ObservableKind, ObservableRecord, ObservableValues, Trajectory};
 pub use type_labels::{BlockTypeLabels, TypeLabels, TypeName};
@@ -146,7 +161,10 @@ pub use neighbors::{
     NeighborPair, NeighborPolicy, NeighborQuery, Neighbors, PairSource, QueryMode, SkinError,
     SkinPair, VerletCadence, VerletSkin, filter_rad, filter_sann,
 };
-pub use periodic::{GhostError, GhostSet, ImageRange, cell_with_boundary, replicate_cell};
+pub use periodic::{
+    GhostError, GhostSet, ImagePair, ImageRange, cell_with_boundary, image_pairs, needs_images,
+    replicate_cell,
+};
 pub use region::{
     AndRegion, Cuboid, Cylinder, Ellipsoid, HalfSpace, NotRegion, OrRegion, Parallelepiped,
     Polyhedron, PolyhedronError, Region, RegionError, Sphere, SphereUnion, SphereUnionError,

@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -19,75 +22,84 @@ def _atoms() -> mp.Block:
     )
 
 
-class TestColumnSelector:
-    def test_defaults_to_the_element_key(self):
-        sel = mp.core.ColumnSelector("C")
-        assert sel.column == mp.core.keys.ELEMENT
+#: The selection goldens every molrs binding checks (Rust, WASM, Python).
+CASES = json.loads(
+    (
+        Path(__file__).resolve().parents[3] / "crates/molrs/src/core/select/cases.json"
+    ).read_text(encoding="utf-8")
+)
+_UINT_COLUMNS = {"res_id", "mol_id", "atomi", "atomj"}
+
+
+def _case_block(columns: dict) -> mp.Block:
+    data = {}
+    for name, values in columns.items():
+        if isinstance(values[0], str):
+            data[name] = values
+        elif name in _UINT_COLUMNS:
+            data[name] = np.array(values, dtype=np.uint64)
+        else:
+            data[name] = np.array(values, dtype=np.float64)
+    return mp.Block(data)
+
+
+def _case_frame() -> mp.Frame:
+    frame = mp.Frame()
+    frame["atoms"] = _case_block(CASES["atoms"])
+    frame["bonds"] = _case_block(CASES["bonds"])
+    return frame
+
+
+class TestSelectionGoldens:
+    @pytest.mark.parametrize("case", CASES["selections"], ids=lambda c: c["expression"])
+    def test_selects_the_golden_rows(self, case):
+        mask = mp.core.Selection(case["expression"]).mask(_case_frame())
+        assert np.flatnonzero(mask).tolist() == case["indices"]
+
+    @pytest.mark.parametrize("case", CASES["formulas"], ids=lambda c: c["expression"])
+    def test_a_formula_yields_the_golden_values(self, case):
+        values = mp.core.Formula(case["expression"]).values(_case_frame())
+        np.testing.assert_allclose(values, case["values"], atol=1e-12)
+
+    @pytest.mark.parametrize("case", CASES["errors"], ids=lambda c: c["expression"])
+    def test_a_refused_expression_raises_at_its_span(self, case):
+        with pytest.raises(mp.core.SelectError) as caught:
+            mp.core.Selection(case["expression"]).mask(_case_frame())
+        assert caught.value.span == tuple(case["span"])
+
+
+class TestSelection:
+    def test_masks_a_block_of_atoms(self):
+        sel = mp.core.Selection("element C")
         assert sel.mask(_atoms()).tolist() == [True, False, True, False]
-
-    def test_a_keys_constant_names_the_column(self):
-        assert mp.core.ColumnSelector("c3", column=mp.core.keys.TYPE).column == "type"
-        assert mp.core.ColumnSelector("c3", column=mp.core.keys.TYPE).mask(
-            _atoms()
-        ).tolist() == [
-            True,
-            False,
-            True,
-            False,
-        ]
-        assert mp.core.ColumnSelector(2, column=mp.core.keys.TYPE_ID).mask(
-            _atoms()
-        ).tolist() == [
-            False,
-            True,
-            False,
-            False,
-        ]
-
-    def test_a_plain_column_name_works(self):
-        assert mp.core.ColumnSelector(3, column="type_id").mask(_atoms()).tolist() == [
-            False,
-            False,
-            False,
-            True,
-        ]
+        assert sel.expression == "element C"
 
     def test_call_returns_the_filtered_block(self):
-        picked = mp.core.ColumnSelector("c3", column=mp.core.keys.TYPE)(_atoms())
+        picked = mp.core.Selection("type c3")(_atoms())
         assert isinstance(picked, mp.Block)
         assert picked["id"].tolist() == [1, 3]
 
-    def test_an_integer_on_a_string_column_raises(self):
-        # `type` is always a string label in molrs; 1 would match nothing.
-        with pytest.raises(TypeError, match="'type' holds"):
-            mp.core.ColumnSelector(1, column=mp.core.keys.TYPE).mask(_atoms())
+    def test_a_text_value_on_a_numeric_column_raises(self):
+        with pytest.raises(mp.core.SelectError, match="'type_id' holds numbers"):
+            mp.core.Selection("type_id c3").mask(_atoms())
 
-    def test_a_string_on_a_numeric_column_raises(self):
-        with pytest.raises(TypeError, match="'type_id' holds"):
-            mp.core.ColumnSelector("1", column=mp.core.keys.TYPE_ID).mask(_atoms())
+    def test_a_missing_column_raises_a_value_error(self):
+        with pytest.raises(ValueError, match="no atom column 'res_name'"):
+            mp.core.Selection("res_name LIG").mask(_atoms())
 
-    def test_a_bool_on_an_integer_column_raises(self):
-        with pytest.raises(TypeError):
-            mp.core.ColumnSelector(True, column=mp.core.keys.TYPE_ID).mask(_atoms())
-
-    def test_a_float_column_takes_a_number(self):
-        assert mp.core.ColumnSelector(-0.5, column=mp.core.keys.CHARGE).mask(
-            _atoms()
-        ).tolist() == [
-            False,
+    def test_named_masks_are_passed_in(self):
+        pocket = np.array([False, True, True, False])
+        sel = mp.core.Selection("$pocket and element C")
+        assert sel.mask(_atoms(), named={"pocket": pocket}).tolist() == [
             False,
             False,
             True,
+            False,
         ]
 
-    def test_a_non_scalar_value_raises(self):
-        with pytest.raises(TypeError, match="scalar"):
-            mp.core.ColumnSelector(["C", "H"])  # type: ignore[arg-type]
-
-    def test_a_missing_column_raises(self):
-        block = mp.Block({"x": np.array([0.0, 1.0])})
-        with pytest.raises(KeyError, match="ColumnSelector"):
-            mp.core.ColumnSelector("C").mask(block)
+    def test_neither_frame_nor_block_raises(self):
+        with pytest.raises(TypeError, match="Frame or a Block"):
+            mp.core.Selection("all").mask({"x": [0.0]})
 
 
 class TestAtomIndexSelector:
@@ -136,7 +148,7 @@ class TestAtomIndexSelector:
 class TestComposition:
     def test_and_or_not(self):
         block = _atoms()
-        carbon = mp.core.ColumnSelector("C")
+        carbon = mp.core.Selection("element C")
         first_two = mp.core.AtomIndexSelector([0, 1])
         assert (carbon & first_two).mask(block).tolist() == [True, False, False, False]
         assert (carbon | first_two).mask(block).tolist() == [True, True, True, False]
@@ -145,7 +157,7 @@ class TestComposition:
     def test_a_region_on_either_side(self):
         block = _atoms()
         near = mp.core.Sphere([0.0, 0.0, 0.0], 1.5)  # rows 0, 1
-        carbon = mp.core.ColumnSelector("C")
+        carbon = mp.core.Selection("element C")
         assert (carbon & near).mask(block).tolist() == [True, False, False, False]
         assert (near & carbon).mask(block).tolist() == [True, False, False, False]
         assert (near | carbon).mask(block).tolist() == [True, True, True, False]
@@ -157,7 +169,7 @@ def test_nullable_values_do_not_match_fill_values():
 
     block = mp.Block({"foo": np.array([0, 0], dtype=np.int32)})
     block.set_validity("foo", [False, True])
-    assert mp.core.ColumnSelector(0, column="foo").mask(block).tolist() == [False, True]
+    assert mp.core.Selection("foo 0").mask(block).tolist() == [False, True]
 
 
 def test_unsigned_indices_cannot_wrap_to_negative():

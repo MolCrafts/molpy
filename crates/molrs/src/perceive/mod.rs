@@ -63,6 +63,8 @@ mod aromatic_standard;
 mod aromaticity;
 mod bcc_bond_class;
 mod bond_order;
+mod bonds;
+mod coordination;
 mod equivalence;
 mod hybridization;
 mod hydrogens;
@@ -75,6 +77,7 @@ pub(crate) mod mmff_aromaticity;
 mod ring_class;
 mod rings;
 mod rotatable;
+mod secondary_structure;
 // SMARTS matching compiles from the `io::smiles` parser, so it needs `smiles`.
 #[cfg(feature = "smiles")]
 pub mod smarts;
@@ -86,6 +89,11 @@ mod valence;
 pub use aromaticity::assign_aromaticity;
 pub use bcc_bond_class::{BondOrderSource, assign_bcc_bond_types};
 pub use bond_order::{assign_bond_orders, perceive_bond_orders};
+pub use bonds::{
+    BondPerception, BondRule, BoundaryPartners, FrameBonding, IMAGE_KEYS, PairWindow,
+    PerceivedBonds, boundary_partners, with_boundary_partners,
+};
+pub use coordination::{Polyhedron, coordination_polyhedra};
 pub use equivalence::{
     EquivalenceClasses, EquivalenceLevel, EquivalenceOptions, assign_equivalence_classes,
     perceive_equivalence_classes,
@@ -106,6 +114,7 @@ pub use rotatable::{
     RotatableBond, UnknownBondPolicy, assign_rotatable_bonds, downstream_atoms,
     perceive_rotatable_bonds,
 };
+pub use secondary_structure::{Backbone, SecondaryStructure, dssp, zhang_skolnick};
 pub use stereo::{
     BondStereo, TetrahedralStereo, assign_stereo, chiral_volume, perceive_bond_stereo,
     perceive_chiral_centers, perceive_tetrahedral_stereo,

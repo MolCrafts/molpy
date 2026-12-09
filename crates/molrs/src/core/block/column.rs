@@ -129,6 +129,29 @@ impl Column {
         map_column!(self, a => a.shape().first().copied())
     }
 
+    /// Every cell as an [`F`], in row-major order, for a numeric column
+    /// (float, signed or unsigned integer); `None` for bool, text and
+    /// complex columns. Validity is not applied.
+    pub(crate) fn to_numbers(&self) -> Option<Vec<F>> {
+        macro_rules! cast {
+            ($arc:expr) => {
+                Some($arc.iter().map(|&v| v as F).collect())
+            };
+        }
+        match self {
+            Column::Float(a) => Some(a.iter().copied().collect()),
+            Column::I8(a) => cast!(a),
+            Column::I16(a) => cast!(a),
+            Column::Int(a) => cast!(a),
+            Column::I64(a) => cast!(a),
+            Column::Uint(a) => cast!(a),
+            Column::U8(a) => cast!(a),
+            Column::U16(a) => cast!(a),
+            Column::U32(a) => cast!(a),
+            Column::Bool(_) | Column::String(_) | Column::C64(_) | Column::C128(_) => None,
+        }
+    }
+
     /// Returns the data type of this column.
     pub fn dtype(&self) -> DType {
         match self {

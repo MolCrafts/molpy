@@ -18,6 +18,7 @@ pub mod molgraph;
 pub mod neighborlist;
 pub mod region;
 pub mod schema;
+pub mod select;
 pub mod simbox;
 pub mod topology;
 pub mod trace;
@@ -26,7 +27,7 @@ pub mod units;
 
 use pyo3::prelude::*;
 
-/// Register `molpy.core`: its classes, `BlockDtypeError`, `UnitsError`, and
+/// Register `molpy.core`: its classes, `BlockDtypeError`, `SelectError`, `UnitsError`, and
 /// the `keys` / `schema` / `constants` submodules (each base class before
 /// its subclasses).
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -59,6 +60,12 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<region::PySphereUnion>()?;
     m.add_class::<region::PyRegion>()?;
     m.add_class::<trace::PyTrace>()?;
+    m.add(
+        "SelectError",
+        m.py().get_type::<crate::error::SelectError>(),
+    )?;
+    m.add_class::<select::PySelection>()?;
+    m.add_class::<select::PyFormula>()?;
 
     m.add_class::<element::PyElement>()?;
     m.add_class::<bond_order::PyBondOrder>()?;

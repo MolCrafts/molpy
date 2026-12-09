@@ -71,7 +71,7 @@ fn assign_in_place<R>(
 
 /// Run `edit` on the molecule `frame` holds and hand back the edited
 /// molecule as a new frame; `frame` is not touched.
-fn frame_out(
+pub(crate) fn frame_out(
     frame: &Frame,
     op: &str,
     edit: impl FnOnce(&Atomistic) -> Result<Atomistic, MolRsError>,

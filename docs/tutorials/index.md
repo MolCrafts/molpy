@@ -103,7 +103,7 @@ LAMMPS / GROMACS / PDB / *.mrec files
 | **Box** | Simulation cell + periodic boundaries (wrapping, minimum-image distances) | [Box and Periodicity](03_box_and_periodicity.md) |
 | **ForceField & Typifier** | A parameter catalog (styles + type tables) and the rule engine that assigns types onto a structure | [Force Field](04_force_field.md) |
 | **Trajectory** | An ordered sequence of `Frame` objects | [Trajectory](05_trajectory.md) |
-| **Selector** | Composable, predicate-based atom filters over `Block` columns | [Selector](06_selector.md) |
+| **Selector** | The selection language and composable atom filters over a `Block` or `Frame` | [Selector](06_selector.md) |
 | **CoarseGrain** | `Bead` / `CgBond` graph for coarse-grained models | [Coarse-Grained Structure](08_coarsegrain.md) |
 | **Units** | Unit-system presets and explicit quantity conversion | [Units](09_units.md) |
 

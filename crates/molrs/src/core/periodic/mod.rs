@@ -14,11 +14,13 @@
 
 mod boundary;
 mod ghosts;
+mod image_pairs;
 mod images;
 mod replicate;
 
 pub use boundary::cell_with_boundary;
 pub use ghosts::GhostSet;
+pub use image_pairs::{ImagePair, image_pairs, needs_images};
 pub use images::{GhostError, ImageRange};
 pub use replicate::replicate_cell;
 

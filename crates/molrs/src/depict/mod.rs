@@ -129,6 +129,26 @@ impl Depictor {
         }
         Ok(out)
     }
+
+    /// `mol` itself (a copy) when every atom already has a finite `x` and
+    /// `y` — coordinates someone drew or read win — and otherwise
+    /// [`layout`](Self::layout), which places every atom. A molecule without
+    /// atoms is returned as it is.
+    ///
+    /// # Errors
+    ///
+    /// As [`layout`](Self::layout).
+    pub fn complete(&self, mol: &Atomistic) -> Result<Atomistic, MolRsError> {
+        let placed = |key: &str| {
+            mol.atoms()
+                .all(|(_, atom)| atom.get_f64(key).is_some_and(f64::is_finite))
+        };
+        if placed(keys::X) && placed(keys::Y) {
+            Ok(mol.clone())
+        } else {
+            self.layout(mol)
+        }
+    }
 }
 
 /// The molecule in index space: atom `i` is the `i`-th of `atom_ids`.
@@ -488,6 +508,12 @@ impl<'g> Layout<'g> {
             let off = |t: f64| ((t - forward + PI).rem_euclid(2.0 * PI) - PI).abs();
             slots.sort_by(|x, y| off(*x).total_cmp(&off(*y)));
             directions.extend(children.iter().zip(slots).map(|(&b, t)| (b, t, 1.0)));
+        } else if occupied.is_empty() && children.len() == 2 && !self.g.linear[a] {
+            // A root between two bonds (water, a chain rooted mid-way by
+            // explicit hydrogens): bent at the chain angle, not straight.
+            // The two branches turn away from each other as they zigzag.
+            directions.push((children[0], PI / 6.0, 1.0));
+            directions.push((children[1], PI / 6.0 + 2.0 * PI / 3.0, -1.0));
         } else {
             let angles = spread(&occupied, children.len());
             directions.extend(children.iter().zip(angles).map(|(&b, t)| (b, t, 1.0)));
@@ -891,6 +917,34 @@ mod tests {
     }
 
     #[test]
+    fn complete_keeps_coordinates_every_atom_already_has() {
+        let mut mol = chain(2);
+        let ids: Vec<_> = mol.atom_ids().collect();
+        for (k, id) in ids.iter().enumerate() {
+            mol.set_atom(*id, keys::X, 10.0 * k as f64).unwrap();
+            mol.set_atom(*id, keys::Y, 3.0).unwrap();
+        }
+        let out = Depictor::default().complete(&mol).unwrap();
+        let kept: Vec<[Option<f64>; 2]> = out
+            .atoms()
+            .map(|(_, a)| [a.get_f64(keys::X), a.get_f64(keys::Y)])
+            .collect();
+        assert_eq!(kept, [[Some(0.0), Some(3.0)], [Some(10.0), Some(3.0)]]);
+    }
+
+    #[test]
+    fn complete_lays_out_every_atom_when_one_lacks_a_coordinate() {
+        let mut mol = chain(3);
+        let first = mol.atom_ids().next().unwrap();
+        mol.set_atom(first, keys::X, 10.0).unwrap();
+        mol.set_atom(first, keys::Y, f64::NAN).unwrap();
+        let out = Depictor::default().complete(&mol).unwrap();
+        let p = xy(&out);
+        assert!((dist(p[0], p[1]) - L).abs() < 1e-9);
+        assert!((dist(p[1], p[2]) - L).abs() < 1e-9);
+    }
+
+    #[test]
     fn every_bond_is_drawn_at_the_bond_length_in_the_plane() {
         let mut mol = Atomistic::new();
         let a = ring(&mut mol, 6);
@@ -944,6 +998,43 @@ mod tests {
             let j = ids.iter().position(|&x| x == bond.nodes[1]).unwrap();
             assert!((dist(p[i], p[j]) - L).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn a_root_between_two_bonds_is_bent_not_straight() {
+        // Water: O is the only heavy atom, so it roots the layout with both
+        // bonds still to place; they open at the chain angle, 120°.
+        let mut mol = Atomistic::new();
+        let o = mol
+            .add_atom(props! { keys::ATOMIC_NUMBER => Element::O })
+            .unwrap();
+        for _ in 0..2 {
+            let h = mol
+                .add_atom(props! { keys::ATOMIC_NUMBER => Element::H })
+                .unwrap();
+            mol.add_bond(o, h, props! {}).unwrap();
+        }
+        let p = xy(&Depictor::default().layout(&mol).unwrap());
+        assert!((dist(p[1], p[2]) - L * 3f64.sqrt()).abs() < 1e-9, "{p:?}");
+    }
+
+    #[test]
+    fn an_sp_root_between_two_bonds_stays_straight() {
+        // Ethyne with explicit H: a carbon roots the layout, and its H–C≡C
+        // stays linear.
+        let mut mol = chain(2);
+        let ids: Vec<_> = mol.atom_ids().collect();
+        let cc = mol.bond_between(ids[0], ids[1]).unwrap();
+        mol.set_bond_class(cc, BondOrder::Triple, BondNumber::Triple)
+            .unwrap();
+        for &c in &ids {
+            let h = mol
+                .add_atom(props! { keys::ATOMIC_NUMBER => Element::H })
+                .unwrap();
+            mol.add_bond(c, h, props! {}).unwrap();
+        }
+        let p = xy(&Depictor::default().layout(&mol).unwrap());
+        assert!((dist(p[2], p[3]) - 3.0 * L).abs() < 1e-9, "{p:?}");
     }
 
     #[test]

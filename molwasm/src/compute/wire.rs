@@ -40,7 +40,7 @@
 use std::rc::Rc;
 use std::str::FromStr;
 
-use js_sys::{Array, Float64Array, Function, Reflect, Uint32Array};
+use js_sys::{Array, Float64Array, Reflect, Uint32Array};
 use molrs::compute::ComputeError;
 use molrs::core::{Neighbors as RsNeighbors, SimBox};
 use molrs::op::F;
@@ -50,7 +50,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::convert::TryFromJsValue;
 use wasm_bindgen::prelude::*;
 
-use crate::core::{Box as JsBox, NDArray, Neighbors};
+use crate::core::{Box as JsBox, NDArray, Neighbors, duplicate};
 
 /// A core value as a plain JavaScript object: structs become objects with the
 /// Rust field names, `ndarray` arrays `{ v, dim, data }`, enums their serde
@@ -81,18 +81,6 @@ pub(crate) fn mismatch(what: &str, expected: &str, got: &JsValue) -> ComputeErro
         expected: format!("{what} as {expected}"),
         got: describe(got),
     }
-}
-
-/// A second handle to `value`, from its `clone()`, if it has one.
-pub(crate) fn duplicate(value: &JsValue) -> Option<JsValue> {
-    if !value.is_object() {
-        return None;
-    }
-    let method = Reflect::get(value, &JsValue::from_str("clone"))
-        .ok()?
-        .dyn_into::<Function>()
-        .ok()?;
-    method.call0(value).ok()
 }
 
 /// The bound class `H` behind `value`, through a second handle.

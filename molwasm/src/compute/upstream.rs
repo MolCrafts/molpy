@@ -99,7 +99,7 @@ impl Fields<'_> {
         if Array::is_array(value) || js_sys::ArrayBuffer::is_view(value) {
             return Ok(PartitionArg::Labels(self.naturals(key)?));
         }
-        if let Some(dup) = super::wire::duplicate(value) {
+        if let Some(dup) = crate::core::duplicate(value) {
             first_handle!(
                 dup,
                 ClusterResult => PartitionArg::Cluster,
@@ -107,7 +107,7 @@ impl Fields<'_> {
                 EnvironmentMatchResult => PartitionArg::Environment,
             );
             #[cfg(feature = "voronoi")]
-            if let Some(dup) = super::wire::duplicate(value) {
+            if let Some(dup) = crate::core::duplicate(value) {
                 first_handle!(dup, super::voronoi::VoronoiDomainResult => PartitionArg::Domain);
             }
         }
@@ -117,7 +117,7 @@ impl Fields<'_> {
     /// A feature matrix (`FeatureMatrix`).
     pub(crate) fn features(&self, key: &str) -> Result<FeaturesArg, ComputeError> {
         let value = self.value(key, FEATURES)?;
-        if let Some(dup) = super::wire::duplicate(&value) {
+        if let Some(dup) = crate::core::duplicate(&value) {
             first_handle!(
                 dup,
                 PcaResult => FeaturesArg::Pca,

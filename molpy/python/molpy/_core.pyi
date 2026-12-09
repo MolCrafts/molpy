@@ -1037,6 +1037,41 @@ class Region:
 # Trace: an ordered path of 3D points
 # ---------------------------------------------------------------------------
 
+class SelectError(ValueError):
+    """Raised when a selection expression or formula is refused.
+
+    Subclasses ``ValueError``. ``span`` is the ``(start, end)`` byte range of
+    the offending part of the expression text.
+    """
+
+    span: tuple[int, int]
+
+@final
+class Selection:
+    """A parsed molrs selection expression (see ``molpy.core.Selection``)."""
+
+    def __new__(cls, text: str) -> Self: ...
+    @property
+    def text(self) -> str: ...
+    def mask(
+        self,
+        target: Frame | Block,
+        named: dict[str, npt.NDArray[np.bool_]] | None = None,
+    ) -> npt.NDArray[np.bool_]: ...
+
+@final
+class Formula:
+    """A parsed formula: one number per atom, for a computed column.
+
+    The language is the selection language's; a condition counts 1 where it
+    holds, a null cell yields NaN.
+    """
+
+    def __new__(cls, text: str) -> Self: ...
+    @property
+    def text(self) -> str: ...
+    def values(self, target: Frame | Block) -> npt.NDArray[np.float64]: ...
+
 @final
 class Trace:
     """An ordered path of 3D points, with no chemistry. Frozen.

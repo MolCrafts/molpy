@@ -54,8 +54,27 @@ namespace itself is flat. Every operation has exactly one door: no `Str` /
   `i64` / `u64`, `string`, `boolean`, a typed array for the vector dtypes, a
   JSON value for `json`), `setMeta(name, value)` stores a JS value as the
   dtype it is (`number` → `f64`, `bigint` → `i64`, `Float64Array(3)` →
-  `f64x3`, …), `metaKeys()
+  `f64x3`, …), `metaKeys()`. `clone()` is a second handle to the same frame
+  (nothing copied; `drop()` on either invalidates both).
+  `Frame.concat(frames)` joins frames end to end as a new frame
+  (`Frame::concat`): every block name becomes one block of the parts' rows,
+  a column a part lacks is filled and marked null, row references
+  (`atomi` … `atoml`, `members.ibead`, declared targets) are offset so each
+  part's bonds join its own atoms, other columns — `id` included — are
+  copied verbatim, and `meta` and the box are the first part's. The parts
+  stay owned by the caller, unchanged.
+  `subset(block, rows)` is a new frame holding those rows of `block` in
+  order (`Frame::subset`): references into it are renumbered, relation rows
+  reaching outside the selection are dropped, the source is unchanged
 - **`Block`** — column store with typed arrays. Float columns are `Float64Array` (dtype `f64`).
+  `block.overlay(top)` returns a new block of the same rows with `top`'s
+  columns winning and this block's other columns kept (`Block::overlay`;
+  throws on a row-count or structural-shape mismatch).
+  `Block.withTrajectory(topology, trajectory)` puts one trajectory frame's
+  per-frame columns — `x y z`, `xu yu zu`, `vx vy vz`, `fx fy fz`,
+  `ix iy iz` — on the topology's rows by `id` and keeps every other column
+  from the topology (`molrs::core::with_trajectory`; throws as `Alignment`
+  does)
 - **`Box`** — simulation box with periodic boundary conditions, one
   constructor as `SimBox::new`: `new Box(cell, origin, pbc)` with a **`Cell`**
   (`Cell.matrix(h)` — 9 values, row-major, lattice vectors as columns —
@@ -188,6 +207,214 @@ const dcd   = writeDcd(frame);                                    // Uint8Array
 - `CifReader`, `GroReader`, `Mol2Reader`, `VaspPoscarReader` — random-access
   readers over a `Source` (`new GroReader(source)`): `readFrame(index)`
   (0-based, `undefined` past the end), `len()`, `isEmpty()`
+
+### Selection (`molrs::core::Selection` / `Formula`)
+
+The atom selection language every molrs binding shares — the same text
+selects the same atoms here as in Python (`mp.core.Selection`):
+
+```js
+const pocket = new Selection("within 5 of (res_name LIG) and not element H");
+pocket.indices(frame);                   // Uint32Array of row indices
+pocket.mask(frame, { site: siteFlags }); // Uint8Array; `$site` reads siteFlags
+new Formula("sqrt(x^2 + y^2)").values(frame); // Float64Array, one per atom
+```
+
+Columns are the frame's own (`name CA CB`, `res_id 1:10`, `charge < 0`,
+`element C Cl`, `index 0:99`); `and` / `or` / `not`, `within R of`,
+`bonded`, `byres`, `bymol` and `$name` combine them. A refused expression
+throws an `Error` named `SelectError` with `start` / `end` locating the
+offending text and `expression` holding it; its message reads
+`Expression "<text>": <reason> (at <start>..<end>)`.
+
+### Hierarchy (`molrs::core::Hierarchy`)
+
+Chains, residues and molecules of a frame's atoms. A residue is the atoms
+sharing `(chain, res_id, icode)`, a chain the residues sharing `chain`, a
+molecule the atoms sharing `mol_id`, all in order of first appearance — the
+grouping the selection language's `byres` / `bymol` use:
+
+```js
+const h = new Hierarchy(frame);
+for (let c = 0; c < h.nChains; c++) {
+  for (const r of h.chainResidues(c)) {
+    h.residueName(r); h.residueId(r); h.residueAtoms(r); // Uint32Array
+  }
+}
+h.residueOfAtoms(); // Int32Array, -1 for an atom in no residue
+h.free();
+```
+
+### Stable identity (`molrs::core::IdGraph`, `Alignment`, `Changeset`, `FrameChange`)
+
+Rows named by their `id` instead of their position. `IdGraph` is a bond
+graph keyed by atom and bond ids that never renumbers; `Alignment` permutes a
+trajectory's rows onto a topology's by `id`; a `Changeset` of edits returns
+the edited frame and the changeset that undoes it; `frameChange` says what a
+step between frames invalidates. Its optional third argument also judges
+packer growth: when more than one atom sits exactly at the origin those
+atoms are unplaced (molpack parks molecules it has not placed there with the
+row count fixed; `unplacedAtoms(x, y, z)` marks them), and a change in the
+placed count is a full rebuild.
+`frameChangeByRevision` takes a store's block revisions instead of comparing
+species and bonds: after the box and the atom count, a block other than
+`atoms` at another revision, or a block set that changed, is a full rebuild
+(stage `"revisions"`):
+
+```js
+const graph = new IdGraph();
+graph.addBonds(Uint32Array.of(100, 101), Uint32Array.of(1, 2), Uint32Array.of(2, 3));
+graph.removeAtom(2); // Uint32Array [100, 101]; atom 3 keeps its id
+
+const atoms = Alignment.between(topologyAtoms, trajectoryAtoms).apply(trajectoryAtoms);
+const system = Block.withTrajectory(topologyAtoms, trajectoryAtoms); // coords by id, rest from topology
+
+const edit = new Changeset();
+edit.remove("atoms", Uint32Array.of(20)); // takes its bonds, renumbers the rest
+const applied = edit.apply(frame);        // frame is unchanged
+const edited = applied.frame();
+const restored = applied.undo().apply(edited).frame();
+
+frameChange(previous, next).kind; // "positions" | "bonds" | "full"
+frameChange(previous, next, true).reason; // "occupancy changed: 2 -> 4"
+frameChangeByRevision(
+  previous, next,
+  ["atoms", "bonds"], Float64Array.of(4, 1), // block -> store revision
+  ["atoms", "bonds"], Float64Array.of(5, 1),
+  true,
+).kind; // "positions": only atoms were rewritten
+```
+
+### Bonds from geometry (`molrs::perceive::BondPerception`) and image pairs
+
+`BondPerception.distance(cutoff)`, `.covalent(tolerance)` or
+`.pairWindows(a, b, min, max)` (element symbols, Å) perceives bonds among a
+frame's atoms — species from `atomic_number` (`fillAtomicNumbers` first),
+the box from the frame:
+
+```js
+const bonds = BondPerception.covalent(1.2).perceive(frame);
+bonds.i(); bonds.j();   // Uint32Array endpoints, sorted
+bonds.images();         // Int32Array xyz triples in a too-thin cell, else undefined
+```
+
+In a cell whose periodic plane spacing is at most twice the search radius
+(`needsImages(box, cutoff)`) a pair can bond through two images, and each
+bond then names the lattice image it reaches. `imagePairs(frame, cutoff)`
+is that search on its own: every pair within the cutoff through every image,
+with `i()`, `j()`, `images()`, `disp()` and `distance()`.
+
+`rule.bondFrame(frame, skipUnplaced, unknownSpecies, useCell)`
+returns a new frame whose `bonds` block holds the perceived bonds as frame
+rows (`atomi`/`atomj`, plus the `bondImageKeys()` columns for a bond
+through an image the minimum image misses). It leaves out atoms parked at
+the origin when more than one sits there (if asked), bonds atoms with
+atomic number 0 as `unknownSpecies` or leaves them out, and searches
+through the box only when `useCell` is true and the positions are wrapped
+`x`/`y`/`z` (unwrapped `xu`/`yu`/`zu` always search with free boundaries).
+
+`withBoundaryPartners(cluster, a, b, min, max)` is VESTA's boundary mode 2:
+every atom of species `a[k]` in a drawing-boundary cluster (e.g. the output
+of `cellWithBoundary`) gains the lattice images of its `b[k]` partners the
+cluster lacks, appended as atom rows that repeat their source row's columns
+at the image position.
+
+### Coordination polyhedra (`molrs::perceive::coordination_polyhedra`)
+
+`coordinationPolyhedra(xyz, atomicNumbers, a, b, min, max, centreRows)`
+finds VESTA-style coordination polyhedra in free space;
+`coordinationPolyhedraInCell(..., box)` searches through the box's periodic
+axes. Positions are a flat `Float64Array` of xyz triples (Å), species one
+atomic number per atom (`Uint8Array`, 0 = unknown, matching no window). Window
+`k` is directed: an atom of species `a[k]` is a centre, each atom of species
+`b[k]` within `[min[k], max[k]]` Å a ligand. Only rows below `centreRows` may
+be centres; later rows serve only as ligands.
+
+```js
+const polyhedra = coordinationPolyhedraInCell(
+  xyz, atomicNumbers, ["Ti"], ["O"], [0], [2.3], atomCount, box);
+polyhedra.count;
+polyhedra.center(k);     // atom row of the centre
+polyhedra.vertices(k);   // Float64Array xyz, unwrapped around the centre
+polyhedra.triangles(k);  // Uint32Array faces (indices into the vertices)
+polyhedra.edges(k);      // Uint32Array outline edges (no face diagonals)
+```
+
+Ligands are placed around their centre by the minimum image, or through every
+lattice image in a cell too thin for one (cubic SrTiO3: each O is a vertex
+twice). Faces are the convex hull of the ligands, or a flat fan for coplanar
+ligands; a centre with fewer than three, or collinear, ligands has none.
+
+### Secondary structure (`molrs::perceive::dssp`, `zhang_skolnick`)
+
+`dssp(chain, backbone)` assigns DSSP per residue from the N, CA, C, O xyz
+of each residue (12 numbers each, `NaN` for a missing atom; `chain` labels
+each residue's chain as a `Uint32Array`), or returns `undefined` when the
+backbone is too incomplete; `zhangSkolnick(chain, ca)` uses CA positions
+alone. Codes: 0 coil, 1 H, 2 G, 3 I, 4 E, 5 B, 6 T.
+
+### Surfaces (`molrs::surface`)
+
+Every algorithm returns a `SurfaceMesh`: `.positions()` / `.normals()`
+(`Float32Array` xyz triples), `.indices()` (`Uint32Array` triangle corners),
+`.classes()` (`Float32Array` or `undefined`), `.vertexCount`,
+`.triangleCount`, `.isEmpty`, `.setNormals(Float32Array)`,
+`.setClasses(Uint8Array)` and `SurfaceMesh.merge(a, b)`. Point sets are flat
+`Float64Array` xyz triples; a cell is a column-major 3 × 3 (`3c..3c + 3` is
+spanning vector `c`); a field is one value per voxel, row-major with `i`
+outermost. Arrays come back as copies; a refusal throws an `Error`.
+
+```js
+// Solvent envelopes: mode "vdw" | "sas" | "ses", radius set "tkatchenko" | "bondi".
+const surface = new SolventSurface("ses", 0.4, 1.4, 1.0, "tkatchenko");
+const field = box
+  ? surface.computeOnCell(xyz, atomicNumbers, box) // fully periodic, orthorhombic
+  : surface.compute(xyz, atomicNumbers);           // atomicNumbers optional; 0 = unknown
+field.mode; field.usedFallbackRadius; field.missingRadii(); field.centres();
+
+const g = field.grid;                              // VoxelGrid
+let mesh = marchingCubes(field.values(), g.shape, g.cell(), g.origin,
+                         field.isovalue, g.periodic);
+if (g.periodic) {
+  mesh.setNormals(gradientNormals(mesh, g, field.values()));
+  mesh = SurfaceMesh.merge(mesh, cellCaps(g, field.values(), field.isovalue));
+}
+```
+
+- `VoxelGrid.around(xyz, pad, spacing)` / `VoxelGrid.onCell(origin, lengths,
+  spacing)`; `.shape`, `.origin`, `.steps`, `.spacing`, `.periodic`,
+  `.clamped`, `.voxelCount`, `.cell()`
+- `marchingCubes(values, shape, cell, origin, isovalue, periodic)` meshes any
+  grid, a cube or CHGCAR lattice included; `cellCaps(grid, values, isovalue)`
+  closes a periodic surface on the cell faces
+- `atomRadii(atomicNumbers, radiusSet, scale)` (0 → the 1.7 Å fallback) and
+  `hullSurface(xyz, radii)`: the convex hull of the atoms' spheres
+- `convexHull(points)` → `ConvexHull` (`.triangles()` indexes the input
+  points, `.mesh()`) or `undefined` for a flat set
+- `alphaShape(xyz, probeRadius, smoothing)` → `AlphaShape` (`.mesh()`,
+  `.solidCount`); `maxDelaunayPoints()`, `samplesPerAtom()`
+- `labelPores(grid, values, isovalue)` → `PoreLabels` (`.labels()`,
+  `.voidFraction`, `.count`, `.voxels()`, `.volumes()`, `.dimensions()`);
+  `vertexPores(mesh, grid, voidField, labels, reach, search = 2)`;
+  `majorityClasses(mesh, raw, radius)` (`Int8Array` 0 / 1 / −1 in,
+  `Uint8Array` out, for `setClasses`)
+
+### Symmetry, superposition, depiction (`molrs::core`, `molrs::op`, `molrs::depict`)
+
+- `SpaceGroup.fromName(name, cell?)` / `fromHall(symbol)` /
+  `fromTriplets(list)` / `fromGenerators(list)` / `fromFrame(frame)` — a
+  space group's affine operators on fractional coordinates; `.order`,
+  `.operators()` (12 numbers each: `R` row-major, then `t`),
+  `.equivalentPositions(frac, symprec)` (flat images in `[0, 1)`),
+  `.expandFrame(frame, symprec)` (asymmetric unit → P1 unit cell, a new frame)
+- `superpose(reference, target, weights?)` — weighted least-squares rigid fit
+  of matched flat `[x0, y0, z0, …]` point sets; the `Superposition` gives
+  `.rotation()` (9, row-major), `.translation()`, `.rmsd`, `.rho`,
+  `.freedom` (`"unique"` | `"spin"` | `"free"`), `.spinAxis()`, `.center()`
+- `new Depictor(bondLength?).layout(frame)` — a new frame with 2D drawing
+  coordinates (`z = 0`), every other column kept; `.complete(frame)` keeps
+  `frame` as it is when every atom already has a finite `x` and `y`, and lays
+  it out otherwise
 
 ### 3D generation (`molrs::conformer`)
 
