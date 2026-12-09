@@ -1037,6 +1037,41 @@ class Region:
 # Trace: an ordered path of 3D points
 # ---------------------------------------------------------------------------
 
+class SelectError(ValueError):
+    """Raised when a selection expression or formula is refused.
+
+    Subclasses ``ValueError``. ``span`` is the ``(start, end)`` byte range of
+    the offending part of the expression text.
+    """
+
+    span: tuple[int, int]
+
+@final
+class Selection:
+    """A parsed molrs selection expression (see ``molpy.core.Selection``)."""
+
+    def __new__(cls, text: str) -> Self: ...
+    @property
+    def text(self) -> str: ...
+    def mask(
+        self,
+        target: Frame | Block,
+        named: dict[str, npt.NDArray[np.bool_]] | None = None,
+    ) -> npt.NDArray[np.bool_]: ...
+
+@final
+class Formula:
+    """A parsed formula: one number per atom, for a computed column.
+
+    The language is the selection language's; a condition counts 1 where it
+    holds, a null cell yields NaN.
+    """
+
+    def __new__(cls, text: str) -> Self: ...
+    @property
+    def text(self) -> str: ...
+    def values(self, target: Frame | Block) -> npt.NDArray[np.float64]: ...
+
 @final
 class Trace:
     """An ordered path of 3D points, with no chemistry. Frozen.
@@ -4093,6 +4128,10 @@ class SpaceGroup:
     @staticmethod
     def from_generators(generators: Sequence[str]) -> SpaceGroup: ...
     @staticmethod
+    def from_hall(symbol: str) -> SpaceGroup: ...
+    @staticmethod
+    def from_name(name: str, cell: Box | None = None) -> SpaceGroup: ...
+    @staticmethod
     def from_frame(frame: Frame) -> SpaceGroup: ...
     @property
     def order(self) -> int: ...
@@ -4150,6 +4189,7 @@ class Lattice:
     def a3(self) -> ArrayF: ...
     def with_site(self, site: Site) -> Lattice: ...
     def supercell(self, repeats: tuple[int, int, int]) -> Box: ...
+    def crystal(self, repeats: tuple[int, int, int]) -> Frame: ...
     @staticmethod
     def sc(a: float, species: str) -> Lattice: ...
     @staticmethod
@@ -4167,7 +4207,7 @@ class Lattice:
         symprec: float = 1e-5,
     ) -> Lattice: ...
     @staticmethod
-    def from_cif(frame: Frame, *, symprec: float = 1e-5) -> Lattice: ...
+    def from_frame(frame: Frame) -> Lattice: ...
     def build(
         self,
         region: RegionLike | None = None,

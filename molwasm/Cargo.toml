@@ -28,11 +28,13 @@ strip = "symbols"
 [features]
 # Default build = full (all subsystems). Each forwards to the merged crate's
 # matching module feature.
-default = ["smiles", "io", "compute", "conformer", "voronoi", "stream", "builder"]
+default = ["smiles", "io", "mrec", "compute", "conformer", "voronoi", "stream", "builder"]
 # Graphene / nanotube / walk generators behind `builder.rs`.
 builder = ["molrs/builder"]
 smiles  = ["io", "molrs/smiles"]
 io      = ["molrs/io"]
+# Scientific records use Zarr V3 and can read stores packed as ZIP archives.
+mrec    = ["io", "molrs/zarr", "dep:zarrs", "dep:zip"]
 # Live-stream wire encoding (MessagePack / JSON). On wasm32 this pulls only
 # the codec and `ControlCommand`; `FrameServer` is native-only upstream.
 stream  = ["io", "molrs/stream"]
@@ -50,22 +52,22 @@ serde-wasm-bindgen = "0.6"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = ["console"] }
 
-# The merged crate (core always on via `zarr`; sub-system modules pulled in by
-# the wasm features above) + the FFI handle layer.
+# The molrs core and FFI handle layer. Subsystems are enabled by the features
+# above.
 #
 # Both `default-features = false` below are deliberate: this crate ships bytes
 # over the wire, so it must not pull `filesystem` (host zlib), `rayon` (no
 # threads here) or any sub-system it does not bind (bundle weight).
-molrs = { path = "../crates/molrs", package = "molcrafts-molrs", version = "0.20.1", default-features = false, features = ["zarr"] }
+molrs = { path = "../crates/molrs", package = "molcrafts-molrs", version = "0.20.1", default-features = false }
 molrs-ffi = { path = "../crates/molrs-ffi", package = "molcrafts-molrs-ffi", version = "0.20.1", default-features = false }
 
 ndarray = "0.17"
 # Complex column element type (`Column::get::<Complex<f32|f64>>`).
 num-complex = "0.4"
-zarrs = { version = "0.23", default-features = false }
+zarrs = { version = "0.23", default-features = false, optional = true }
 # Packed `*.mrec.zip` stores hold stored (never deflated) entries, so the
 # reader needs only the zip container walk — no compression backends.
-zip = { version = "9", default-features = false }
+zip = { version = "9", default-features = false, optional = true }
 console_error_panic_hook = "0.1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

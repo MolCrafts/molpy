@@ -1,4 +1,4 @@
-"""``Lattice.from_cif``: a CIF read by ``mp.io.read_cif`` becomes a full-cell lattice."""
+"""A CIF crystal: ``mp.io.read_cif`` reads its unit cell, ``Lattice.from_frame`` makes it a lattice."""
 
 from __future__ import annotations
 
@@ -57,11 +57,14 @@ def _sorted_rows(points: np.ndarray) -> np.ndarray:
     return points[np.lexsort(points.T[::-1])]
 
 
-class TestFromCif:
-    def test_nacl_fm3m_fills_eight_atoms_per_cell(self, TEST_DATA_DIR):
+class TestCifCrystal:
+    def test_nacl_fm3m_reads_eight_atoms_per_cell(self, TEST_DATA_DIR):
         frame = mp.io.read_cif(TEST_DATA_DIR / "cif" / "nacl_fm3m.cif")
-        lattice = mp.builder.Lattice.from_cif(frame)
+        assert frame["atoms"].n_rows == 8
+        # The cell is P1 now: writing it and reading it back is the same cell.
+        assert tuple(frame.meta[mp.core.keys.SYMOPS.key]) == ("x,y,z",)
 
+        lattice = mp.builder.Lattice.from_frame(frame)
         assert len(lattice.basis) == 8
         species = [site.species for site in lattice.basis]
         assert species.count("Na") == 4
@@ -75,53 +78,48 @@ class TestFromCif:
             (0.5, 0.0, 0.5),
             (0.0, 0.5, 0.5),
         }
-        assert {s.label for s in lattice.basis if s.species == "Cl"} == {
-            f"Cl1_{k}" for k in range(4)
-        }
+        # Each image keeps its site's label.
+        assert {s.label for s in lattice.basis if s.species == "Cl"} == {"Cl1"}
         np.testing.assert_allclose(lattice.box.matrix, 5.6402 * np.eye(3), atol=1e-12)
 
         structure = lattice.build(repeats=(2, 2, 2))
         assert len(list(structure.atoms)) == 64
 
-    def test_triclinic_build_matches_the_file(self, TEST_DATA_DIR):
-        """read_cif -> from_cif -> build puts every atom where the file says.
+    def test_triclinic_cell_matches_the_file(self, TEST_DATA_DIR):
+        """read_cif -> from_frame -> build puts every atom where the file says.
 
         The expected positions come from the cell parameters, not from molrs,
         so a transposed cell matrix (rows taken for columns) fails here.
         """
         frame = mp.io.read_cif(TEST_DATA_DIR / "cif" / "triclinic_p1bar.cif")
-        structure = mp.builder.Lattice.from_cif(frame).build(repeats=(1, 1, 1))
-
         rows = _cell_matrix(5.0, 6.0, 7.0, 80.0, 95.0, 110.0)
         images = np.vstack([TRICLINIC_FRACTIONAL, 1.0 - TRICLINIC_FRACTIONAL])
-        expected = images @ rows
+        expected = _sorted_rows(images @ rows)
 
-        built = structure.atoms["x", "y", "z"]
-        np.testing.assert_allclose(_sorted_rows(built), _sorted_rows(expected))
-
-        # The asymmetric unit lands exactly on the coordinates read_cif reports.
         atoms = frame["atoms"]
-        file_xyz = np.column_stack([atoms["x"], atoms["y"], atoms["z"]])
-        labels = structure.atoms["label"].tolist()
-        for name, xyz in zip(atoms["name"].tolist(), file_xyz, strict=True):
-            np.testing.assert_allclose(built[labels.index(f"{name}_0")], xyz)
+        read = np.column_stack([atoms["x"], atoms["y"], atoms["z"]])
+        np.testing.assert_allclose(_sorted_rows(read), expected)
 
-    def test_missing_symops_is_an_error_not_p1(self, tmp_path):
+        structure = mp.builder.Lattice.from_frame(frame).build(repeats=(1, 1, 1))
+        np.testing.assert_allclose(
+            _sorted_rows(structure.atoms["x", "y", "z"]), expected
+        )
+
+    def test_a_file_that_only_names_its_group_is_expanded(self, tmp_path):
+        named = "_symmetry_space_group_name_H-M 'F m -3 m'"
+        frame = mp.io.read_cif(
+            _write(tmp_path, MINIMAL_CIF.format(symops=named, occupancy="1.0"))
+        )
+        assert frame["atoms"].n_rows == 4
+        assert frame.meta[mp.core.keys.SYMOPS.key] == ("x,y,z",)
+
+    def test_without_any_symmetry_the_listed_sites_are_read(self, tmp_path):
         frame = mp.io.read_cif(
             _write(tmp_path, MINIMAL_CIF.format(symops="", occupancy="1.0"))
         )
         assert mp.core.keys.SYMOPS.key not in frame.meta
-
-        with pytest.raises(ValueError, match="symops"):
-            mp.builder.Lattice.from_cif(frame)
-
-    def test_explicit_p1_symops_are_honoured(self, tmp_path):
-        frame = mp.io.read_cif(
-            _write(tmp_path, MINIMAL_CIF.format(symops=P1_LOOP, occupancy="1.0"))
-        )
-        lattice = mp.builder.Lattice.from_cif(frame)
-
-        assert [s.label for s in lattice.basis] == ["Cu1_0"]
+        assert frame["atoms"].n_rows == 1
+        assert [s.label for s in mp.builder.Lattice.from_frame(frame).basis] == ["Cu1"]
 
     def test_missing_box_is_an_error(self):
         frame = mp.Frame()
@@ -132,10 +130,9 @@ class TestFromCif:
             "element": np.array(["Cu"]),
             "name": np.array(["Cu1"]),
         }
-        frame.meta[mp.core.keys.SYMOPS.key] = ("x,y,z",)
 
-        with pytest.raises(ValueError, match="box"):
-            mp.builder.Lattice.from_cif(frame)
+        with pytest.raises(ValueError, match="cell"):
+            mp.builder.Lattice.from_frame(frame)
 
     def test_partial_occupancy_is_rejected(self, tmp_path):
         frame = mp.io.read_cif(
@@ -143,4 +140,4 @@ class TestFromCif:
         )
 
         with pytest.raises(ValueError, match=r"Cu1.*partial occupancy"):
-            mp.builder.Lattice.from_cif(frame)
+            mp.builder.Lattice.from_frame(frame)

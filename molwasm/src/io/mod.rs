@@ -27,7 +27,7 @@
 //! | [`amber`] | `readInpcrd`, `readAc`, `readPrmtop` | AMBER inpcrd / restrt, Antechamber AC, prmtop structure |
 //! | `smiles` | `SmilesIr`, `CgSmilesIr` | SMILES and CGsmiles line notations (`smiles` feature) |
 //! | [`csv`] | `readCsvBlock`, `writeCsvBlock` | CSV tables as a `Block` |
-//! | [`mrec`] | `MrecReader`, `MrecFile` | `*.mrec` scientific records (Zarr V3) |
+//! | `mrec` | `MrecReader`, `MrecFile` | `*.mrec` scientific records (Zarr V3, `mrec` feature) |
 //! | [`cube`] | `readCube`, `writeCube` | Gaussian Cube |
 //! | [`xsf`] | `readXsf`, `writeXsf` | XCrySDen XSF |
 //! | [`stl`] | `readStl` | STL surface meshes (ASCII or binary) — produces a `TriMesh`, not a `Frame` |
@@ -162,6 +162,7 @@ pub mod frame_encoding;
 pub mod gro;
 pub mod lammps;
 pub mod mol2;
+#[cfg(feature = "mrec")]
 pub mod mrec;
 pub mod pdb;
 pub mod sdf;
@@ -185,6 +186,7 @@ pub use frame_index::*;
 pub use gro::*;
 pub use lammps::*;
 pub use mol2::*;
+#[cfg(feature = "mrec")]
 pub use mrec::*;
 pub use pdb::*;
 pub use sdf::*;

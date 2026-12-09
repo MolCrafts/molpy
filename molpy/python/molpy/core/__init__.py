@@ -33,9 +33,10 @@ and frame-meta keys), :mod:`molpy.core.schema` (column and block
 specifications) and :mod:`molpy.core.constants` (physical and engine
 constants).
 
-On top of the native model sit the selectors (:class:`AtomIndexSelector`,
-:class:`ColumnSelector`, :class:`MaskPredicate`), composable atom filters
-over a :class:`Block`'s columns, and :class:`TrajectorySplitter` with its
+On top of the native model sit the selectors (:class:`Selection`, the molrs
+selection language with its :class:`Formula` sibling and :exc:`SelectError`;
+:class:`AtomIndexSelector`; the :class:`MaskPredicate` base), composable atom
+filters over a :class:`Block` or :class:`Frame`, and :class:`TrajectorySplitter` with its
 strategies (:class:`FrameIntervalStrategy`, :class:`TimeIntervalStrategy`,
 :class:`CustomStrategy`, the :class:`SplitStrategy` base).
 """
@@ -63,6 +64,7 @@ from molpy._core import (
     Element,
     Ellipsoid,
     ExtractedSubgraph,
+    Formula,
     Frame,
     FrameMeta,
     HalfSpace,
@@ -84,6 +86,7 @@ from molpy._core import (
     Refs,
     Region,
     RelationRef,
+    SelectError,
     Sphere,
     SphereUnion,
     Topology,
@@ -110,7 +113,7 @@ collections.abc.MutableMapping.register(FrameMeta)
 # molrec/tests/molrs_adapter.py:110-113
 collections.abc.Mapping.register(MetaDocument)
 
-from molpy.core.selector import AtomIndexSelector, ColumnSelector, MaskPredicate
+from molpy.core.selector import AtomIndexSelector, MaskPredicate, Selection
 from molpy.core.splitter import (
     CustomStrategy,
     FrameIntervalStrategy,
@@ -140,6 +143,7 @@ __all__ = [
     "Element",
     "Ellipsoid",
     "ExtractedSubgraph",
+    "Formula",
     "Frame",
     "FrameMeta",
     "HalfSpace",
@@ -161,6 +165,8 @@ __all__ = [
     "Refs",
     "Region",
     "RelationRef",
+    "SelectError",
+    "Selection",
     "Sphere",
     "SphereUnion",
     "Topology",
@@ -177,7 +183,6 @@ __all__ = [
     "keys",
     "schema",
     "AtomIndexSelector",
-    "ColumnSelector",
     "CustomStrategy",
     "FrameIntervalStrategy",
     "MaskPredicate",

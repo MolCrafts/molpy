@@ -429,6 +429,34 @@ impl Block {
         })
     }
 
+    /// A new standalone block with `top`'s columns over this one's
+    /// ([`Block::overlay`](molrs::core::Block::overlay)): every column of
+    /// this block that `top` lacks, plus every column of `top`, which wins a
+    /// column both carry. Columns keep this block's order, `top`'s new ones
+    /// following; each keeps its own validity, precision and target. The
+    /// structural shape is `top`'s when it has one, else this block's.
+    /// Neither block changes.
+    ///
+    /// # Errors
+    ///
+    /// Throws when the row counts differ, when both declare a structural
+    /// shape and the shapes differ, or if either handle has been
+    /// invalidated.
+    ///
+    /// # Example (JavaScript)
+    ///
+    /// ```js
+    /// const atoms = structure.overlay(coordinates); // coordinates' x/y/z win
+    /// ```
+    pub fn overlay(&self, top: &Block) -> Result<Block, JsValue> {
+        let top = top.with(RsBlock::clone)?;
+        let out = self.with(|b| {
+            b.overlay(&top)
+                .map_err(|e| JsValue::from_str(&e.to_string()))
+        })??;
+        Block::from_rs(out)
+    }
+
     // ---- column data ----
 
     /// Owned copy of column `key`. Numeric columns are the typed array
@@ -1162,5 +1190,34 @@ mod tests {
         b.set("x", col(Float64Array::from(&[0.0, 1.0][..])), None)
             .unwrap();
         assert!(b.validity("x").unwrap().is_none());
+    }
+
+    #[wasm_bindgen_test]
+    fn overlay_returns_a_new_block_with_the_tops_columns_winning() {
+        let mut below = block();
+        below
+            .set("x", col(Float64Array::from(&[0.0, 0.0][..])), None)
+            .unwrap();
+        below
+            .set("mass", col(Float64Array::from(&[12.0, 16.0][..])), None)
+            .unwrap();
+        let mut top = block();
+        top.set("x", col(Float64Array::from(&[1.5, 2.5][..])), None)
+            .unwrap();
+
+        let out = below.overlay(&top).unwrap();
+        assert_eq!(out.keys().unwrap(), vec!["x", "mass"]);
+        let x: JsValue = out.copy("x", None).unwrap().into();
+        assert_eq!(x.unchecked_into::<Float64Array>().to_vec(), vec![1.5, 2.5]);
+        // `below` is untouched.
+        let x: JsValue = below.copy("x", None).unwrap().into();
+        assert_eq!(x.unchecked_into::<Float64Array>().to_vec(), vec![0.0, 0.0]);
+
+        let mut short = block();
+        short
+            .set("x", col(Float64Array::from(&[1.0][..])), None)
+            .unwrap();
+        let text = err_text(below.overlay(&short).err().expect("row mismatch"));
+        assert!(text.contains("1 rows onto 2"), "{text}");
     }
 }

@@ -1295,6 +1295,44 @@ impl Element {
 const WILDCARD: &str = "*";
 
 impl Element {
+    /// Each atom's species, read from `atoms.atomic_number` (see
+    /// [`fill_atomic_numbers`](Self::fill_atomic_numbers) for a frame that
+    /// spells symbols).
+    ///
+    /// # Errors
+    ///
+    /// [`MolRsError::Validation`] when the frame has no `atoms` block, the
+    /// block has no numeric `atomic_number` column, or a row holds a number
+    /// that is no element (0, the wildcard, included).
+    pub fn species(frame: &Frame) -> Result<Vec<Element>, MolRsError> {
+        let atoms = frame
+            .get("atoms")
+            .ok_or_else(|| MolRsError::validation("frame has no 'atoms' block"))?;
+        let numbers = atoms
+            .get(keys::ATOMIC_NUMBER)
+            .and_then(crate::core::Column::to_numbers)
+            .ok_or_else(|| {
+                MolRsError::validation(format!(
+                    "species need an '{}' atom column (Element::fill_atomic_numbers)",
+                    keys::ATOMIC_NUMBER
+                ))
+            })?;
+        numbers
+            .iter()
+            .enumerate()
+            .map(|(row, &z)| {
+                (z.fract() == 0.0 && (1.0..=255.0).contains(&z))
+                    .then(|| Element::by_number(z as u8))
+                    .flatten()
+                    .ok_or_else(|| {
+                        MolRsError::validation(format!(
+                            "atoms row {row}: atomic number {z} is no element"
+                        ))
+                    })
+            })
+            .collect()
+    }
+
     /// Write `atoms.atomic_number` from the `atoms.element` symbols.
     ///
     /// molrs reads species only from [`keys::ATOMIC_NUMBER`]; a frame read
@@ -1574,6 +1612,21 @@ mod test_element {
             symbols,
             "the raw symbols are left as the file spelled them"
         );
+    }
+
+    #[test]
+    fn species_reads_atomic_numbers_and_refuses_the_wildcard() {
+        let frame = frame_with(keys::ATOMIC_NUMBER, vec![6 as Idx, 8, 26]);
+        assert_eq!(
+            Element::species(&frame).unwrap(),
+            [Element::C, Element::O, Element::Fe]
+        );
+        let wildcard = frame_with(keys::ATOMIC_NUMBER, vec![6 as Idx, 0]);
+        let msg = validation_message(Element::species(&wildcard).unwrap_err());
+        assert!(msg.contains("row 1: atomic number 0"), "{msg}");
+        let symbols = frame_with(keys::ELEMENT, vec!["C".to_string()]);
+        let msg = validation_message(Element::species(&symbols).unwrap_err());
+        assert!(msg.contains("fill_atomic_numbers"), "{msg}");
     }
 
     #[test]

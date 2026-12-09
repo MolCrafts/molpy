@@ -70,7 +70,7 @@ def test_a_slab_replaces_the_coordinate_range_selector():
 
 
 def test_a_selector_composes_with_a_region():
-    by_type = mp.core.ColumnSelector(1, column=mp.core.keys.TYPE_ID)
+    by_type = mp.core.Selection("type_id 1")
     picked = by_type & mp.core.Cuboid([0.0, 0.0, 0.0], [2.0] * 3)
     assert picked.mask(_block()).tolist() == [True, False, False, False]
 

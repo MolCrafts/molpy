@@ -43,7 +43,7 @@ pub use junction::Perceive;
 pub use junction::{
     JunctionError, JunctionReport, Patch, Retype, Retyped, Settle, update_junctions,
 };
-pub use lattice::{Lattice, LatticeError, Site};
+pub use lattice::{CELL_SITE_TOLERANCE, Lattice, LatticeError, Site};
 pub use occupancy::OccupancyMode;
 pub use orient::{AxisOrienter, OrientError, Orienter, SiteLink, SiteView};
 pub use place::{GrowthPlacer, ParentJoin, PlaceError, PlaceSite, Placer, SitePlacer};

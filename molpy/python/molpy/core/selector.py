@@ -1,30 +1,28 @@
-"""Selectors: boolean row masks over a :class:`~molpy.Block`.
+"""Selectors: boolean row masks over atoms.
 
-A selector picks rows by what a column holds (:class:`ColumnSelector`) or by
-their row position (:class:`AtomIndexSelector`). Selecting by *where* an atom
-is — a slab, a sphere, a shell — is a geometric region's job: every native
-region (``mp.core.Cuboid``, ``mp.core.Sphere``, ``mp.core.HalfSpace``, their
-``&`` / ``|`` / ``~`` compositions) has the same ``mask(block)`` surface, and a
-selector composes with one through ``&`` / ``|`` on either side.
+A :class:`Selection` picks atoms by an expression in the molrs selection
+language (``"res_name LIG"``, ``"within 5 of (res_name LIG) and not element
+H"``), parsed and evaluated in molrs, so the same text selects the same atoms
+in Python and in the browser. :class:`AtomIndexSelector` picks rows by their
+position. Every native region (``mp.core.Cuboid``, ``mp.core.Sphere``, …) has
+the same ``mask(block)`` surface, and a selector composes with one through
+``&`` / ``|`` on either side.
 """
 
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
-from molpy.core import keys
+from molpy import _core
 
 if TYPE_CHECKING:
-    from molpy.core import Block
+    from molpy.core import Block, Frame
 
 __all__ = [
     "AtomIndexSelector",
-    "ColumnSelector",
     "MaskPredicate",
+    "Selection",
 ]
-
-#: A scalar a column can be compared with.
-_Scalar = str | int | float | bool | np.generic
 
 
 class _Masks(Protocol):
@@ -62,74 +60,61 @@ class MaskPredicate(ABC):
         return _Or(other, self)
 
 
-def _column_name(column: "str | keys.Key") -> str:
-    """The plain column name of a ``str`` or a :class:`molpy.core.keys.Key`."""
-    if isinstance(column, keys.Key):
-        return column.key
-    if isinstance(column, str):
-        return column
-    raise TypeError(f"column must be a str or a keys.Key, got {type(column).__name__}")
+class Selection(MaskPredicate):
+    """Select atoms by an expression in the molrs selection language.
 
+    Column names are the frame's own (``name``, ``res_name``, ``res_id``,
+    ``chain``, ``mol_id``, ``charge``, ``x`` …):
 
-def _accepts(kind: str, value: _Scalar) -> bool:
-    """Whether ``value`` has the type a column of numpy dtype ``kind`` holds."""
-    if kind in "US":
-        return isinstance(value, (str, np.str_))
-    if kind == "b":
-        return isinstance(value, (bool, np.bool_))
-    if isinstance(value, (bool, np.bool_)):
-        return False
-    if kind in "iu":
-        return isinstance(value, (int, np.integer))
-    if kind == "f":
-        return isinstance(value, (int, float, np.integer, np.floating))
-    return False
+    - ``name CA CB``, ``res_name ALA GLY``: one of the listed values; ``*`` /
+      ``?`` are wildcards in a text value (``name C*``), quote to match
+      literally;
+    - ``res_id 1:10 15``: numbers, ``lo:hi`` inclusive; ``index 0:99``: row
+      positions; ``element C Cl``: species (from ``element`` or
+      ``atomic_number``, case-insensitive);
+    - ``charge < 0``, ``sqrt(x^2 + y^2) <= 3``, ``name == "CA"``:
+      comparisons of arithmetic;
+    - ``and``, ``or``, ``not``, parentheses, ``all``, ``none``;
+    - ``within 5 of <sel>`` (Å, minimum image in a periodic box),
+      ``bonded <sel>``, ``byres <sel>``, ``bymol <sel>``;
+    - ``$name``: a mask passed as ``named``.
 
-
-class ColumnSelector(MaskPredicate):
-    """Select rows whose ``column`` equals ``value``.
-
-    The column defaults to :data:`molpy.core.keys.ELEMENT`; pass another
-    ``keys`` constant for another column (``keys.TYPE`` for the string type
-    label, ``keys.TYPE_ID`` for the numeric one, ``keys.RES_NAME``, …).
-
-    The value must have the column's type: ``ColumnSelector(1,
-    column=keys.TYPE)`` on a string ``type`` column raises ``TypeError``
-    instead of silently selecting nothing. A missing column raises
-    ``KeyError``. A null cell never matches its stored fill value. Masks are
-    ordinary booleans, so negating a selector includes those unmatched rows.
+    A null cell never matches.
 
     Args:
-        value: The value to match (a string, integer, float or bool scalar).
-        column: The column to compare, a ``keys`` constant or its name.
+        expression: The selection text.
+
+    Raises:
+        SelectError: If the text does not parse or is no condition (its
+            ``span`` locates the offending part).
     """
 
-    def __init__(self, value: _Scalar, column: "str | keys.Key" = keys.ELEMENT) -> None:
-        if not isinstance(value, (str, int, float, bool, np.generic)):
-            raise TypeError(
-                f"ColumnSelector: value must be a scalar, got {type(value).__name__}"
-            )
-        self.value = value
-        self.column = _column_name(column)
+    def __init__(self, expression: str) -> None:
+        self._compiled = _core.Selection(expression)
 
-    def mask(self, block: "Block") -> np.ndarray:
-        if self.column not in block:
-            raise KeyError(
-                f"ColumnSelector: block has no '{self.column}' column "
-                f"(available: {list(block.keys())})"
-            )
-        data = block[self.column]
-        if not _accepts(data.dtype.kind, self.value):
-            raise TypeError(
-                f"ColumnSelector: column '{self.column}' holds {data.dtype}, "
-                f"not {type(self.value).__name__} ({self.value!r})"
-            )
-        matched = data == self.value
-        validity = block.validity(self.column)
-        return matched if validity is None else matched & validity
+    @property
+    def expression(self) -> str:
+        """The selection text."""
+        return self._compiled.text
+
+    def mask(
+        self, block: "Block | Frame", named: "dict[str, np.ndarray] | None" = None
+    ) -> np.ndarray:
+        """One flag per atom of ``block``.
+
+        Args:
+            block: A frame (its ``atoms`` block; ``bonds`` and the box feed
+                ``bonded`` / ``within``) or a block of atoms.
+            named: The boolean masks ``$name`` refers to.
+
+        Raises:
+            SelectError: If the expression cannot be evaluated on ``block``
+                (a missing column, a text value for a numeric column, …).
+        """
+        return self._compiled.mask(block, named)
 
     def __repr__(self) -> str:
-        return f"ColumnSelector({self.value!r}, column={self.column!r})"
+        return f"Selection({self.expression!r})"
 
 
 class AtomIndexSelector(MaskPredicate):

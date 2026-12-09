@@ -11,6 +11,10 @@
 //!   `fillSymbols` -- the explicit species conversions
 //!   (`molrs::core::Element`).
 //! - [`Box`] -- the periodic cell (Rust's `SimBox`), built from a [`Cell`].
+//! - [`SpaceGroup`] -- space-group operators; expands an asymmetric unit.
+//! - [`Selection`] / [`Formula`] -- the atom selection language (mask / values).
+//! - `cellWithBoundary` -- a cell's atoms with their copies on its faces,
+//!   edges and corners, as a crystal viewer draws them.
 //! - the regions -- the geometric solids and their composition.
 //! - [`TriMesh`] -- triangle surfaces.
 //! - [`NeighborList`] (self) / [`NeighborQuery`] (cross) -- neighbor search,
@@ -31,31 +35,64 @@
 //!
 //! [`FrameArenaCell`]: molrs_ffi::FrameArenaCell
 
-use wasm_bindgen::JsValue;
+use js_sys::{Function, Reflect};
+use wasm_bindgen::{JsCast, JsValue};
 
 use molrs_ffi::FfiError;
 
 pub(crate) mod block;
+pub(crate) mod boundary;
 pub(crate) mod element;
 pub(crate) mod frame;
+mod hierarchy;
+mod identity;
+mod image_pairs;
 pub(crate) mod mesh;
 pub(crate) mod nd_array;
 pub(crate) mod neighbors;
 pub(crate) mod region;
+pub(crate) mod replicate;
 pub(crate) mod schema;
+pub(crate) mod select;
 pub(crate) mod simbox;
+pub(crate) mod symmetry;
 pub(crate) mod topology;
 
 pub use block::Block;
+pub use boundary::cell_with_boundary;
 pub use element::{covalent_radius, fill_atomic_numbers, fill_symbols};
 pub use frame::Frame;
+pub use hierarchy::Hierarchy;
+pub use identity::{
+    Alignment, AppliedChangeset, Changeset, FrameChange, IdGraph, cell_change, frame_change,
+};
+pub use image_pairs::{ImagePairs, image_pairs, needs_images};
 pub use mesh::TriMesh;
 pub use nd_array::NDArray;
 pub use neighbors::{NeighborList, NeighborQuery, Neighbors};
 pub use region::*;
+pub use replicate::replicate_cell;
 pub use schema::*;
+pub use select::{Formula, Selection};
 pub use simbox::{Box, Cell};
+pub use symmetry::SpaceGroup;
 pub use topology::Topology;
+
+/// A second handle to `value`, from its `clone()`, if it has one.
+///
+/// Converting a JS value to a bound class (`TryFromJsValue`) moves the value
+/// out of that JS object and leaves the object unusable; converting this
+/// second handle instead leaves the caller's object owning its value.
+pub(crate) fn duplicate(value: &JsValue) -> Option<JsValue> {
+    if !value.is_object() {
+        return None;
+    }
+    let method = Reflect::get(value, &JsValue::from_str("clone"))
+        .ok()?
+        .dyn_into::<Function>()
+        .ok()?;
+    method.call0(value).ok()
+}
 
 /// Convert an [`FfiError`] into a [`JsValue`] string for propagation
 /// to JavaScript as a thrown exception.

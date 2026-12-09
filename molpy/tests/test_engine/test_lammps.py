@@ -206,3 +206,126 @@ def test_splice_matches_relaxed_coordinates_by_id():
 def test_splice_rejects_a_changed_atom_count():
     with pytest.raises(RuntimeError, match="atom count changed"):
         _splice_coords(_frame([1, 2], [0.0, 1.0]), _frame([1], [0.0]))
+
+
+def test_a_buckingham_force_field_with_long_range_coulomb_is_one_combined_style(
+    tmp_path,
+):
+    """``buck`` stating its one pair beside ``coul/long/pme`` is exported as
+    LAMMPS's ``buck/coul/long``, with PPPM for its reciprocal half."""
+    ff = _ct_forcefield(("buck", {"cutoff": 10.0}), ("coul/long/pme", {"cutoff": 10.0}))
+    paths = mp.engine.LammpsEngine(
+        config=_lmp(), check_executable=False
+    ).generate_inputs(_ct_dimer(), ff, tmp_path)
+    settings = paths["settings"].read_text(encoding="utf-8").splitlines()
+    script = paths["input"].read_text(encoding="utf-8").splitlines()
+    assert "pair_style buck/coul/long 10.000000 10.000000" in settings
+    assert "kspace_style pppm 1.0e-4" in script
+
+
+def test_the_long_range_solver_is_the_callers_to_choose(tmp_path):
+    """``kspace_style`` replaces the default PPPM line of a long-range deck."""
+    ff = _ct_forcefield(("buck", {"cutoff": 10.0}), ("coul/long/pme", {"cutoff": 10.0}))
+    paths = mp.engine.LammpsEngine(
+        config=_lmp(), check_executable=False
+    ).generate_inputs(_ct_dimer(), ff, tmp_path, kspace_style="ewald 1.0e-5")
+    script = paths["input"].read_text(encoding="utf-8").splitlines()
+    assert [line for line in script if line.startswith("kspace_style")] == [
+        "kspace_style ewald 1.0e-5"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("styles", "kw", "match"),
+    [
+        (
+            (
+                ("lj/cut", {"cutoff": 10.0, "mixing": "arithmetic"}),
+                ("coul/cut", {"cutoff": 10.0}),
+            ),
+            {"kspace_style": "ewald 1.0e-5"},
+            "not long-range",
+        ),
+        (
+            (("buck", {"cutoff": 10.0}), ("coul/long/pme", {"cutoff": 10.0})),
+            {"kspace_style": "ewald 1.0e-5", "pair_style": "buck/coul/long 10.0"},
+            "state its kspace_style in body",
+        ),
+        (
+            (("buck", {"cutoff": 10.0}), ("coul/long/pme", {"cutoff": 10.0})),
+            {"kspace_style": "ewald 1e-5\nrun 0"},
+            "one non-empty line",
+        ),
+        (
+            (("buck", {"cutoff": 10.0}), ("coul/long/pme", {"cutoff": 10.0})),
+            {"kspace_style": "  "},
+            "one non-empty line",
+        ),
+    ],
+)
+def test_a_long_range_solver_that_would_not_be_written_is_refused(
+    tmp_path, styles, kw, match
+):
+    """A stated ``kspace_style`` the deck would drop, or one that is not a
+    single line, is refused before any file is written."""
+    engine = mp.engine.LammpsEngine(config=_lmp(), check_executable=False)
+    with pytest.raises(ValueError, match=match):
+        engine.generate_inputs(
+            _ct_dimer(), _ct_forcefield(*styles), tmp_path / "deck", **kw
+        )
+    assert not (tmp_path / "deck").exists()
+
+
+@pytest.mark.parametrize(
+    ("units", "timestep", "tdamp"), [("real", "1", "100"), ("metal", "0.001", "0.1")]
+)
+def test_the_starter_run_steps_one_femtosecond_in_any_units(
+    tmp_path, units, timestep, tdamp
+):
+    """``timestep 1.0`` is 1 fs in ``real`` but 1 ps in ``metal``: the starter
+    body's timestep and thermostat damping are in the deck's own units."""
+    ff = _ct_forcefield(("lj/cut", {"cutoff": 10.0, "mixing": "arithmetic"}))
+    paths = mp.engine.LammpsEngine(
+        config=_lmp(), check_executable=False
+    ).generate_inputs(_ct_dimer(), ff, tmp_path, units=units)
+    script = paths["input"].read_text(encoding="utf-8").split("\n")
+    assert f"timestep        {timestep}" in script
+    assert f"fix             1 all nvt temp 300.0 300.0 {tdamp}" in script
+
+
+def test_minimize_and_md_take_the_callers_long_range_solver(tmp_path, monkeypatch):
+    """``minimize`` / ``md`` hand ``kspace_style`` to the deck they write, as
+    ``generate_inputs`` takes it, so a build whose PPPM fails can use Ewald."""
+    ff = _ct_forcefield(("buck", {"cutoff": 10.0}), ("coul/long/pme", {"cutoff": 10.0}))
+    lines = _minimize_deck(
+        tmp_path / "min", monkeypatch, ff, _ct_dimer(), kspace_style="ewald 1.0e-5"
+    )
+    assert "kspace_style ewald 1.0e-5" in lines
+
+    seen = {}
+
+    def run(script, *, workdir, **_kw):
+        seen["script"] = script.text
+        shutil.copy(workdir / "system.data", workdir / "relaxed.data")
+
+    engine = mp.engine.LammpsEngine(config=_lmp(), check_executable=False)
+    monkeypatch.setattr(engine, "run", run)
+    engine.md(_ct_dimer(), ff, kspace_style="ewald 1.0e-5", workdir=tmp_path / "md")
+    assert "kspace_style ewald 1.0e-5" in seen["script"].splitlines()
+
+
+def test_md_defaults_to_one_femtosecond_in_metal_units(tmp_path, monkeypatch):
+    """``md(units="metal")`` without a timestep steps 0.001 ps, not 1 ps."""
+    seen = {}
+
+    def run(script, *, workdir, **_kw):
+        seen["script"] = script.text
+        shutil.copy(workdir / "system.data", workdir / "relaxed.data")
+
+    engine = mp.engine.LammpsEngine(config=_lmp(), check_executable=False)
+    monkeypatch.setattr(engine, "run", run)
+    ff = _ct_forcefield(("lj/cut", {"cutoff": 10.0, "mixing": "arithmetic"}))
+    engine.md(_ct_dimer(), ff, ensemble="nvt", units="metal", workdir=tmp_path)
+    lines = seen["script"].splitlines()
+    assert "timestep 0.001" in lines
+    assert "fix integ all nvt temp 300 300 0.1" in lines
