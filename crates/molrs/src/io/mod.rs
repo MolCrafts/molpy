@@ -32,6 +32,7 @@
 //! | [`amber`] | AMBER prmtop, inpcrd, antechamber `.ac`, prep, frcmod |
 //! | [`gromacs`] | GROMACS `.top` / `.itp` |
 //! | [`openmm_xml`] | OpenMM force-field XML |
+//! | simulation inputs | [`lammps::LammpsInputWriter`], [`gromacs::GromacsMdpWriter`], [`openmm_script::OpenmmScriptWriter`]: a [`Simulation`](crate::simulation::Simulation) in one engine's spelling |
 //! | force-field XML | [`XmlForcefieldReader`] / [`XmlForcefieldWriter`] — every style of a force field as one element, in its declared units |
 //! | [`clpol`] | CL&Pol `alpha.ff`: `read_clpol_alpha` |
 //! | [`smiles`], [`cgsmiles`], `bigsmiles` | the SMILES, CGsmiles and (generative) BigSMILES line notations |
@@ -85,6 +86,7 @@ pub mod cp2k;
 mod csv;
 mod cube;
 pub mod dcd;
+mod edr;
 pub mod espresso;
 #[cfg(feature = "stream")]
 mod frame_encoding;
@@ -94,10 +96,16 @@ pub mod gromacs;
 pub mod lammps;
 pub mod mol2;
 #[cfg(feature = "ff")]
+pub mod openmm_script;
+mod openmm_state_data;
+#[cfg(feature = "ff")]
 pub mod openmm_xml;
 pub mod pdb;
 pub mod sdf;
+#[cfg(feature = "ff")]
+pub(crate) mod simulation_codec;
 mod stl;
+pub(crate) mod thermo;
 pub mod trr;
 pub mod vasp;
 #[cfg(feature = "ff")]
@@ -128,6 +136,7 @@ pub use cp2k::read_cp2k_input;
 pub use csv::{read_csv_block, write_csv_block};
 pub use cube::{CubeReader, read_cube, write_cube};
 pub use dcd::codec::{read_dcd, write_dcd};
+pub use edr::read_edr;
 pub use espresso::read_qe_input;
 #[cfg(feature = "stream")]
 pub use frame_encoding::{read_wire_frame, write_wire_frame};
@@ -143,6 +152,7 @@ pub use lammps::molecule::{
     write_lammps_molecule_json,
 };
 pub use mol2::codec::{read_mol2, write_mol2};
+pub use openmm_state_data::read_openmm_state_data;
 pub use pdb::codec::{read_pdb, write_pdb};
 pub use sdf::codec::read_sdf;
 pub use stl::read_stl;

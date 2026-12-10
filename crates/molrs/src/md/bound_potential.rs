@@ -258,6 +258,7 @@ impl Component for Mounted {
 mod tests {
     use super::*;
     use crate::md::{MD, VelocityVerlet};
+    use molrs::core::keys;
     use molrs::core::{Block, Cell, MetaValue};
     use ndarray::Array1;
     use std::sync::{Arc, Mutex};
@@ -382,7 +383,7 @@ mod tests {
         let mut frame = two_atoms(0.8);
         let mut md = md(Bond::new(UnitStyle::Real));
         md.run(&mut frame, 0).unwrap();
-        assert!((columns::meta_f64(&frame, "energy") - 16.0).abs() < 1e-9);
+        assert!((columns::meta_f64(&frame, keys::POTENTIAL_ENERGY) - 16.0).abs() < 1e-9);
         assert!((fx(&frame) + 80.0).abs() < 1e-9, "{}", fx(&frame));
         let Some(MetaValue::F64x6(w)) = frame.meta.get(columns::VIRIAL) else {
             panic!("a virial");
@@ -515,7 +516,7 @@ mod tests {
         md.run(&mut frame, 3).unwrap();
         assert!(frame.simbox.as_ref().unwrap().volume() > before);
         assert_eq!(seen.lock().unwrap().cells, [true, false, true, true]);
-        assert!(columns::meta_f64(&frame, "pressure") > 0.0);
+        assert!(columns::meta_f64(&frame, keys::PRESSURE) > 0.0);
     }
 
     /// A run has one evaluator: native kernels mounted afterwards replace the

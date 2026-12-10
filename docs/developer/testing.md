@@ -55,7 +55,7 @@ A test of the public API writes what a user writes: `import molpy as mp`,
 then `mp.<subsystem>.<Name>` (`mp.engine.LammpsEngine`, `mp.io.read_pdb`,
 `mp.Frame`). A broken export then fails the test that uses it. An internal
 helper is imported from its implementation module
-(`from molpy.engine.lammps import _splice_coords`). `tests/test_init.py`
+(`from molpy.engine.lammps import _with_masses`). `tests/test_init.py`
 checks that every name an `__all__` lists can be taken.
 
 For MolPy-specific code, two additional patterns are important:

@@ -285,8 +285,8 @@ pub(crate) fn add_force_terms(
             *dst += forces[3 * i + axis];
         }
     }
-    let total = meta_f64(frame, "energy") + energy;
-    set_meta_f64(frame, "energy", total);
+    let total = meta_f64(frame, keys::POTENTIAL_ENERGY) + energy;
+    set_meta_f64(frame, keys::POTENTIAL_ENERGY, total);
     match (virial, frame.meta.get(VIRIAL)) {
         (Some(w), Some(MetaValue::F64x6(held))) => {
             let sum: [F; 6] = std::array::from_fn(|k| held[k] + w.components[k]);

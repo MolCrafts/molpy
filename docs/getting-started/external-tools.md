@@ -109,13 +109,14 @@ typifiers and `Am1BccModel` under `molpy/tests/test_ff`. Offline recipes in the 
 ## MD engines (input decks and optional run)
 
 `molpy.engine` **writes** the inputs for LAMMPS, GROMACS and OpenMM from a
-typed frame and its force field (`generate_inputs`), with no binary
-installed. Launching a binary is optional; CP2K only runs an input you write:
+typed frame, its force field and a `mp.simulation.Simulation`
+(`generate_inputs`), with no binary installed. Running them (`simulate`,
+`run`) needs the program; CP2K only runs an input you write:
 
 | Engine | Generate (`generate_inputs`) | Run |
 |--------|------------------------------|-----|
-| `LammpsEngine` | input script, data file, force-field settings, init | `lmp` / `lmp_serial` / `lmp_mpi` on `PATH` |
-| `GromacsEngine` | `em.mdp`, `.gro`, `.top`, `nvt.mdp` | `gmx` on `PATH` |
+| `LammpsEngine` | input script, data file, force-field settings | `lmp` / `lmp_serial` / `lmp_mpi` on `PATH` |
+| `GromacsEngine` | `.gro`, `.top`, one `.mdp` per stage | `gmx` on `PATH` |
 | `OpenmmEngine` | `simulate.py`, PDB, force-field XML | Python with `openmm` importable |
 | `Cp2kEngine` | — (write the CP2K input yourself, as a `Script`) | `cp2k.psmp` on `PATH` |
 

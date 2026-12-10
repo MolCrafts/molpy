@@ -2,6 +2,7 @@
 //! `force`, and write the kinetic energy after the second half-step.
 
 use molrs::compute::Compute;
+use molrs::core::keys;
 use molrs::core::{Frame, UnitStyle};
 use molrs::op::F;
 
@@ -11,7 +12,7 @@ use super::error::MdError;
 use super::phase::Phase;
 use super::scratch::Scratch;
 
-/// Zeros `fx`/`fy`/`fz`, `meta["energy"]` and `meta["virial"]` so evaluators
+/// Zeros `fx`/`fy`/`fz`, `meta["potential_energy"]` and `meta["virial"]` so evaluators
 /// add into a known baseline.
 #[derive(Clone, Copy, Debug)]
 pub struct ZeroForces;
@@ -35,7 +36,7 @@ impl Component for ZeroForces {
             return Ok(());
         }
         columns::zero_force(frame)?;
-        columns::set_meta_f64(frame, "energy", 0.0);
+        columns::set_meta_f64(frame, keys::POTENTIAL_ENERGY, 0.0);
         frame
             .meta
             .insert(columns::VIRIAL, molrs::core::MetaValue::F64x6([0.0; 6]));
@@ -43,7 +44,7 @@ impl Component for ZeroForces {
     }
 }
 
-/// `½ Σ m v² · mvv2e` into `meta["kinetic"]`, after the second half-step —
+/// `½ Σ m v² · mvv2e` into `meta["kinetic_energy"]`, after the second half-step —
 /// the [`compute::KineticEnergy`](molrs::compute::KineticEnergy) sum with the
 /// run style's `mvv2e`, LAMMPS's `ke` thermo keyword.
 #[derive(Debug, Default)]
@@ -90,7 +91,7 @@ impl Component for KineticEnergy {
             })
             .map_err(|e| MdError::Invalid(e.to_string()))?
             .energy;
-        columns::set_meta_f64(frame, "kinetic", kinetic);
+        columns::set_meta_f64(frame, keys::KINETIC_ENERGY, kinetic);
         Ok(())
     }
 }

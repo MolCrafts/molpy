@@ -1,8 +1,8 @@
 //! # molrs
 //!
 //! Unified molecular simulation toolkit. A single crate whose sub-systems are
-//! modules. Five are always compiled — `op`, `core`, `perceive`, `depict`
-//! and `optimize` (whose force-field optimizers need `ff`) — and the rest are
+//! modules. Six are always compiled — `op`, `core`, `perceive`, `depict`,
+//! `simulation` and `optimize` (whose force-field optimizers need `ff`) — and the rest are
 //! feature-gated: `builder`, `io`, `compute`, `ff`, `md`, `smiles`,
 //! `conformer`, and `stream`.
 //!
@@ -115,6 +115,11 @@ pub mod depict;
 
 // Geometry optimization; always compiled (its module docs say what needs `ff`).
 pub mod optimize;
+
+// The simulation protocol: what to run (stages, their algorithms, one unit
+// system), independent of the engine that runs it. Data over `core` only;
+// the engine codecs that write it are `io`'s. Always compiled.
+pub mod simulation;
 
 /// In-process MD. `md::MD` walks the LAMMPS phase list. Integrators,
 /// evaluators, and fixes are components mounted on that list. Energy kernels

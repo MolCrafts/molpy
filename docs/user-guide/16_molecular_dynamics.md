@@ -90,7 +90,7 @@ sim.set_evaluator(mp.ff.potential.PairLjCut(0.238, 3.405, 8.5))  # kcal/mol, Å
 sim.set_thermostat(mp.md.FixLangevin(120.0, 200.0, seed=7))  # K, fs
 sim.run(frame, 200)
 
-print(sim.step, frame.meta["energy"], frame.meta["kinetic"])
+print(sim.step, frame.meta["potential_energy"], frame.meta["kinetic_energy"])
 ```
 
 `MaxwellBoltzmann` sets velocities as LAMMPS `velocity all create` does: it
@@ -185,7 +185,7 @@ n_atoms = frame["atoms"].n_rows
 drift = mp.compute.EnergyDrift(n_atoms).accumulator()
 for _ in range(20):
     nve.run(frame, 10)
-    total = frame.meta["energy"] + frame.meta["kinetic"]
+    total = frame.meta["potential_energy"] + frame.meta["kinetic_energy"]
     drift.push(time=nve.step * 2.0, energy=total)  # fs, kcal/mol
 result = drift.finish()
 print(result.drift, result.rms)  # kcal/mol per atom per fs, kcal/mol per atom

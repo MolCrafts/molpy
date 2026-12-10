@@ -1,21 +1,22 @@
 """GROMACS molecular dynamics engine.
 
 Wraps `GROMACS <https://www.gromacs.org>`_. :meth:`GromacsEngine.generate_inputs`
-writes a ready-to-run input set — coordinates (``.gro``), the whole topology
-(``.top``: directives, one ``[ moleculetype ]`` per molecule, ``[ system ]``
-and ``[ molecules ]``, from ``write_top_system``) and the energy-minimisation and
-NVT ``.mdp`` templates. :meth:`GromacsEngine.run` takes one ``.mdp`` as its
-input script and runs::
+writes the input set of a :class:`molpy.simulation.Simulation` — coordinates
+(``.gro``), the whole topology (``.top``: directives, one ``[ moleculetype ]``
+per molecule, ``[ system ]`` and ``[ molecules ]``) and one ``.mdp`` per stage
+(:class:`molpy.io.gromacs.GromacsMdpWriter`). :meth:`GromacsEngine.run`
+takes one ``.mdp`` as its input script and runs::
 
-    gmx grompp -f <mdp> -c <structure> -p <prefix>.top -o <stem>.tpr
+    gmx grompp -f <mdp> -c <structure> [-t <checkpoint>] -p <prefix>.top -o <stem>.tpr
     [launcher...] gmx mdrun -deffnm <stem>
 
 ``<structure>`` is ``<prefix>.gro`` for the first stage; a later stage starts
 from the structure the stage before it wrote (``mdrun -deffnm em`` writes
-``em.gro``), named by ``run(..., structure="em.gro")``::
+``em.gro``), and after a dynamics stage from its checkpoint too, which
+carries the velocities (``nvt.cpt``). :meth:`GromacsEngine.simulate` chains
+every stage that way and reads the last structure back::
 
-    engine.run(Script.from_path(paths["input"]), workdir=d)  # em.mdp
-    engine.run(Script.from_path(paths["nvt"]), workdir=d, structure="em.gro")
+    final = engine.simulate(frame, ff, simulation, workdir=d)
 
 Only ``mdrun`` runs under the launcher; ``grompp`` is a serial preprocessor.
 The executable, launcher, environment and time limit (per step) are the
@@ -32,31 +33,24 @@ Reference:
 
 from __future__ import annotations
 
-import math
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from molpy.io import write_gro
-from molpy.io.gromacs import GromacsTopForcefieldWriter
-
-from molpy.engine.engine import Engine
 from molpy.core import Element
-from molpy.engine.nonbonded import is_periodic, refuse_box_free
+from molpy.engine.engine import Engine
+from molpy.io import read_gro, write_gro
+from molpy.io.gromacs import GromacsMdpWriter, GromacsTopForcefieldWriter
+from molpy.simulation import Dynamics
 
 if TYPE_CHECKING:
     from molcfg import Config
     from molpy.core import Frame
     from molpy.ff.forcefield import ForceField
+    from molpy.simulation import Simulation
 
     from molpy.engine.script import Script
-
-#: The .mdp's cutoff (nm) and electrostatics where the force field states none.
-_DEFAULT_CUTOFF_NM = 1.2
-_DEFAULT_COULOMBTYPE = "PME"
-#: GROMACS's ``coulombtype`` for the force field's kind of Coulomb style.
-_COULOMBTYPE = {"long": "PME", "cut": "Cut-off"}
 
 
 class GromacsEngine(Engine):
@@ -69,11 +63,8 @@ class GromacsEngine(Engine):
 
     Example::
 
-        engine = GromacsEngine(check_executable=False)
-        paths = engine.generate_inputs(frame, ff, "./md")
-        engine.run(Script.from_path(paths["input"]), workdir="./md")
-        # NVT from the minimised structure EM wrote:
-        engine.run(Script.from_path(paths["nvt"]), workdir="./md", structure="em.gro")
+        engine = GromacsEngine()
+        final = engine.simulate(frame, ff, simulation, workdir="./md")
     """
 
     tool = "gromacs"
@@ -112,13 +103,14 @@ class GromacsEngine(Engine):
         *,
         workdir: str | Path | None = None,
         structure: str | Path | None = None,
+        checkpoint: str | Path | None = None,
         capture_output: bool = False,
         check: bool = True,
     ) -> subprocess.CompletedProcess[str]:
         """``grompp`` then ``mdrun`` the ``.mdp`` *scripts* starts with.
 
         As :meth:`Engine.run <molpy.engine.Engine.run>`, plus the structure
-        the stage starts from.
+        (and checkpoint) the stage starts from.
 
         Args:
             scripts: The ``.mdp`` (first) and any files written beside it.
@@ -128,6 +120,9 @@ class GromacsEngine(Engine):
                 run directory: ``None`` is ``<prefix>.gro`` (a first stage);
                 a later stage names the previous stage's output, e.g.
                 ``"em.gro"`` after ``em.mdp``.
+            checkpoint: The checkpoint ``grompp -t`` reads the velocities
+                from, relative to the run directory (``"nvt.cpt"`` after a
+                dynamics stage ``nvt``); ``None`` reads none.
             capture_output: Capture stdout/stderr.
             check: Raise :class:`molpy.tool.ToolError` on a non-zero exit.
 
@@ -142,6 +137,7 @@ class GromacsEngine(Engine):
             run_dir,
             input_file,
             structure=str(structure) if structure is not None else None,
+            checkpoint=str(checkpoint) if checkpoint is not None else None,
             capture_output=capture_output,
             check=check,
         )
@@ -159,6 +155,7 @@ class GromacsEngine(Engine):
             run_dir,
             input_file,
             structure=None,
+            checkpoint=None,
             capture_output=capture_output,
             check=check,
         )
@@ -169,13 +166,14 @@ class GromacsEngine(Engine):
         input_file: Path,
         *,
         structure: str | None,
+        checkpoint: str | None,
         capture_output: bool,
         check: bool,
     ) -> subprocess.CompletedProcess[str]:
         """Run ``grompp`` then ``mdrun`` for the ``.mdp`` *input_file*.
 
         ``grompp`` reads *structure* (``<prefix>.gro`` when ``None``) and
-        runs without the launcher; a failed ``mdrun`` carries the tail of
+        *checkpoint* (when given), and runs without the launcher; a failed ``mdrun`` carries the tail of
         ``<stem>.log``.
 
         Raises:
@@ -190,6 +188,7 @@ class GromacsEngine(Engine):
                 input_file.name,
                 "-c",
                 structure if structure is not None else f"{self.prefix}.gro",
+                *(["-t", checkpoint] if checkpoint is not None else []),
                 "-p",
                 f"{self.prefix}.top",
                 "-o",
@@ -219,30 +218,22 @@ class GromacsEngine(Engine):
         self,
         frame: Frame,
         forcefield: ForceField,
+        simulation: Simulation,
         output_dir: str | Path,
-        *,
-        temperature: float = 300.0,
-        coulombtype: str | None = None,
-        rcoulomb: float | None = None,
-        rvdw: float | None = None,
     ) -> dict[str, Path]:
-        """Write a ready-to-run GROMACS input set.
+        """Write the GROMACS input set that runs *simulation* on *frame*.
 
-        Files written (with the engine's ``prefix``, ``"system"`` by default):
-        ``system.gro`` (initial structure), ``system.top`` (the whole
-        topology: the force field's directives, one ``[ moleculetype ]`` per
-        molecule with each row's parameters, ``[ system ]`` and
-        ``[ molecules ]`` — what ``grompp -p`` reads), ``em.mdp``
-        (steepest-descent minimisation) and ``nvt.mdp`` (V-rescale NVT at
-        *temperature* K).
+        Files written (with the engine's ``prefix``, ``"system"`` by
+        default): ``system.gro`` (the initial structure), ``system.top``
+        (the whole topology, what ``grompp -p`` reads:
+        :meth:`molpy.io.gromacs.GromacsTopForcefieldWriter.write_system`)
+        and ``<stage>.mdp`` for every stage of *simulation*
+        (:class:`molpy.io.gromacs.GromacsMdpWriter`), its nonbonded
+        settings the force field's.
 
-        The ``.mdp`` nonbonded settings are the force field's own:
-        ``coulombtype`` is ``PME`` for a long-range Coulomb style
-        (``coul/long/pme``) and ``Cut-off`` for a truncated one, ``rcoulomb``
-        is its Coulomb style's ``cutoff`` and ``rvdw`` its other pair styles'
-        (each defaulting to the other when only one is stated), and
-        ``rlist`` the larger. Only what the force field leaves unstated falls
-        back to ``PME`` and 1.2 nm; the keyword arguments override.
+        What GROMACS cannot run — an algorithm it lacks, a frame without a
+        periodic box (its Verlet cutoff scheme simulates periodic systems
+        only) — is refused by name before any file is written.
 
         Args:
             frame: The typed structure (``Atomistic.to_frame()`` for a graph)
@@ -251,137 +242,107 @@ class GromacsEngine(Engine):
                 how the pair list knows them. Its atoms' ``mol_id`` splits it
                 into molecules, and its periodic box is the ``.gro`` box.
             forcefield: The force field the frame's types name.
+            simulation: What to run.
             output_dir: Directory for the files (created if absent).
-            temperature: Reference and initial-velocity temperature (K).
-            coulombtype: The ``.mdp`` ``coulombtype``; ``None`` is the force
-                field's.
-            rcoulomb: Coulomb cutoff (nm); ``None`` is the force field's.
-            rvdw: Van der Waals cutoff (nm); ``None`` is the force field's.
 
         Returns:
-            ``{"input", "gro", "top", "nvt"}`` mapped to the written paths:
-            ``"input"`` is ``em.mdp``, the first stage :meth:`run` takes, and
-            ``"nvt"`` the stage after it.
+            ``"gro"``, ``"top"`` and ``"<stage>.mdp"`` for every stage,
+            mapped to the written paths, and ``"input"``: the first stage's
+            ``.mdp``, the one :meth:`run` starts from ``<prefix>.gro``.
 
         Raises:
-            ValueError: If the frame has no periodic box, before any file is
-                written: GROMACS's Verlet cutoff scheme (its only one since
-                2020) simulates periodic systems only, so a vacuum system
-                needs a box larger than the molecule plus twice the cutoff.
+            molpy.ff.ir.NoEngineFormError: What GROMACS cannot state, by name.
+            ValueError: A value GROMACS cannot take, a topology the writer
+                refuses.
         """
-        if not is_periodic(frame):
-            raise refuse_box_free("GROMACS", "the Verlet cutoff scheme (pbc = xyz)")
         frame = frame.copy()
         Element.fill_symbols(frame)
         out = Path(output_dir)
+        # Every text is rendered before any file is written: a refusal
+        # leaves the directory as it was.
+        writer = GromacsMdpWriter()
+        mdps: dict[str, bytearray] = {}
+        for stage in simulation.stages:
+            mdps[f"{stage.name}.mdp"] = bytearray()
+            writer.write(
+                mdps[f"{stage.name}.mdp"], simulation, stage.name, forcefield, frame
+            )
+        top = bytearray()
+        GromacsTopForcefieldWriter().write_system(top, forcefield, frame)
         out.mkdir(parents=True, exist_ok=True)
-        paths = {
-            "input": out / "em.mdp",
-            "gro": out / f"{self.prefix}.gro",
-            "top": out / f"{self.prefix}.top",
-            "nvt": out / "nvt.mdp",
-        }
-        nonbonded = _nonbonded_mdp(forcefield, coulombtype, rcoulomb, rvdw)
+        paths = {"gro": out / f"{self.prefix}.gro", "top": out / f"{self.prefix}.top"}
         write_gro(paths["gro"], frame)
-        GromacsTopForcefieldWriter().write_system(paths["top"], forcefield, frame)
-        paths["input"].write_text(_EM_MDP.format(**nonbonded), encoding="utf-8")
-        paths["nvt"].write_text(
-            _NVT_MDP.format(temperature=temperature, **nonbonded), encoding="utf-8"
-        )
+        paths["top"].write_bytes(top)
+        for name, text in mdps.items():
+            paths[name] = out / name
+            paths[name].write_bytes(text)
+        paths["input"] = out / f"{simulation.stages[0].name}.mdp"
         self.logger.info(
             "inputs written",
             output_dir=str(out),
             files={key: path.name for key, path in paths.items()},
-            temperature=temperature,
-            mdp=nonbonded,
         )
         return paths
 
+    def simulate(
+        self,
+        frame: Frame,
+        forcefield: ForceField,
+        simulation: Simulation,
+        *,
+        workdir: str | Path | None = None,
+        capture_output: bool = False,
+    ) -> Frame:
+        """Run *simulation* on *frame* and return its final state.
 
-def _nonbonded_mdp(
-    forcefield: ForceField,
-    coulombtype: str | None,
-    rcoulomb: float | None,
-    rvdw: float | None,
-) -> dict[str, str | float]:
-    """The ``.mdp`` nonbonded settings: the overrides, else the force field's."""
-    stated = forcefield.nonbonded("nanometer")
-    coulomb_nm, vdw_nm = stated.coulomb_cutoff, stated.vdw_cutoff
-    if rcoulomb is None:
-        rcoulomb = next(
-            (r for r in (coulomb_nm, vdw_nm) if r is not None), _DEFAULT_CUTOFF_NM
-        )
-    if rvdw is None:
-        rvdw = next(
-            (r for r in (vdw_nm, coulomb_nm) if r is not None), _DEFAULT_CUTOFF_NM
-        )
-    for name, r in (("rcoulomb", rcoulomb), ("rvdw", rvdw)):
-        if not math.isfinite(r):
-            raise ValueError(
-                f"GROMACS: {name} would be {r} — the force field prices every pair, and "
-                "the Verlet cutoff scheme needs a finite cutoff. State one on the "
-                f"force field's pair styles, or pass {name}= (nm)."
+        Writes the input set (:meth:`generate_inputs`), then ``grompp`` +
+        ``mdrun`` every stage in order: the first from ``<prefix>.gro``,
+        each later one from the ``.gro`` the stage before it wrote, and
+        after a dynamics stage from its checkpoint too (an energy
+        minimisation writes none). The last stage's ``.gro`` is read back: a
+        copy of *frame* with its coordinates (by row) and box. *frame* is
+        not changed.
+
+        Args:
+            frame: The typed structure, as :meth:`generate_inputs` takes it.
+            forcefield: The force field its ``type`` labels name.
+            simulation: What to run.
+            workdir: The run directory; ``None`` is :attr:`workdir`, else a
+                new temporary directory.
+            capture_output: Capture GROMACS's stdout/stderr.
+
+        Returns:
+            The final state, a new :class:`~molpy.Frame`.
+
+        Raises:
+            molpy.ff.ir.NoEngineFormError: What GROMACS cannot state.
+            ToolError: A step failed, or the last stage wrote no ``.gro``;
+                the error carries the tail of its log.
+        """
+        run_dir = self._run_directory(workdir)
+        paths = self.generate_inputs(frame, forcefield, simulation, run_dir)
+        structure: str | None = None
+        checkpoint: str | None = None
+        for stage in simulation.stages:
+            mdp = paths[f"{stage.name}.mdp"]
+            self._grompp_mdrun(
+                run_dir,
+                mdp,
+                structure=structure,
+                checkpoint=checkpoint,
+                capture_output=capture_output,
+                check=True,
             )
-    if coulombtype is None:
-        coulombtype = _COULOMBTYPE.get(stated.coulomb or "", _DEFAULT_COULOMBTYPE)
-    return {
-        "coulombtype": coulombtype,
-        "rcoulomb": rcoulomb,
-        "rvdw": rvdw,
-        "rlist": max(rcoulomb, rvdw),
-    }
-
-
-_EM_MDP = """\
-; MolPy-generated energy minimisation
-integrator      = steep
-emtol           = 1000.0
-emstep          = 0.01
-nsteps          = 50000
-
-nstlist         = 10
-cutoff-scheme   = Verlet
-rlist           = {rlist:g}
-coulombtype     = {coulombtype}
-rcoulomb        = {rcoulomb:g}
-rvdw            = {rvdw:g}
-pbc             = xyz
-"""
-
-
-_NVT_MDP = """\
-; MolPy-generated NVT equilibration
-integrator      = md
-nsteps          = 50000
-dt              = 0.002
-
-nstxout         = 5000
-nstvout         = 5000
-nstenergy       = 5000
-nstlog          = 5000
-
-continuation    = no
-constraint_algorithm = lincs
-constraints     = h-bonds
-lincs_iter      = 1
-lincs_order     = 4
-
-cutoff-scheme   = Verlet
-nstlist         = 10
-rlist           = {rlist:g}
-coulombtype     = {coulombtype}
-rcoulomb        = {rcoulomb:g}
-rvdw            = {rvdw:g}
-
-tcoupl          = V-rescale
-tc-grps         = System
-tau_t           = 0.1
-ref_t           = {temperature}
-
-pcoupl          = no
-gen_vel         = yes
-gen_temp        = {temperature}
-gen_seed        = -1
-
-pbc             = xyz
-"""
+            structure = self._written(
+                run_dir / f"{stage.name}.gro", log=run_dir / f"{stage.name}.log"
+            ).name
+            checkpoint = (
+                self._written(
+                    run_dir / f"{stage.name}.cpt", log=run_dir / f"{stage.name}.log"
+                ).name
+                if isinstance(stage, Dynamics)
+                else None
+            )
+        self.logger.info("simulation finished", run_dir=str(run_dir))
+        final = read_gro(run_dir / f"{simulation.stages[-1].name}.gro")
+        return self._with_final_state(frame, final, by_id=False)

@@ -30,12 +30,15 @@ __all__ = [
     "CHAIN",
     "CHARGE",
     "CMAP_TYPE_LABELS",
+    "CONSERVED_ENERGY",
     "COORDS",
+    "DENSITY",
     "DIHEDRAL_TYPE_LABELS",
     "DIPOLE",
     "DST_PORT",
     "ELEMENT",
     "ENDPOINTS",
+    "ENTHALPY",
     "EQUIV_CLASS",
     "EXCLUDE_14",
     "FORCES",
@@ -57,6 +60,7 @@ __all__ = [
     "IX",
     "IY",
     "IZ",
+    "KINETIC_ENERGY",
     "Key",
     "LAMMPS_COEFFS_TEXT",
     "LAMMPS_TYPE_MASSES",
@@ -70,6 +74,8 @@ __all__ = [
     "NAME",
     "OCCUPANCY",
     "PORTS",
+    "POTENTIAL_ENERGY",
+    "PRESSURE",
     "QUAT",
     "QUATI",
     "QUATJ",
@@ -80,16 +86,21 @@ __all__ = [
     "RES_NAME",
     "SPACE_GROUP",
     "SRC_PORT",
+    "STEP",
     "STEREO",
     "STYLE",
     "SYMMETRY_CLASS",
     "SYMOPS",
+    "TEMPERATURE",
     "TEMPLATE",
     "TEMPLATE_ATOM",
+    "TIME",
+    "TOTAL_ENERGY",
     "TYPE",
     "TYPE_ID",
     "UNITS",
     "VELOCITIES",
+    "VOLUME",
     "VSITE",
     "VX",
     "VY",
@@ -192,3 +203,16 @@ ISOTOPE: Key
 IS_AROMATIC: Key
 LAMMPS_TYPE_MASSES: Key
 STEREO: Key
+
+# Thermodynamic quantities: thermo-table columns and native MD frame meta.
+STEP: Key
+TIME: Key
+TEMPERATURE: Key
+POTENTIAL_ENERGY: Key
+KINETIC_ENERGY: Key
+TOTAL_ENERGY: Key
+CONSERVED_ENERGY: Key
+ENTHALPY: Key
+PRESSURE: Key
+VOLUME: Key
+DENSITY: Key

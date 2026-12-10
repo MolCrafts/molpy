@@ -20,7 +20,7 @@ use super::scratch::Scratch;
 
 /// One or more potential terms mounted as a single `force` component.
 ///
-/// Each term adds into the forces and `meta["energy"]` that the pre-force
+/// Each term adds into the forces and `meta["potential_energy"]` that the pre-force
 /// clear left at zero. The kernels' parameters are taken in the run's units
 /// style; a force field's compiled kernels state theirs with
 /// [`with_units`](Self::with_units), and the run then refuses another style.
@@ -218,6 +218,7 @@ mod tests {
     use super::super::neighbor_list::Neighbor;
     use super::*;
     use molrs::core::NeighborList;
+    use molrs::core::keys;
     use molrs::core::{Block, Cell, MetaValue, SimBox};
     use molrs::ff::compile::ExplicitTerms;
     use molrs::ff::ir::Params;
@@ -273,7 +274,7 @@ mod tests {
             _ => None,
         };
         (
-            columns::meta_f64(frame, "energy"),
+            columns::meta_f64(frame, keys::POTENTIAL_ENERGY),
             columns::read_force(frame).unwrap(),
             virial,
         )
@@ -392,7 +393,7 @@ mod tests {
             .launch(Phase::Neighbor, &mut state, &mut scratch)
             .unwrap();
         lj().launch(Phase::Force, &mut state, &mut scratch).unwrap();
-        let followed = columns::meta_f64(&state, "energy");
+        let followed = columns::meta_f64(&state, keys::POTENTIAL_ENERGY);
 
         let mut fresh = frame(&scaled, cubic(10.2, true));
         let (expected, _, _) = force(&mut fresh, Some(&mut neighbor(3.5, 0.5)), &mut lj());

@@ -57,6 +57,12 @@ XML, :class:`molpy.io.xml.XmlForcefieldReader` /
 maps a format onto the force-field IR (adopts the LAMMPS standard), units
 and factors included; each writer is the inverse.
 
+A :class:`molpy.simulation.Simulation` is written as an engine's input by
+:class:`molpy.io.lammps.LammpsInputWriter` (the input script),
+:class:`molpy.io.gromacs.GromacsMdpWriter` (one stage's ``.mdp``) and
+:class:`molpy.io.openmm_script.OpenmmScriptWriter` (the Python script); what
+the engine cannot run is refused by name before anything is written.
+
 A ``*.mrec`` scientific record is written by :func:`write_mrec` and read by
 :class:`molpy.io.mrec.MrecFile` (per section) and
 :class:`~molpy.io.mrec.MrecReader` (its trajectory, frame by frame). Those
@@ -91,6 +97,7 @@ from molpy._core import (
     read_cp2k_input,
     read_cube,
     read_dcd,
+    read_edr,
     read_gro,
     read_inpcrd,
     read_lammps_data,
@@ -99,6 +106,7 @@ from molpy._core import (
     read_lammps_molecule,
     read_lammps_molecule_json,
     read_mol2,
+    read_openmm_state_data,
     read_pdb,
     read_poscar,
     read_qe_input,
@@ -145,6 +153,7 @@ from molpy.io import (
     gromacs,
     lammps,
     mol2,
+    openmm_script,
     openmm_xml,
     pdb,
     sdf,
@@ -170,6 +179,7 @@ __all__ = [
     "gromacs",
     "lammps",
     "mol2",
+    "openmm_script",
     "openmm_xml",
     "pdb",
     "read_ac",
@@ -180,6 +190,7 @@ __all__ = [
     "read_cp2k_input",
     "read_cube",
     "read_dcd",
+    "read_edr",
     "read_gro",
     "read_inpcrd",
     "read_lammps_data",
@@ -188,6 +199,7 @@ __all__ = [
     "read_lammps_molecule",
     "read_lammps_molecule_json",
     "read_mol2",
+    "read_openmm_state_data",
     "read_pdb",
     "read_poscar",
     "read_qe_input",

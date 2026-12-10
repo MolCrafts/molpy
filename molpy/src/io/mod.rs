@@ -10,9 +10,11 @@
 //! | [`csv`]                 | a `Block` as CSV                                         |
 //! | [`clpol`]               | the CL&Pol `alpha.ff` polarisation table                 |
 //! | [`forcefield`]          | the force-field reader and writer classes                |
+//! | [`simulation_input`]    | the engine input writers of a `molpy.simulation.Simulation` |
 //! | [`frame_encoding`]      | a frame in the stream's wire encodings                   |
 //! | [`smiles`], [`cgsmiles`], [`bigsmiles`] | the SMILES, CGsmiles and BigSMILES line notations |
 //! | [`lammps_log`]          | LAMMPS log files                                         |
+//! | [`thermo`]              | engine thermo output as one `Block` (OpenMM, GROMACS)    |
 //! | [`lammps_bond_react`]   | LAMMPS `fix bond/react` templates                        |
 //! | [`mrec`]                | `*.mrec` scientific records                              |
 //!
@@ -35,10 +37,12 @@ mod lammps_log;
 #[cfg(feature = "fs")]
 pub mod mrec;
 mod multi_frame;
+mod simulation_input;
 pub(crate) mod smiles;
 mod source;
 mod stl;
 mod structure;
+mod thermo;
 
 use pyo3::prelude::*;
 
@@ -53,12 +57,14 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     csv::register(m)?;
     clpol::register(m)?;
     forcefield::register(m)?;
+    simulation_input::register(m)?;
     frame_encoding::register(m)?;
     smiles::register(m)?;
     cgsmiles::register(m)?;
     bigsmiles::register(m)?;
     lammps_bond_react::register(m)?;
     lammps_log::register(m)?;
+    thermo::register(m)?;
     #[cfg(feature = "fs")]
     {
         mrec::register_doors(m)?;

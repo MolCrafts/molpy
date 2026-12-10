@@ -127,6 +127,13 @@ pub fn encode_f64<W: Write>(w: &mut W, v: f64) -> io::Result<()> {
     w.write_all(&v.to_be_bytes())
 }
 
+/// Write a big-endian `i64` (an XDR hyper).
+#[inline]
+#[cfg(test)]
+pub fn encode_i64<W: Write>(w: &mut W, v: i64) -> io::Result<()> {
+    w.write_all(&v.to_be_bytes())
+}
+
 /// Write `bytes` as an XDR opaque block: the bytes followed by zero-padding to
 /// a 4-byte boundary.
 pub fn encode_opaque<W: Write>(w: &mut W, bytes: &[u8]) -> io::Result<()> {

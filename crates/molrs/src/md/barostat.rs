@@ -18,6 +18,7 @@
 //! The rescale does not conserve any energy; it relaxes the volume toward
 //! `P₀`. It is the equilibration coupling, not an NPT ensemble.
 
+use molrs::core::keys;
 use molrs::core::{Cell, Frame, MetaValue, SimBox, UnitStyle};
 use molrs::op::F;
 
@@ -26,9 +27,6 @@ use super::component::{Barostat, Component};
 use super::error::MdError;
 use super::phase::Phase;
 use super::scratch::Scratch;
-
-/// `meta` key of the step's pressure, in the run's pressure unit.
-pub(crate) const PRESSURE: &str = "pressure";
 
 /// Isotropic Berendsen barostat.
 #[derive(Clone, Copy, Debug)]
@@ -123,7 +121,7 @@ impl Component for BerendsenBarostat {
         };
         let kinetic = frame
             .meta
-            .get("kinetic")
+            .get(keys::KINETIC_ENERGY)
             .and_then(MetaValue::as_f64)
             .ok_or_else(|| MdError::Invalid("press_berendsen ran before the kinetic sum".into()))?;
         let simbox = frame.simbox.as_ref().ok_or_else(|| {
@@ -159,7 +157,7 @@ impl Component for BerendsenBarostat {
         }
         columns::write_pos(frame, &pos)?;
         frame.simbox = Some(scaled);
-        columns::set_meta_f64(frame, PRESSURE, pressure);
+        columns::set_meta_f64(frame, keys::PRESSURE, pressure);
         Ok(())
     }
 }
@@ -188,7 +186,7 @@ mod tests {
         let mut frame = Frame::new();
         frame.insert("atoms", atoms);
         frame.simbox = Some(SimBox::new(Cell::Lengths([10.0; 3]), [-5.0; 3], [true; 3]).unwrap());
-        columns::set_meta_f64(&mut frame, "kinetic", kinetic);
+        columns::set_meta_f64(&mut frame, keys::KINETIC_ENERGY, kinetic);
         frame
             .meta
             .insert(VIRIAL, MetaValue::F64x6([w_xx, 0.0, 0.0, 0.0, 0.0, 0.0]));
@@ -221,7 +219,7 @@ mod tests {
         }
         let x = read_pos(&frame).unwrap()[[0, 0]];
         assert!((x - 3.009_967).abs() < 1e-6, "{x}");
-        assert!((columns::meta_f64(&frame, PRESSURE) - 0.2).abs() < 1e-12);
+        assert!((columns::meta_f64(&frame, keys::PRESSURE) - 0.2).abs() < 1e-12);
     }
 
     /// The compressed bond of `evaluator.rs` at rest: W_xx = 48, P = 0.016.

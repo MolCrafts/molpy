@@ -10,6 +10,7 @@ import json
 
 import molpy as mp
 import numpy as np
+import pytest
 
 _LOG = """\
 LAMMPS (1 Jan 2026)
@@ -117,6 +118,11 @@ def test_missing_file_is_file_not_found(tmp_path):
         mp.io.read_lammps_log(tmp_path / "nope.log")
 
 
+def test_a_style_the_reader_cannot_read_is_a_value_error():
+    with pytest.raises(ValueError, match="thermo style `yaml`"):
+        mp.io.read_lammps_log(mp.io.Text(_LOG), "yaml")
+
+
 def test_a_path_and_its_content_read_alike(tmp_path):
     path = tmp_path / "log.lammps"
     path.write_text(_LOG, encoding="utf-8")
@@ -136,3 +142,25 @@ def test_is_lammps_log_keys_on_the_run_the_reader_parses():
     banner_only = "LAMMPS (1 Jan 2026)\nERROR: Unknown command\n"
     assert not mp.io.lammps.is_lammps_log(banner_only)
     assert len(mp.io.read_lammps_log(mp.io.Text(banner_only)).runs) == 0
+
+
+def test_a_run_reads_its_thermo_block_under_the_thermo_keys():
+    run = mp.io.read_lammps_log(mp.io.Text(_LOG)).runs[0]
+    assert run.units == "real"
+    block = run.thermo_block("openmm")
+    assert isinstance(block, mp.Block)
+    assert list(block.keys()) == [
+        mp.core.keys.STEP,
+        mp.core.keys.TEMPERATURE,
+        mp.core.keys.POTENTIAL_ENERGY,
+    ]
+    assert block["step"].dtype == np.int64
+    np.testing.assert_array_equal(block["step"], [0, 10])
+    # kcal/mol -> kJ/mol
+    np.testing.assert_allclose(block["potential_energy"], [-6.276, -7.1128])
+
+
+def test_units_the_thermo_block_cannot_be_read_in_are_a_value_error():
+    run = mp.io.read_lammps_log(mp.io.Text(_LOG)).runs[0]
+    with pytest.raises(ValueError, match="echoes `units real`"):
+        run.thermo_block("real", deck_units="metal")

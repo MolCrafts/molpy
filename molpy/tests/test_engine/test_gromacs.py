@@ -1,145 +1,89 @@
-"""``GromacsEngine.generate_inputs``: gro + the whole topology, plus the two
-mdp files, and ``grompp`` accepting them when GROMACS is installed."""
+"""``GromacsEngine``: one ``.mdp`` per stage, and the stages chained.
 
-import shutil
+What an ``.mdp`` says is molrs's (the writer's own tests); these check what
+the engine composes: the files and their names, nothing written on a
+refusal, the ``grompp`` / ``mdrun`` commands, each stage started from the
+previous one's structure (and, after dynamics, its checkpoint), and the last
+structure read back.
+"""
+
+from __future__ import annotations
+
 import subprocess
+from pathlib import Path
 
+import numpy as np
 import pytest
 
 import molpy as mp
+from molpy.ff import ir
+from tests.conftest import capture
 
-#: The GROMACS driver to check the written inputs with, if one is installed.
-GMX = shutil.which("gmx") or shutil.which("gmx_d")
+
+def _gmx(**settings) -> mp.engine.GromacsEngine:
+    config = mp.config.load_config({"engine": {"gromacs": settings}})
+    return mp.engine.GromacsEngine(config=config, check_executable=False)
 
 
-@pytest.fixture
-def system(water, tip3p):
-    """The water with its H-O-H angle typed and its special pairs: a whole
-    topology for GROMACS.
+def _three_stages() -> mp.simulation.Simulation:
+    """Minimise, then two dynamics stages: the chain's three cases."""
 
-    GROMACS excludes every pair within three bonds (nrexcl 3); the topology
-    writer checks that against the frame's special pairs (``pairs``), so a
-    typed system carries them.
-    """
-    o, h1, h2 = list(water.atoms)
-    (ow,) = [t for t in tip3p.get_styles("atom")[0].get_types() if t.name == "OW"]
-    (hw,) = [t for t in tip3p.get_styles("atom")[0].get_types() if t.name == "HW"]
-    tip3p.def_style("angle", "harmonic").def_type(
-        "HW-OW-HW", hw, ow, hw, k=55.0, theta0=104.52
+    def bath(name: str) -> mp.simulation.Dynamics:
+        return mp.simulation.Dynamics(
+            name,
+            100,
+            1.0,
+            thermostat=mp.simulation.Thermostat.Langevin(
+                temperature=300.0, friction=0.01, seed=42
+            ),
+        )
+
+    return mp.simulation.Simulation(
+        "real",
+        [
+            mp.simulation.Minimize(
+                "em", "steepest-descent", mp.simulation.ForceTolerance.MaxAtom(10.0), 50
+            ),
+            bath("nvt"),
+            bath("prod"),
+        ],
     )
-    water.add_angle(h1, o, h2, type="HW-OW-HW")
-    water.generate_topology(gen_angle=False, gen_dihedral=False)
-    frame = water.to_frame()
-    frame.box = mp.Box(mp.core.Cell.lengths([30.0] * 3))
-    return frame, tip3p
 
 
-def test_writes_coordinates_topology_and_mdps(tmp_path, system):
-    frame, ff = system
+def test_writes_the_structure_the_topology_and_an_mdp_per_stage(
+    tmp_path, system, tip3p
+):
+    simulation = _three_stages()
     engine = mp.engine.GromacsEngine(prefix="w", check_executable=False)
-    paths = engine.generate_inputs(frame, ff, tmp_path, temperature=280.0)
+    paths = engine.generate_inputs(system, tip3p, simulation, tmp_path)
     assert {key: p.name for key, p in paths.items()} == {
         "input": "em.mdp",
         "gro": "w.gro",
         "top": "w.top",
-        "nvt": "nvt.mdp",
+        "em.mdp": "em.mdp",
+        "nvt.mdp": "nvt.mdp",
+        "prod.mdp": "prod.mdp",
     }
-    assert all(p.exists() for p in paths.values())
+    for stage in ("em", "nvt", "prod"):
+        assert paths[f"{stage}.mdp"].read_text(encoding="utf-8") == capture(
+            mp.io.gromacs.GromacsMdpWriter().write, simulation, stage, tip3p, system
+        )
     assert paths["gro"].read_text(encoding="utf-8").splitlines()[1].strip() == "3"
     top = paths["top"].read_text(encoding="utf-8")
-    # A whole topology: directives, the molecule, and the system's molecules.
-    for directive in ("[ defaults ]", "[ moleculetype ]", "[ atoms ]", "[ angles ]"):
+    for directive in ("[ moleculetype ]", "[ angles ]", "[ molecules ]"):
         assert directive in top
-    assert "[ system ]" in top
-    assert "[ molecules ]" in top
-    assert "integrator      = steep" in paths["input"].read_text(encoding="utf-8")
-    assert "ref_t           = 280.0" in paths["nvt"].read_text(encoding="utf-8")
 
 
-def _mdp(path) -> dict[str, str]:
-    """The ``key = value`` settings of an ``.mdp`` file."""
-    return {
-        key.strip(): value.strip()
-        for key, _, value in (
-            line.partition("=")
-            for line in path.read_text(encoding="utf-8").splitlines()
-            if "=" in line and not line.startswith(";")
-        )
-    }
-
-
-def _nonbonded(mdp: dict[str, str]) -> dict[str, str]:
-    return {k: mdp[k] for k in ("coulombtype", "rcoulomb", "rvdw", "rlist")}
-
-
-def test_mdp_nonbonded_settings_are_the_force_fields(tmp_path, system):
-    """A 10 Å lj/cut + 9 Å coul/cut force field runs cut-off Coulomb at
-    0.9 nm and van der Waals at 1.0 nm, in both stages."""
-    frame, ff = system
-    ff.get_style("pair", "lj/cut").set(cutoff=10.0)
-    ff.def_style("pair", "coul/cut", {"cutoff": 9.0})
-    paths = mp.engine.GromacsEngine(check_executable=False).generate_inputs(
-        frame, ff, tmp_path
-    )
-    for stage in ("input", "nvt"):
-        assert _nonbonded(_mdp(paths[stage])) == {
-            "coulombtype": "Cut-off",
-            "rcoulomb": "0.9",
-            "rvdw": "1",
-            "rlist": "1",
-        }
-
-
-def test_a_single_stated_cutoff_is_both(tmp_path, system):
-    frame, ff = system
-    ff.get_style("pair", "lj/cut").set(cutoff=11.0)
-    ff.def_style("pair", "coul/cut")
-    paths = mp.engine.GromacsEngine(check_executable=False).generate_inputs(
-        frame, ff, tmp_path
-    )
-    assert _nonbonded(_mdp(paths["input"])) == {
-        "coulombtype": "Cut-off",
-        "rcoulomb": "1.1",
-        "rvdw": "1.1",
-        "rlist": "1.1",
-    }
-
-
-def test_unstated_settings_fall_back_and_overrides_win(tmp_path, system):
-    frame, ff = system  # lj/cut with no cutoff, no Coulomb style
-    engine = mp.engine.GromacsEngine(check_executable=False)
-    paths = engine.generate_inputs(frame, ff, tmp_path / "default")
-    assert _nonbonded(_mdp(paths["input"])) == {
-        "coulombtype": "PME",
-        "rcoulomb": "1.2",
-        "rvdw": "1.2",
-        "rlist": "1.2",
-    }
-    paths = engine.generate_inputs(
-        frame, ff, tmp_path / "override", coulombtype="Reaction-Field", rvdw=1.0
-    )
-    assert _nonbonded(_mdp(paths["nvt"])) == {
-        "coulombtype": "Reaction-Field",
-        "rcoulomb": "1.2",
-        "rvdw": "1",
-        "rlist": "1.2",
-    }
-
-
-def test_a_box_free_frame_is_refused_before_any_file(tmp_path, system):
-    """GROMACS's Verlet scheme is periodic only: no zero box with pbc = xyz."""
-    frame, ff = system
-    frame.box = None
-    with pytest.raises(ValueError, match="GROMACS.*needs a periodic box"):
-        mp.engine.GromacsEngine(check_executable=False).generate_inputs(
-            frame, ff, tmp_path / "out"
-        )
+def test_a_box_free_frame_is_refused_before_any_file(tmp_path, system, tip3p, bath):
+    """GROMACS's Verlet scheme is periodic only."""
+    system.box = None
+    with pytest.raises(ir.NoEngineFormError) as refused:
+        _gmx().generate_inputs(system, tip3p, bath, tmp_path / "out")
+    assert (refused.value.engine, refused.value.category) == ("GROMACS", "box")
     assert not (tmp_path / "out").exists()
 
 
-def test_run_grompps_then_mdruns_the_input_mdp(tmp_path, system, monkeypatch):
-    import subprocess
-
+def test_run_grompps_then_mdruns_the_input_mdp(tmp_path, system, tip3p, monkeypatch):
     calls = []
 
     def fake_run(cmd, **kwargs):
@@ -147,93 +91,84 @@ def test_run_grompps_then_mdruns_the_input_mdp(tmp_path, system, monkeypatch):
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    config = mp.config.load_config(
-        {"engine": {"gromacs": {"launcher": ["mpirun", "-np", "4"]}}}
-    )
-    engine = mp.engine.GromacsEngine(config=config, check_executable=False)
-    paths = engine.generate_inputs(*system, tmp_path)
+    engine = _gmx(launcher=["mpirun", "-np", "4"])
+    paths = engine.generate_inputs(system, tip3p, _three_stages(), tmp_path)
     engine.run(mp.engine.Script.from_path(paths["input"]), workdir=tmp_path)
     assert calls == [
-        [
-            "gmx",
-            "grompp",
-            "-f",
-            "em.mdp",
-            "-c",
-            "system.gro",
-            "-p",
-            "system.top",
-            "-o",
-            "em.tpr",
-        ],
+        ["gmx", "grompp", "-f", "em.mdp", "-c", "system.gro"]
+        + ["-p", "system.top", "-o", "em.tpr"],
         ["mpirun", "-np", "4", "gmx", "mdrun", "-deffnm", "em"],
     ]
 
 
-def test_a_later_stage_starts_from_the_previous_stages_output(
-    tmp_path, system, monkeypatch
-):
-    """NVT after EM grompp's the minimised em.gro, not the initial gro."""
+def _fake_gromacs(system: mp.Frame, calls: list[list[str]], box: mp.Box):
+    """``subprocess.run`` as GROMACS: ``mdrun -deffnm <stem>`` writes
+    ``<stem>.gro`` (the atoms moved 0.1 Å per stage, in *box*), and a
+    checkpoint unless the stage minimises."""
 
-    calls = []
-
-    def fake_run(cmd, **kwargs):
+    def run(cmd, *, cwd, **_):
         calls.append(cmd)
+        if cmd[1] == "mdrun":
+            stem = cmd[-1]
+            moved = system.copy()
+            moved["atoms"]["x"] = moved["atoms"]["x"] + 0.1 * (
+                sum(c[1] == "mdrun" for c in calls)
+            )
+            moved.box = box
+            mp.io.write_gro(Path(cwd) / f"{stem}.gro", moved)
+            mdp = (Path(cwd) / f"{stem}.mdp").read_text(encoding="utf-8")
+            if "= steep" not in mdp:
+                (Path(cwd) / f"{stem}.cpt").write_bytes(b"checkpoint")
         return subprocess.CompletedProcess(cmd, 0)
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    engine = mp.engine.GromacsEngine(check_executable=False)
-    paths = engine.generate_inputs(*system, tmp_path)
-    engine.run(mp.engine.Script.from_path(paths["input"]), workdir=tmp_path)
-    engine.run(
-        mp.engine.Script.from_path(paths["nvt"]), workdir=tmp_path, structure="em.gro"
-    )
+    return run
+
+
+def test_simulate_starts_each_stage_from_the_one_before(
+    tmp_path, system, tip3p, monkeypatch
+):
+    """A stage after a minimisation reads its structure only (EM writes no
+    checkpoint); a stage after dynamics reads its checkpoint too, which
+    carries the velocities."""
+    calls: list[list[str]] = []
+    box = mp.Box(mp.core.Cell.lengths([31.0] * 3))
+    monkeypatch.setattr(subprocess, "run", _fake_gromacs(system, calls, box))
+    before = np.array(system["atoms"]["x"])
+    final = _gmx().simulate(system, tip3p, _three_stages(), workdir=tmp_path)
+
     grompps = [cmd for cmd in calls if cmd[1] == "grompp"]
-    assert [cmd[cmd.index("-c") + 1] for cmd in grompps] == ["system.gro", "em.gro"]
-    assert [cmd[cmd.index("-o") + 1] for cmd in grompps] == ["em.tpr", "nvt.tpr"]
-    assert calls[-1] == ["gmx", "mdrun", "-deffnm", "nvt"]
+    assert [cmd[cmd.index("-f") + 1] for cmd in grompps] == [
+        "em.mdp",
+        "nvt.mdp",
+        "prod.mdp",
+    ]
+    assert [cmd[cmd.index("-c") + 1] for cmd in grompps] == [
+        "system.gro",
+        "em.gro",
+        "nvt.gro",
+    ]
+    assert [cmd[cmd.index("-t") + 1] if "-t" in cmd else None for cmd in grompps] == [
+        None,
+        None,
+        "nvt.cpt",
+    ]
+    # The last stage's structure, three stages of 0.1 Å each, in its box.
+    np.testing.assert_allclose(final["atoms"]["x"], before + 0.3, atol=1e-3)
+    np.testing.assert_allclose(final.box.matrix, box.matrix, atol=1e-3)
+    assert list(final["atoms"]["type"]) == ["OW", "HW", "HW"]
+    np.testing.assert_array_equal(system["atoms"]["x"], before)
 
 
-def test_grompp_accepts_the_generated_inputs(tmp_path, system):
-    paths = mp.engine.GromacsEngine(check_executable=False).generate_inputs(
-        *system, tmp_path
-    )
-    top = paths["top"].read_text(encoding="utf-8")
-    assert "[ moleculetype ]" in top
-    assert "[ molecules ]" in top
-    if GMX is None:
-        return
-    done = subprocess.run(
-        [
-            GMX,
-            "grompp",
-            "-f",
-            "em.mdp",
-            "-c",
-            "system.gro",
-            "-p",
-            "system.top",
-            "-o",
-            "em.tpr",
-        ],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
-    assert done.returncode == 0, done.stderr[-2000:]
-    assert (tmp_path / "em.tpr").is_file()
+def test_a_dynamics_stage_that_leaves_no_checkpoint_raises(
+    tmp_path, system, tip3p, bath, monkeypatch
+):
+    def run(cmd, *, cwd, **_):
+        if cmd[1] == "mdrun":
+            mp.io.write_gro(Path(cwd) / "nvt.gro", system)
+            (Path(cwd) / "nvt.log").write_text("Fatal error: disk full\n", "utf-8")
+        return subprocess.CompletedProcess(cmd, 0)
 
-
-def test_an_infinite_cutoff_is_refused_unless_overridden(tmp_path, system):
-    """GROMACS's Verlet scheme needs a finite cutoff: a field that prices every
-    pair is refused by name, and an explicit ``rvdw`` / ``rcoulomb`` writes."""
-    frame, ff = system
-    ff.get_style("pair", "lj/cut").set(cutoff=float("inf"))
-    engine = mp.engine.GromacsEngine(check_executable=False)
-    with pytest.raises(ValueError, match="finite cutoff"):
-        engine.generate_inputs(frame, ff, tmp_path / "refused")
-    paths = engine.generate_inputs(
-        frame, ff, tmp_path / "stated", rvdw=1.0, rcoulomb=1.0
-    )
-    assert "rvdw            = 1\n" in paths["input"].read_text(encoding="utf-8")
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(mp.tool.ToolError, match="disk full") as raised:
+        _gmx().simulate(system, tip3p, bath, workdir=tmp_path)
+    assert "nvt.cpt" in raised.value.reason

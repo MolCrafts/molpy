@@ -44,6 +44,8 @@ pub(crate) mod fields;
 pub(crate) mod forcefield_reader;
 #[cfg(feature = "ff")]
 pub(crate) mod forcefield_writer;
+#[cfg(feature = "ff")]
+pub(crate) mod input_writer;
 pub(crate) mod log;
 pub(crate) mod molecule;
 pub(crate) mod units;
@@ -59,6 +61,8 @@ pub use dump::{LammpsDumpIndexBuilder, LammpsDumpReader, LammpsDumpWriter};
 pub use forcefield_reader::{LAMMPS_CMAP_DIM, LAMMPS_CMAP_MAX, LammpsForcefieldReader};
 #[cfg(feature = "ff")]
 pub use forcefield_writer::LammpsForcefieldWriter;
+#[cfg(feature = "ff")]
+pub use input_writer::LammpsInputWriter;
 pub use log::{
     LammpsCpuUse, LammpsLoadBalance, LammpsLog, LammpsLogHeader, LammpsLoopTime, LammpsMemoryUsage,
     LammpsMinimization, LammpsNeighborStatistics, LammpsPerformance, LammpsRun, LammpsThermo,

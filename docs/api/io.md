@@ -13,9 +13,11 @@ example `mp.io.lammps.LammpsDumpReader(path)` and
 | Structure files | `read_pdb` / `write_pdb`, `read_mol2` / `write_mol2`, `read_gro` / `write_gro`, `read_xyz` / `write_xyz`, `read_lammps_data` / `write_lammps_data`, `read_cif` / `write_cif`, `read_cube` / `write_cube`, `read_xsf` / `write_xsf`, `read_poscar` / `write_poscar`, plus SDF, CHGCAR, STL and AMBER (`read_inpcrd`, `read_prmtop`, `read_ac`, `read_prep` / `write_prep`) readers |
 | Force fields | `mp.io.lammps.LammpsForcefieldReader` / `LammpsForcefieldWriter`; `mp.io.gromacs.GromacsTopForcefieldReader` / `GromacsTopForcefieldWriter`; corresponding classes in `amber`, `openmm_xml` and `xml` |
 | Trajectories | `<Format>Reader` / `<Format>Writer` in `pdb`, `gro`, `xyz`, `lammps`, `dcd`, `trr`, `xtc`, `cif` and `mol2`; `SdfReader` and `CubeReader` in `sdf` and `cube` |
+| Engine inputs | `mp.io.lammps.LammpsInputWriter`, `mp.io.gromacs.GromacsMdpWriter`, `mp.io.openmm_script.OpenmmScriptWriter`: a [`molpy.simulation.Simulation`](simulation.md) in one engine's spelling; what an engine cannot run exactly is refused as `molpy.ff.ir.NoEngineFormError` before anything is written |
 | SMILES and CGsmiles | `mp.io.smiles.read_smiles(text)`, `mp.io.cgsmiles.read_cgsmiles(text)` |
 | Scientific records | `mp.io.write_mrec(sink, frame=..., trajectory=..., forcefield=...)`, `mp.io.mrec.MrecFile(path)`, `mp.io.mrec.MrecReader(path)` |
 | Wire frames | `mp.io.read_wire_frame` / `mp.io.write_wire_frame` |
+| Thermo output | `LammpsRun.thermo_block(units)`, `mp.io.read_openmm_state_data(source, units)`, `mp.io.read_edr(source, units)`: a `Block`, a row per output step, each quantity under its `mp.core.keys` name (`step`, `temperature`, `potential_energy`, …) in the unit preset `units`, the engine's other columns under its own names |
 | Logs and metrics | `mp.io.read_lammps_log`; molpy's `lammps.LammpsLogMetricReader`, `mrec.MrecMetricReader` and `mlp_jsonl.MlpJsonlMetricReader` |
 
 The format-specific force-field classes use `read(source)` and
@@ -88,6 +90,20 @@ restored = mp.io.mrec.MrecFile(record).frame()
 ::: molpy.io.lammps.BondReactTemplate
 
 ::: molpy.io.write_lammps_bond_react_system
+
+### Engine inputs
+
+::: molpy.io.lammps.LammpsInputWriter
+
+::: molpy.io.gromacs.GromacsMdpWriter
+
+::: molpy.io.openmm_script.OpenmmScriptWriter
+
+### Thermo output
+
+::: molpy.io.read_openmm_state_data
+
+::: molpy.io.read_edr
 
 ### mrec (scientific records)
 

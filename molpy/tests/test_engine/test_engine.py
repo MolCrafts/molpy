@@ -380,31 +380,25 @@ def test_lammps_identity():
 
 
 # ---------------------------------------------------------------------------
-# One input-writer contract
+# One simulation contract
 # ---------------------------------------------------------------------------
 
 
-def test_every_deck_names_its_runnable_input(tmp_path, water, tip3p):
-    import molpy as mp
+ENGINES = (mp.engine.LammpsEngine, mp.engine.GromacsEngine, mp.engine.OpenmmEngine)
 
-    tip3p.get_style("pair", "lj/cut").set(cutoff=10.0)
-    tip3p.def_style("pair", "coul/cut", {"cutoff": 10.0})
-    o, h1, h2 = list(water.atoms)
-    ow = tip3p.get_style("atom", "full").get_type_by_name("OW")
-    hw = tip3p.get_style("atom", "full").get_type_by_name("HW")
-    tip3p.def_style("angle", "harmonic").def_type(
-        "HW-OW-HW", hw, ow, hw, k=55.0, theta0=104.52
+
+@pytest.mark.parametrize("engine_cls", ENGINES)
+def test_every_deck_names_its_runnable_input(tmp_path, system, tip3p, bath, engine_cls):
+    paths = engine_cls(check_executable=False).generate_inputs(
+        system, tip3p, bath, tmp_path
     )
-    water.add_angle(h1, o, h2, type="HW-OW-HW")
-    water.generate_topology(gen_angle=False, gen_dihedral=False)
-    frame = water.to_frame()
-    frame.box = mp.Box(mp.core.Cell.lengths([30.0] * 3))
-    for engine_cls in (
-        mp.engine.LammpsEngine,
-        mp.engine.GromacsEngine,
-        mp.engine.OpenmmEngine,
-    ):
-        out = tmp_path / engine_cls.tool
-        paths = engine_cls(check_executable=False).generate_inputs(frame, tip3p, out)
-        assert paths["input"].is_file()
-        assert paths["input"].parent == out
+    assert paths["input"].is_file()
+    assert paths["input"].parent == tmp_path
+
+
+def test_a_final_structure_of_other_atoms_is_refused(system):
+    engine = _lammps()
+    fewer = system.copy()
+    fewer["atoms"] = mp.Block({"x": [0.0], "y": [0.0], "z": [0.0], "id": [1]})
+    with pytest.raises(mp.tool.ToolError, match="holds 1 atoms, the simulated frame 3"):
+        engine._with_final_state(system, fewer, by_id=False)

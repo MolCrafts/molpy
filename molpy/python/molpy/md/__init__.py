@@ -22,7 +22,9 @@ is converted: a potential, force field or frame stating another style is
 refused. The neighbour list is the one
 :class:`molpy.core.NeighborList`: it knows only its cutoff, and the frame box
 supplies the periodicity. ``run`` writes the same frame: coordinates,
-velocities, forces, image flags, ``meta["energy"]`` and ``meta["kinetic"]``.
+velocities, forces, image flags, ``meta["potential_energy"]`` and
+``meta["kinetic_energy"]`` (:data:`molpy.core.keys.POTENTIAL_ENERGY`,
+:data:`molpy.core.keys.KINETIC_ENERGY`).
 The timestep lives on the run; mass and velocities live on the frame. A
 potential of your own, such as a neural network, is a
 :class:`molpy.ff.potential.Potential` mounted with :meth:`MD.set_evaluator`.
