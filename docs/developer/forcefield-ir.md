@@ -96,7 +96,7 @@ number, a `mixing` outside its choices) is `BadValue`.
 |---|---|---|---|
 | `harmonic` | k (θ − theta0)² | `k` (E/rad²), `theta0` (deg) | `angle_style harmonic` `K theta0` |
 | `charmm` | k (θ − theta0)² + k_ub (r₁₃ − r_ub)² | `k` (E/rad²), `theta0` (deg), `k_ub` (E/L²), `r_ub` (L) | `angle_style charmm` `K theta0 K_ub r_ub` |
-| `class2` | k2 Δ² + k3 Δ³ + k4 Δ⁴, Δ = θ − theta0 | `theta0` (deg), `k2`, `k3`, `k4` (E/radⁿ) | `angle_style class2` `theta0 K2 K3 K4`, its `bb` / `ba` lines written at zero (a non-zero cross term is refused: the IR has none) |
+| `class2` | k2 Δ² + k3 Δ³ + k4 Δ⁴, Δ = θ − theta0 | `theta0` (deg), `k2`, `k3`, `k4` (E/radⁿ) | `angle_style class2` `theta0 K2 K3 K4`, its `bb` / `ba` groups carry the bond-bond and bond-angle coefficients |
 | `mmff_angle`, `mmff_stbn` | MMFF94 bend / stretch-bend | per-instance `ka`, `theta0` (deg), `kba_*` | none |
 | `uff_angle` | UFF Fourier / order-n bend (RDKit) | per-instance `ka`, `order`, `c0..c2` (`theta0` kept as metadata, deg) | none |
 
@@ -110,7 +110,7 @@ number, a `mixing` outside its choices) is `BadValue`.
 | `multi/harmonic` | Σₙ₌₁⁵ aₙ cosⁿ⁻¹ φ | `a1..a5` (E) | `dihedral_style multi/harmonic` |
 | `nharmonic` | Σᵢ₌₁ᴺ aᵢ cosⁱ⁻¹ φ | `a1..aN` (E), contiguous, N ≥ 1 | `dihedral_style nharmonic` `N A1 … AN` |
 | `harmonic` | k [1 + sign cos(n φ)] | `k` (E), `sign` (±1), `periodicity` | `dihedral_style harmonic` `K d n` |
-| `class2` | Σₙ₌₁³ kₙ [1 − cos(n φ − phiₙ)] | `k1, phi1, k2, phi2, k3, phi3` (E, deg) | `dihedral_style class2` `K1 phi1 K2 phi2 K3 phi3`, its `mbt`/`ebt`/`at`/`aat`/`bb13` lines written at zero (a non-zero one is refused) |
+| `class2` | Σₙ₌₁³ kₙ [1 − cos(n φ − phiₙ)] | `k1, phi1, k2, phi2, k3, phi3` (E, deg) | `dihedral_style class2` `K1 phi1 K2 phi2 K3 phi3`, plus its `mbt`/`ebt`/`at`/`aat`/`bb13` coefficient groups |
 | `mmff_torsion` | ½[V1(1 + cos φ) + V2(1 − cos 2φ) + V3(1 + cos 3φ)] | per-instance `v1..v3` | none |
 | `uff_torsion` | V/2 [1 − cosTerm cos(n φ)] (RDKit) | per-instance `V`, `order`, `cosTerm` | none |
 
@@ -123,6 +123,36 @@ number, a `mixing` outside its choices) is `BadValue`.
 | `periodic` | k [1 + cos(n φ(I,J,K,L) − γ)] | `k` (E), `periodicity`, `phase` (deg) | AMBER's: K is the centre | `improper_style cvff` (one term, γ ∈ {0°, 180°}: `d = cos γ`) |
 | `mmff_oop` | ½·143.9325 koop χ², χ the Wilson angle of bond I→L to plane (I,J,K) | per-instance `koop` | I is the centre | none (geometry of `improper_style umbrella` / `fourier`) |
 | `uff_inversion` | K [c0 + c1 cos ω + c2 cos 2ω], ω of bond I→L to plane (I,J,K) | per-instance `K`, `c0..c2` | I is the centre | `improper_style fourier` |
+
+### LAMMPS class2 coefficient inventory
+
+The data reader retains each class2 row in source units. On its style,
+`get_type_by_source_id(id)` returns the row with that numeric LAMMPS type ID,
+including unused types. Its name is the file label when present. Its
+`params` contains `lammps_type_id`, the primary parameters and the fields of
+each supplied cross group. Field names join the keyword and field with an
+underscore, for example `ba_n1`. The order below is the on-disk order.
+
+| Parent | Section | Keyword | Fields |
+|---|---|---|---|
+| angle | BondBond | bb | m, r1, r2 |
+| angle | BondAngle | ba | n1, n2, r1, r2 |
+| dihedral | MiddleBondTorsion | mbt | a1, a2, a3, r2 |
+| dihedral | EndBondTorsion | ebt | b1, b2, b3, c1, c2, c3, r1, r3 |
+| dihedral | AngleTorsion | at | d1, d2, d3, e1, e2, e3, theta1, theta2 |
+| dihedral | AngleAngleTorsion | aat | m, theta1, theta2 |
+| dihedral | BondBond13 | bb13 | n, r1, r3 |
+| improper | AngleAngle | aa | k1, k2, k3, theta1, theta2, theta3 |
+
+The class2 improper primary row is `k, chi0`. Reference and phase angles are
+degrees and angular force constants are per radian. `write_data_coeffs` writes
+source IDs and round-trippable f64 values for the imported inventory. The
+combined `lj/class2/coul/long` style reads as `lj/class2` and
+`coul/long/pme` with the supplied cutoff, sixthpower LJ mixing and shift off.
+Supply the effective `cutoff`, `special_lj`, `special_coul` and `tail`
+from the input script. The frame's `lammps_coeffs_text` retains the data
+sections for inspection before these settings are known. Active cross terms,
+per-pair cutoffs and the class2 tail require a backend that prices them.
 
 ### Pair styles
 
@@ -552,7 +582,7 @@ The familiar chains are instances:
   harmonic ½k_h χ²), with chi0 the minimum nearest 0 and, back,
   γ = n·chi0 + 180°. The quartic terms differ by −k n⁴ δ⁴/24.
 - `dihedral class2`'s cross terms (`mbt`, `ebt`, `at`, `aat`, `bb13`) couple
-  the torsion to bonds and angles: outside the Class-I IR.
+  the torsion to bonds and angles. Canonicalization and scalar torsion kernels refuse active groups.
 - `improper fourier` (the core's `uff_inversion`) and `mmff_oop` price an
   out-of-plane (Wilson) angle, not a dihedral.
 
@@ -1145,7 +1175,7 @@ A `StyleSpec` carries `lammps: LammpsForm`:
 | `dihedral charmm` | `K n d w`, `n` and `d` integers |
 | `dihedral harmonic`, `improper cvff` | `K d n`, `d` = ±1 and `n` integers |
 | `improper periodic` | `cvff` `K d n`, φ₀ = 0° / 180° as `d` = ±1 (it reads back as `improper cvff`, the same energy) |
-| `angle class2`, `dihedral class2` | `class2` and its cross-term lines (`bb`, `ba`; `mbt`, `ebt`, `at`, `aat`, `bb13`) at zero; a data file's `BondBond Coeffs`, … sections; a non-zero cross term is refused on read |
+| `angle class2`, `dihedral class2` | `class2` and its cross-term lines (`bb`, `ba`; `mbt`, `ebt`, `at`, `aat`, `bb13`) in both include and data-file form, including improper `aa` |
 | `pair lj/cut` | `epsilon sigma`; `shift` as `pair_modify shift yes`; only 12-6 |
 | `pair lj/charmm` + `coul/charmm` | `lj/charmm/coul/charmm inner outer [inner2 outer2]`, `epsilon sigma epsilon14 sigma14` |
 | `pair lj/class2` | `epsilon sigma`, mixing always `sixthpower` (LAMMPS's `init_one`) |
@@ -1339,7 +1369,7 @@ failure prints the table to put between the markers).
 | `run-time compound category (Urey-Bradley)` | untested | — | refused [50] | — | untested | — | refused [47] | — | ✓ |
 
 1. OpenMM has a Morse bond only as a CustomBondForce, which the reader refuses
-2. through its codec (cross-term lines at zero, a non-zero one refused); not run by LAMMPS: the installed lmp has no CLASS2 package
+2. through the class2 codec, including named cross terms in source units
 3. the CustomBondForce / CustomAngleForce of its expression, rewritten exactly (held by OpenMM on bond fene, bond morse, angle class2)
 4. GROMACS has no directive of its form (NoEngineForm)
 5. the core's own definition (a typifier's), no engine style

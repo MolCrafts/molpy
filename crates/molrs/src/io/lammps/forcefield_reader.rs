@@ -26,6 +26,7 @@ pub(crate) struct LammpsTypeLabelMaps {
     pub(crate) angle: BTreeMap<u32, String>,
     pub(crate) dihedral: BTreeMap<u32, String>,
     pub(crate) improper: BTreeMap<u32, String>,
+    pub(super) counts: BTreeMap<String, u32>,
 }
 
 impl LammpsTypeLabelMaps {
@@ -42,7 +43,9 @@ impl LammpsTypeLabelMaps {
                 })
                 .collect()
         };
+        let counts = super::data::declared_type_counts(frame)?;
         Ok(Self {
+            counts,
             atom: map("atoms")?,
             bond: map("bonds")?,
             angle: map("angles")?,
@@ -69,6 +72,29 @@ impl LammpsTypeLabelMaps {
         map.iter()
             .find(|(_, label)| label.as_str() == token)
             .map(|(id, _)| *id)
+    }
+}
+
+/// Location of a command in an include or of its source coefficient row.
+#[derive(Clone, Copy)]
+enum CoeffLine<'a> {
+    Include(usize),
+    Data(&'a SourceRow),
+}
+
+impl<'a> CoeffLine<'a> {
+    fn source(self) -> Option<&'a SourceRow> {
+        match self {
+            Self::Include(_) => None,
+            Self::Data(row) => Some(row),
+        }
+    }
+
+    fn location(self) -> String {
+        match self {
+            Self::Include(line) => format!("line {line}"),
+            Self::Data(row) => row.location(),
+        }
     }
 }
 
@@ -107,10 +133,8 @@ impl LammpsTypeLabelMaps {
 /// map does that for every reader. The only renames are of style names molrs spells
 /// differently: `dihedral_style fourier` is molrs's `dihedral periodic`.
 ///
-/// A `class2` style's cross-term lines (`angle_coeff t bb …`, `dihedral_coeff
-/// t mbt …`, a data file's `BondBond Coeffs`, …) read when their force
-/// constants are zero, and are refused otherwise: the force-field IR has no
-/// cross terms.
+/// Class2 cross terms are named parameters on the primary type row. The
+/// coefficient data path retains the original numeric type ID as well.
 ///
 /// A coefficient line carries exactly its style's coefficients: an extra
 /// token is an error, as it is in LAMMPS, never a number dropped (an
@@ -182,9 +206,7 @@ impl LammpsTypeLabelMaps {
 /// [`ForceField::special_bonds`](crate::ff::forcefield::ForceField::special_bonds)
 /// (dimensionless `[1-2, 1-3, 1-4]`). An include that omits the line is an
 /// error — LAMMPS's own default (`0 0 0`) is not AMBER's weights, so this
-/// reader will not invent either. Data-file `read_data_coeffs` synthesizes
-/// an explicit AMBER-like line so those reads keep the 0.5 / 5/6 they have
-/// always produced.
+/// reader requires the weights from the caller when importing data sections.
 #[derive(Debug, Clone)]
 pub struct LammpsForcefieldReader {
     /// Used when the file has no `units` line. Molecular includes default to
@@ -250,8 +272,8 @@ impl LammpsForcefieldReader {
     ///
     /// A section **without** a hint, and a category with no section, fall back
     /// to `harmonic` (bond, angle, dihedral, improper) and `lj/cut` (pair).
-    /// The pair cutoff is always 10.0 in the file's units: a data file does not
-    /// carry one. The coefficients are stored as written, in `units`.
+    /// Supply the input script's effective cutoff, special-bond weights and
+    /// tail setting. Values are retained in the declared source units.
     ///
     /// # Errors
     ///
@@ -263,8 +285,12 @@ impl LammpsForcefieldReader {
         &self,
         frame: &impl FrameAccess,
         units: Option<&str>,
+        cutoff: f64,
+        special: SpecialBonds,
+        tail: bool,
     ) -> std::io::Result<ForceField> {
-        self.data_coeffs(frame, units).map_err(invalid_data)
+        self.data_coeffs(frame, units, cutoff, special, tail)
+            .map_err(invalid_data)
     }
 
     /// [`read_data_coeffs`](Self::read_data_coeffs), its error the message.
@@ -272,6 +298,9 @@ impl LammpsForcefieldReader {
         &self,
         frame: &impl FrameAccess,
         units: Option<&str>,
+        cutoff: f64,
+        special: SpecialBonds,
+        tail: bool,
     ) -> Result<ForceField, String> {
         use crate::core::keys::{LAMMPS_COEFFS_TEXT, LAMMPS_UNITS};
         let meta = frame.meta_ref();
@@ -303,7 +332,7 @@ impl LammpsForcefieldReader {
             (None, None) => self.default_units,
         };
         let labels = LammpsTypeLabelMaps::from_frame(frame)?;
-        self.read_data_sections(text, &labels, units)
+        self.read_data_sections(text, &labels, units, cutoff, special, tail)
     }
 
     /// [`read_data_coeffs`](Self::read_data_coeffs) of the `* Coeffs` text
@@ -313,25 +342,32 @@ impl LammpsForcefieldReader {
         coeffs_text: &str,
         labels: &LammpsTypeLabelMaps,
         units: &str,
+        cutoff: f64,
+        special: SpecialBonds,
+        tail: bool,
     ) -> Result<ForceField, String> {
-        // Synthesize style lines so the shared dispatcher can run, then parse
-        // section-form coeff lines rewritten as command-form.
-        let mut synthetic = String::new();
-        synthetic.push_str(&format!("units {units}\n"));
-        // Data files carry no special_bonds; keep the AMBER weights this path
-        // has always assumed, as an explicit declaration. Built from the same
-        // constants as the `amber` preset so the two cannot drift apart.
-        synthetic.push_str(&format!(
-            "special_bonds lj 0.0 0.0 {} coul 0.0 0.0 {}\n",
-            1.0 / AMBER_SCNB,
-            1.0 / AMBER_SCEE
-        ));
-        let (hints, commands) = data_sections_to_commands(coeffs_text, labels)?;
+        if !cutoff.is_finite() || cutoff <= 0.0 {
+            return Err("cutoff must be positive and finite".into());
+        }
+        if special
+            .lj
+            .iter()
+            .chain(&special.coul)
+            .any(|w| !(0.0..=1.0).contains(w))
+        {
+            return Err("special LJ and Coulomb weights must be finite and in [0, 1]".into());
+        }
+        let [l1, l2, l3] = special.lj;
+        let [c1, c2, c3] = special.coul;
+        let mut synthetic =
+            format!("units {units}\nspecial_bonds lj {l1} {l2} {l3} coul {c1} {c2} {c3}\n");
+        let sections = CoeffSections::parse(coeffs_text, labels)?;
+        let hints = &sections.hints;
         for category in ["pair", "bond", "angle", "dihedral", "improper"] {
             let style = match hints.get(category) {
                 Some(hint) => {
                     self.registry
-                        .with(|reg| hint.require_supported(reg, category))?;
+                        .with(|reg| hint.require_supported(reg, category, cutoff))?;
                     hint.style.as_str()
                 }
                 // A data file without a hint: the AMBER-style default above,
@@ -340,13 +376,29 @@ impl LammpsForcefieldReader {
                 None => "harmonic",
             };
             if category == "pair" {
-                synthetic.push_str(&format!("pair_style {style} {DATA_PAIR_CUTOFF}\n"));
+                synthetic.push_str(&format!("pair_style {style} {cutoff}\n"));
             } else {
                 synthetic.push_str(&format!("{category}_style {style}\n"));
             }
         }
-        synthetic.push_str(&commands);
-        self.read_str_with_labels(&synthetic, labels, None)
+        if tail
+            || hints
+                .get("pair")
+                .is_some_and(|h| h.style.starts_with("lj/class2"))
+        {
+            synthetic.push_str(if tail {
+                "pair_modify tail yes\n"
+            } else {
+                "pair_modify tail no\n"
+            });
+        }
+        let start = synthetic.lines().count();
+        for row in &sections.rows {
+            synthetic.push_str(&row.command);
+            synthetic.push('\n');
+        }
+        self.registry
+            .with(|reg| self.read_with(reg, &synthetic, labels, None, start, &sections.rows))
     }
 
     /// Read the LAMMPS `fix cmap` file (CHARMM layout) `src` holds — a path
@@ -406,7 +458,7 @@ impl LammpsForcefieldReader {
         dir: Option<&Path>,
     ) -> Result<ForceField, String> {
         self.registry
-            .with(|reg| self.read_with(reg, text, labels, dir))
+            .with(|reg| self.read_with(reg, text, labels, dir, 0, &[]))
     }
 
     fn read_with(
@@ -415,6 +467,8 @@ impl LammpsForcefieldReader {
         text: &str,
         labels: &LammpsTypeLabelMaps,
         dir: Option<&Path>,
+        row_start: usize,
+        data_rows: &[SourceRow],
     ) -> Result<ForceField, String> {
         let mut file_units = self.default_units;
         let mut ff = ForceField::new("LAMMPS");
@@ -426,6 +480,7 @@ impl LammpsForcefieldReader {
         };
         let mut pair_mix: Option<String> = None;
         let mut pair_shift = false;
+        let mut pair_tail = None;
         // The LAMMPS style each category's coefficient lines are read under.
         let mut styles: BTreeMap<&'static str, BondedStyle> = BTreeMap::new();
         let mut saw_special_bonds = false;
@@ -440,7 +495,11 @@ impl LammpsForcefieldReader {
             let mut tok = line.split_whitespace();
             let kw = tok.next().unwrap();
             let rest: Vec<&str> = tok.collect();
-            let where_ = || format!("line {}", lineno + 1);
+            let origin = lineno
+                .checked_sub(row_start)
+                .and_then(|i| data_rows.get(i))
+                .map_or(CoeffLine::Include(lineno + 1), CoeffLine::Data);
+            let where_ = || origin.location();
 
             match kw {
                 "units" => {
@@ -470,7 +529,7 @@ impl LammpsForcefieldReader {
                     styles.insert(category, declared);
                 }
                 "pair_coeff" => {
-                    collect_pair(reg, &rest, &pair_line, &mut pair_rows, &where_, labels)?
+                    collect_pair(reg, &rest, &pair_line, &mut pair_rows, labels, origin)?
                 }
                 "bond_coeff" | "angle_coeff" | "dihedral_coeff" | "improper_coeff" => {
                     let category = kw.trim_end_matches("_coeff");
@@ -478,13 +537,25 @@ impl LammpsForcefieldReader {
                     let declared = styles.get(category).ok_or_else(|| {
                         format!("{}: coeff before its `{category}_style`", where_())
                     })?;
-                    add_bonded(&mut ff, reg, category, declared, &rest, &where_, labels)?;
+                    add_bonded(&mut ff, reg, category, declared, &rest, labels, origin)?;
                 }
                 "special_bonds" => {
                     ff.set_special_bonds(parse_special_bonds(&rest, &where_)?);
                     saw_special_bonds = true;
                 }
                 "pair_modify" => {
+                    if let Some(i) = rest.iter().position(|t| *t == "tail") {
+                        pair_tail = Some(match rest.get(i + 1) {
+                            Some(&"yes") => true,
+                            Some(&"no") => false,
+                            _ => {
+                                return Err(format!(
+                                    "{}: pair_modify tail requires yes or no",
+                                    where_()
+                                ));
+                            }
+                        });
+                    }
                     if let Some(i) = rest.iter().position(|t| *t == "mix") {
                         let rule = rest.get(i + 1).ok_or_else(|| {
                             format!("{}: pair_modify mix missing a rule", where_())
@@ -570,6 +641,15 @@ impl LammpsForcefieldReader {
             pair_shift,
             coulomb_constant(file_units),
         )?;
+        if let Some(tail) = pair_tail {
+            if let Some(lj) = ff.get_style_mut("pair", "lj/class2") {
+                lj.set_param("tail", f64::from(tail));
+            } else if tail {
+                return Err(
+                    "pair_modify tail yes: only lj/class2 has a tail setting in this IR".into(),
+                );
+            }
+        }
         // Every number is as the file wrote it, so the force field is in the
         // file's units.
         ff.set_units(file_units);
@@ -696,9 +776,6 @@ fn add_cmap_rows(ff: &mut ForceField, maps: &[ArrayD<f64>]) -> Result<(), String
     Ok(())
 }
 
-/// Pair cutoff `read_data_coeffs` declares: a data file carries none.
-const DATA_PAIR_CUTOFF: f64 = 10.0;
-
 /// The bonded categories, in the order a `*_style` / `*_coeff` keyword names
 /// them.
 const BONDED: [&str; 4] = ["bond", "angle", "dihedral", "improper"];
@@ -712,18 +789,6 @@ fn coulomb_constant(units: &str) -> f64 {
         _ => COULOMB_REAL,
     }
 }
-
-/// The data-file sections of the `class2` cross-term lines: heading,
-/// category, and the `*_coeff` keyword the section's rows are.
-pub(crate) const CROSS_TERM_SECTIONS: [(&str, &str, &str); 7] = [
-    ("BondBond Coeffs", "angle", "bb"),
-    ("BondAngle Coeffs", "angle", "ba"),
-    ("MiddleBondTorsion Coeffs", "dihedral", "mbt"),
-    ("EndBondTorsion Coeffs", "dihedral", "ebt"),
-    ("AngleTorsion Coeffs", "dihedral", "at"),
-    ("AngleAngleTorsion Coeffs", "dihedral", "aat"),
-    ("BondBond13 Coeffs", "dihedral", "bb13"),
-];
 
 /// The registered style the LAMMPS style `name` of `category` reads as,
 /// with its codec, or an error naming it.
@@ -768,12 +833,11 @@ impl SectionStyleHint {
 
     /// Refuse a style the `category`'s `*_style` directive would refuse, with
     /// the error naming this section.
-    fn require_supported(&self, reg: &Registry, category: &str) -> Result<(), String> {
+    fn require_supported(&self, reg: &Registry, category: &str, cutoff: f64) -> Result<(), String> {
         let where_ = || format!("`{}` section", self.header);
         let style = self.style.as_str();
         match category {
-            "pair" => require_pair_style(reg, &[style, &DATA_PAIR_CUTOFF.to_string()], &where_)
-                .map(|_| ()),
+            "pair" => require_pair_style(reg, &[style, &cutoff.to_string()], &where_).map(|_| ()),
             // Each row names its sub-style, checked as the row is read.
             _ if style == "hybrid" => Ok(()),
             _ => lammps_style(reg, category, style, &where_).map(|_| ()),
@@ -781,162 +845,9 @@ impl SectionStyleHint {
     }
 }
 
-/// Rewrite data-file section blocks into `*_coeff` command lines, and collect
-/// each section header's `# <style>` hint by category.
-fn data_sections_to_commands(
-    text: &str,
-    labels: &LammpsTypeLabelMaps,
-) -> Result<(BTreeMap<&'static str, SectionStyleHint>, String), String> {
-    let mut out = String::new();
-    let mut hints = BTreeMap::new();
-    let mut section: Option<&str> = None;
-    // The `*_coeff` keyword of a cross-term section's rows.
-    let mut cross_keyword: Option<&str> = None;
-    for (lineno, raw) in text.lines().enumerate() {
-        let line = strip_comment(raw).trim();
-        if line.is_empty() {
-            continue;
-        }
-        let lower = line.to_ascii_lowercase();
-        let cross = CROSS_TERM_SECTIONS
-            .iter()
-            .find(|(heading, ..)| lower.starts_with(&heading.to_ascii_lowercase()));
-        if let Some(&(_, category, keyword)) = cross {
-            section = Some(category);
-            cross_keyword = Some(keyword);
-            continue;
-        }
-        let opened = [
-            ("pair coeffs", "pair"),
-            ("pairij coeffs", "pairij"),
-            ("bond coeffs", "bond"),
-            ("angle coeffs", "angle"),
-            ("dihedral coeffs", "dihedral"),
-            ("improper coeffs", "improper"),
-        ]
-        .into_iter()
-        .find(|(name, _)| lower.starts_with(name));
-        if let Some((_, kind)) = opened {
-            section = Some(kind);
-            cross_keyword = None;
-            // `PairIJ Coeffs` is the pair category: one hint for both forms.
-            let category = if kind == "pairij" { "pair" } else { kind };
-            match SectionStyleHint::parse(raw) {
-                Some(hint) => hints.insert(category, hint),
-                None => hints.remove(category),
-            };
-            continue;
-        }
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.is_empty() {
-            continue;
-        }
-        // A coefficient row leads with a type id or a declared type label
-        // (LAMMPS ≥ 2022) and carries at least one number; a line with no
-        // number at all is the header of a section this pass does not read.
-        let is_row =
-            parts[0].parse::<u32>().is_ok() || parts[1..].iter().any(|p| p.parse::<f64>().is_ok());
-        if !is_row {
-            section = None;
-            continue;
-        }
-        let Some(kind) = section else {
-            continue;
-        };
-        let id = labels.type_id(kind, parts[0]).ok_or_else(|| {
-            format!(
-                "line {}: `{}` is neither a type id nor a declared {kind} type label",
-                lineno + 1,
-                parts[0]
-            )
-        })?;
-        let atom_label = |id: u32| {
-            labels
-                .atom
-                .get(&id)
-                .cloned()
-                .unwrap_or_else(|| id.to_string())
-        };
-        let type_tok = match kind {
-            "pair" | "pairij" => atom_label(id),
-            "bond" => labels
-                .bond
-                .get(&id)
-                .cloned()
-                .unwrap_or_else(|| format!("{id}-{id}")),
-            "angle" => labels
-                .angle
-                .get(&id)
-                .cloned()
-                .unwrap_or_else(|| format!("{id}-{id}-{id}")),
-            "dihedral" => labels
-                .dihedral
-                .get(&id)
-                .cloned()
-                .unwrap_or_else(|| format!("{id}-{id}-{id}-{id}")),
-            "improper" => labels
-                .improper
-                .get(&id)
-                .cloned()
-                .unwrap_or_else(|| format!("{id}-{id}-{id}-{id}")),
-            _ => unreachable!(),
-        };
-        match kind {
-            "pair" => {
-                // Pair Coeffs: id values…  →  pair_coeff T T values…
-                if parts.len() < 2 {
-                    return Err(format!(
-                        "line {}: Pair Coeffs needs `id` and its coefficients",
-                        lineno + 1
-                    ));
-                }
-                out.push_str(&format!(
-                    "pair_coeff {type_tok} {type_tok} {}\n",
-                    parts[1..].join(" ")
-                ));
-            }
-            "pairij" => {
-                // PairIJ Coeffs: i j values…  →  pair_coeff Ti Tj values…. A
-                // row with i ≠ j is an explicit cross pair, kept as a pair
-                // type of its own.
-                if parts.len() < 3 {
-                    return Err(format!(
-                        "line {}: PairIJ Coeffs needs `i j` and its coefficients",
-                        lineno + 1
-                    ));
-                }
-                let j = labels.type_id("pair", parts[1]).ok_or_else(|| {
-                    format!(
-                        "line {}: `{}` is neither a type id nor a declared atom type label \
-                         (PairIJ Coeffs)",
-                        lineno + 1,
-                        parts[1]
-                    )
-                })?;
-                out.push_str(&format!(
-                    "pair_coeff {type_tok} {} {}\n",
-                    atom_label(j),
-                    parts[2..].join(" ")
-                ));
-            }
-            other => {
-                // bond/angle/dihedral/improper: id params… → *_coeff TYPE params…
-                // (a cross-term section's: *_coeff TYPE <keyword> params…)
-                out.push_str(&format!("{other}_coeff {type_tok}"));
-                if let Some(keyword) = cross_keyword {
-                    out.push(' ');
-                    out.push_str(keyword);
-                }
-                for p in &parts[1..] {
-                    out.push(' ');
-                    out.push_str(p);
-                }
-                out.push('\n');
-            }
-        }
-    }
-    Ok((hints, out))
-}
+#[path = "coeff_sections.rs"]
+mod coeff_sections;
+use coeff_sections::{CoeffSections, SourceRow};
 
 // ── pair ──────────────────────────────────────────────────────────────────────
 
@@ -1063,6 +974,29 @@ fn require_pair_style(
             .map(|t| parse_f64(t, "pair_style cutoff", where_))
             .collect::<Result<Vec<_>, _>>()
     };
+    if name == "lj/class2/coul/long" {
+        let cuts = numbers()?;
+        let (lj, coul) = match cuts.as_slice() {
+            [lj] => (*lj, *lj),
+            [lj, coul] => (*lj, *coul),
+            _ => {
+                return Err(format!(
+                    "{}: {name} requires an LJ cutoff and optional Coulomb cutoff",
+                    where_()
+                ));
+            }
+        };
+        if !lj.is_finite() || !coul.is_finite() || lj <= 0.0 || coul <= 0.0 {
+            return Err(format!(
+                "{}: {name} requires positive finite cutoffs",
+                where_()
+            ));
+        }
+        return Ok(PairLine::Styles {
+            subs: vec![pair_sub(reg, "lj/class2", &rest[1..2], where_)?],
+            coul: Coul::Long(Some(coul)),
+        });
+    }
     if name == "lj/charmm/coul/charmm" {
         return match *numbers()?.as_slice() {
             [a, b] => Ok(PairLine::Charmm {
@@ -1202,9 +1136,11 @@ fn collect_pair(
     rest: &[&str],
     line: &PairLine,
     rows: &mut Vec<PairRow>,
-    where_: &dyn Fn() -> String,
     labels: &LammpsTypeLabelMaps,
+    origin: CoeffLine<'_>,
 ) -> Result<(), String> {
+    let where_ = &|| origin.location();
+    let source = origin.source();
     // pair_coeff <i> <j> [sub-style] <values…>. A self pair i==j is an atom
     // type's own row; a cross pair i!=j is an explicit override (NBFIX) that
     // the kernel uses in place of the combining rule. A later line for the same
@@ -1223,8 +1159,16 @@ fn collect_pair(
     if let Some(&first) = args.first()
         && first.parse::<f64>().is_err()
     {
-        if matches!(first, "coul/cut" | "coul/long") {
+        if source.is_none() && ti == "*" && tj == "*" && matches!(first, "coul/cut" | "coul/long") {
             return Ok(());
+        }
+        if source.is_some()
+            && matches!(line, PairLine::Styles { subs, .. } if subs.iter().any(|s| s.style == "lj/class2"))
+        {
+            return Err(format!(
+                "{}: expected numeric class2 pair coefficients, got {first}",
+                where_()
+            ));
         }
         sub = Some(first);
         args = &args[1..];
@@ -1271,9 +1215,17 @@ fn collect_pair(
         .style("pair", &style)
         .ok_or_else(|| format!("{}: pair style `{style}` is not registered", where_()))?;
     let codec = spec.lammps.require(spec).map_err(|e| e.to_string())?;
-    let params = codec
+    let mut params = codec
         .read(spec, args)
         .map_err(|e| format!("{}: {e}", where_()))?;
+    if style == "lj/class2"
+        && let Some(src) = source
+    {
+        params.set("lammps_type_id", f64::from(src.id));
+        if let Some(j) = src.second {
+            params.set("lammps_jtype_id", f64::from(j));
+        }
+    }
     let same =
         |(a, b, s, _): &PairRow| s == &style && ((a == &ti && b == &tj) || (a == &tj && b == &ti));
     match rows.iter_mut().find(|row| same(row)) {
@@ -1450,29 +1402,14 @@ fn add_bonded(
     category: &'static str,
     declared: &BondedStyle,
     rest: &[&str],
-    where_: &dyn Fn() -> String,
     labels: &LammpsTypeLabelMaps,
+    origin: CoeffLine<'_>,
 ) -> Result<(), String> {
-    let (name, endpoints) = match category {
-        "bond" => {
-            let (name, e) = label_type::<2>(rest.first(), category, where_, Some(&labels.bond))?;
-            (name, e.to_vec())
-        }
-        "angle" => {
-            let (name, e) = label_type::<3>(rest.first(), category, where_, Some(&labels.angle))?;
-            (name, e.to_vec())
-        }
-        "dihedral" => {
-            let map = Some(&labels.dihedral);
-            let (name, e) = label_type::<4>(rest.first(), category, where_, map)?;
-            (name, e.to_vec())
-        }
-        _ => {
-            let map = Some(&labels.improper);
-            let (name, e) = label_type::<4>(rest.first(), category, where_, map)?;
-            (name, e.to_vec())
-        }
-    };
+    let where_ = &|| origin.location();
+    let source = origin.source();
+    if rest.is_empty() {
+        return Err(format!("{}: {category}_coeff missing type label", where_()));
+    }
     let (lammps_name, values) = match declared {
         BondedStyle::Single(name) => (name.as_str(), &rest[1..]),
         BondedStyle::Hybrid(subs) => {
@@ -1500,22 +1437,82 @@ fn add_bonded(
         }
     };
     let (spec, codec) = lammps_style(reg, category, lammps_name, where_)?;
+    let (name, endpoints) = if let Some(row) = source.filter(|_| lammps_name == "class2") {
+        let arity = match category {
+            "bond" => 2,
+            "angle" => 3,
+            _ => 4,
+        };
+        let name = row.label.clone().unwrap_or_else(|| row.id.to_string());
+        // Data-file topology resolves by numeric type ID, even for opaque labels.
+        (name, vec![row.id.to_string(); arity])
+    } else {
+        match category {
+            "bond" => {
+                let (name, e) =
+                    label_type::<2>(rest.first(), category, where_, Some(&labels.bond))?;
+                (name, e.to_vec())
+            }
+            "angle" => {
+                let (name, e) =
+                    label_type::<3>(rest.first(), category, where_, Some(&labels.angle))?;
+                (name, e.to_vec())
+            }
+            "dihedral" => {
+                let map = Some(&labels.dihedral);
+                let (name, e) = label_type::<4>(rest.first(), category, where_, map)?;
+                (name, e.to_vec())
+            }
+            _ => {
+                let map = Some(&labels.improper);
+                let (name, e) = label_type::<4>(rest.first(), category, where_, map)?;
+                (name, e.to_vec())
+            }
+        }
+    };
     let at = |e: String| format!("{}: {e}", where_());
-    if let Some(&keyword) = values
-        .first()
-        .filter(|k| codec.extra_keywords().contains(k))
+    if let Some(&keyword) = values.first().filter(|k| codec.accepts_extra(spec, k))
+        && source.is_none_or(|row| row.cross)
     {
         let mut params = Params::new();
-        return codec
+        codec
             .parse_extra(spec, keyword, &values[1..], &mut params)
-            .map_err(at);
+            .map_err(at)?;
+        let style = ff
+            .get_style_mut(category, &spec.name)
+            .expect("declared bonded style");
+        if style.type_params(&name).is_none() {
+            return Err(format!(
+                "{}: {category} type {name} has no primary row",
+                where_()
+            ));
+        }
+        for (key, value) in params.iter() {
+            style.set_type_param(&name, key, value.clone());
+        }
+        return Ok(());
     }
-    let params = codec.read(spec, values).map_err(at)?;
+    let mut params = codec.read(spec, values).map_err(at)?;
+    if lammps_name == "class2"
+        && let Some(row) = source
+    {
+        params.set("lammps_type_id", f64::from(row.id));
+    }
+    if source.is_none()
+        && lammps_name == "class2"
+        && let Some(style) = ff.get_style_mut(category, &spec.name)
+        && style.type_params(&name).is_some()
+    {
+        for (key, value) in params.iter() {
+            style.set_type_param(&name, key, value.clone());
+        }
+        return Ok(());
+    }
     let ends: Vec<&str> = endpoints.iter().map(String::as_str).collect();
     let directive = format!("{category}_style {lammps_name}");
     style_mut(ff, category, &spec.name, &directive, where_)?
         .def_type(&name, &ends, params)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| at(e.to_string()))?;
     Ok(())
 }
 
@@ -1729,12 +1726,17 @@ fn parse_special_bonds(rest: &[&str], where_: &dyn Fn() -> String) -> Result<Spe
             lj: [0.0, 1.0, 1.0],
             coul: [0.0, 1.0, 1.0],
         }),
-        "lj" | "coul" => {
+        "lj" | "coul" | "lj/coul" => {
             let mut lj = [0.0, 0.0, 0.0];
             let mut coul = [0.0, 0.0, 0.0];
             let mut i = 0;
             while i < toks.len() {
                 match toks[i] {
+                    "lj/coul" => {
+                        lj = parse_triple(&toks, i + 1, "lj/coul weight", where_)?;
+                        coul = lj;
+                        i += 4;
+                    }
                     "lj" => {
                         lj = parse_triple(&toks, i + 1, "lj weight", where_)?;
                         i += 4;
@@ -1773,6 +1775,10 @@ fn parse_special_bonds(rest: &[&str], where_: &dyn Fn() -> String) -> Result<Spe
 #[cfg(test)]
 mod tests {
     use super::*;
+    const AMBER_WEIGHTS: SpecialBonds = SpecialBonds {
+        lj: [0.0, 0.0, 0.5],
+        coul: [0.0, 0.0, 1.0 / 1.2],
+    };
     use crate::ff::potential::fixtures::OneShot;
 
     /// A LAMMPS include covering every style, with values copied from a real
@@ -2287,7 +2293,7 @@ Pair Coeffs
 1 0.1521 3.1507
 ";
         let ff = LammpsForcefieldReader::new()
-            .read_data_sections(coeffs, &labels, "real")
+            .read_data_sections(coeffs, &labels, "real", 10.0, AMBER_WEIGHTS, false)
             .unwrap();
         let bond = ff.get_style("bond", "harmonic").unwrap();
         let bt = bond.get_bondtype("OW", "HW").unwrap();
@@ -2371,7 +2377,7 @@ Angles
     #[test]
     fn data_coeffs_read_from_the_frame_name_rows_by_the_files_labels() {
         let ff = LammpsForcefieldReader::new()
-            .read_data_coeffs(&data_frame(LABELLED_DATA), None)
+            .read_data_coeffs(&data_frame(LABELLED_DATA), None, 10.0, AMBER_WEIGHTS, false)
             .unwrap();
         assert_eq!(ff.units(), Some("real"));
         let lj = ff.get_style("pair", "lj/cut").unwrap();
@@ -2411,13 +2417,15 @@ Angles
         };
         let reader = LammpsForcefieldReader::new();
         let by_bytes = reader
-            .read_data_coeffs(&data_frame(LABELLED_DATA), None)
+            .read_data_coeffs(&data_frame(LABELLED_DATA), None, 10.0, AMBER_WEIGHTS, false)
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("labelled.data");
         std::fs::write(&path, LABELLED_DATA).unwrap();
         let frame = crate::io::read_lammps_data(path.as_path()).unwrap();
-        let by_path = reader.read_data_coeffs(&frame, None).unwrap();
+        let by_path = reader
+            .read_data_coeffs(&frame, None, 10.0, AMBER_WEIGHTS, false)
+            .unwrap();
         assert_eq!(include(&by_path), include(&by_bytes));
     }
 
@@ -2430,7 +2438,7 @@ Angles
         use crate::io::writer::WrittenText;
         let frame = data_frame(LABELLED_DATA);
         let ff = LammpsForcefieldReader::new()
-            .read_data_coeffs(&frame, None)
+            .read_data_coeffs(&frame, None, 10.0, AMBER_WEIGHTS, false)
             .unwrap();
         let labels = TypeLabels::from_frame(&frame).unwrap();
         let mut coeffs = Vec::new();
@@ -2445,7 +2453,7 @@ Angles
         let text = format!("{}\n{coeffs}", String::from_utf8(written).unwrap());
         let again_frame = data_frame(&text);
         let again = LammpsForcefieldReader::new()
-            .read_data_coeffs(&again_frame, Some("real"))
+            .read_data_coeffs(&again_frame, Some("real"), 10.0, AMBER_WEIGHTS, false)
             .unwrap();
         let include = |ff: &ForceField, frame: &crate::core::Frame| {
             LammpsForcefieldWriter::new(&TypeLabels::from_frame(frame).unwrap())
@@ -2462,14 +2470,14 @@ Angles
     fn data_coeffs_refuse_other_units_and_a_frame_without_coeffs() {
         let frame = data_frame(LABELLED_DATA);
         let err = LammpsForcefieldReader::new()
-            .read_data_coeffs(&frame, Some("metal"))
+            .read_data_coeffs(&frame, Some("metal"), 10.0, AMBER_WEIGHTS, false)
             .unwrap_err();
         assert!(
             err.to_string().contains("metal") && err.to_string().contains("real"),
             "{err}"
         );
         let err = LammpsForcefieldReader::new()
-            .read_data_coeffs(&crate::core::Frame::new(), None)
+            .read_data_coeffs(&crate::core::Frame::new(), None, 10.0, AMBER_WEIGHTS, false)
             .unwrap_err();
         assert!(err.to_string().contains("lammps_coeffs_text"), "{err}");
     }
@@ -2489,7 +2497,7 @@ PairIJ Coeffs # lj/cut
 2 2 0.0930 3.24287
 ";
         let ff = LammpsForcefieldReader::new()
-            .read_data_sections(coeffs, &labels, "real")
+            .read_data_sections(coeffs, &labels, "real", 10.0, AMBER_WEIGHTS, false)
             .unwrap();
         let lj = ff.get_style("pair", "lj/cut").unwrap();
         let cross = lj.get_pairtype("c3", Some("oh")).expect("cross row c3-oh");
@@ -2522,6 +2530,9 @@ PairIJ Coeffs # lj/cut
             coeffs,
             &LammpsTypeLabelMaps::default(),
             "real",
+            10.0,
+            AMBER_WEIGHTS,
+            false,
         )
     }
 
@@ -2538,12 +2549,22 @@ PairIJ Coeffs # lj/cut
                 "Pair Coeffs # lj/cut\n\nCT 0.1 3.5\n\nBond Coeffs # harmonic\n\nCT-CT 300.0 1.5\n",
                 &labels,
                 "real",
+                10.0,
+                AMBER_WEIGHTS,
+                false,
             )
             .unwrap();
         assert!(ff.get_style("pair", "lj/cut").is_some(), "{ff:?}");
         assert!(ff.get_style("bond", "harmonic").is_some(), "{ff:?}");
         let err = LammpsForcefieldReader::new()
-            .read_data_sections("Pair Coeffs # lj/cut\n\nXX 0.1 3.5\n", &labels, "real")
+            .read_data_sections(
+                "Pair Coeffs # lj/cut\n\nXX 0.1 3.5\n",
+                &labels,
+                "real",
+                10.0,
+                AMBER_WEIGHTS,
+                false,
+            )
             .unwrap_err();
         assert!(err.contains("XX"), "{err}");
     }
@@ -2582,7 +2603,7 @@ PairIJ Coeffs # lj/cut
         let morse = ff.get_style("pair", "morse").unwrap();
         assert_eq!(
             morse.params().get("cutoff").and_then(|v| v.as_num()),
-            Some(DATA_PAIR_CUTOFF)
+            Some(10.0)
         );
         let p = morse.type_params("1").unwrap();
         assert_eq!(

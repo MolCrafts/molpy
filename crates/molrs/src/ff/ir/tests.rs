@@ -143,6 +143,7 @@ fn every_builtin_kernel_has_its_spec() {
         ("constraint", "fixed"),
         ("dihedral", "rb"),
         ("drude", "harmonic"),
+        ("improper", "class2"), // LAMMPS coefficient codec, no molrs kernel
         ("virtual_site", "average2"),
         ("virtual_site", "average3"),
         ("virtual_site", "outofplane3"),

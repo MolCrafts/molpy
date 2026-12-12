@@ -76,8 +76,7 @@ const NO_LMP_PAIR: &str =
 const CODEC_RT: &str = "ff/engine_codec_check.rs::every_builtin_codec_reads_back_what_it_writes";
 const CODEC_FILE: &str =
     "ff/engine_codec_check.rs::every_builtin_round_trips_through_an_include_at_the_same_energy";
-const CLASS2_X: &str =
-    "ff/engine_codec_check.rs::class2_cross_terms_are_written_at_zero_and_refused_otherwise";
+const CLASS2_X: &str = "io/lammps/coeff_sections.rs::class2_all_sections_roundtrip";
 const NO_ENGINE: &str = "ff/engine_codec_check.rs::engines_refuse_what_they_cannot_hold_by_name";
 const OMM_REWRITE: &str =
     "ff/engine_codec_check.rs::the_openmm_rewrite_is_the_energy_in_openmm_units";
@@ -157,7 +156,7 @@ const fn positional_pair(kernel: &'static [&'static str]) -> [Cell; 9] {
 
 /// LAMMPS reads and writes it through its codec; the installed LAMMPS has
 /// no CLASS2 package, so no `lmp run 0` prices it.
-const CLASS2_LMP: &str = "through its codec (cross-term lines at zero, a non-zero one refused); not run by LAMMPS: the installed lmp has no CLASS2 package";
+const CLASS2_LMP: &str = "through the class2 codec, including named cross terms in source units";
 const GMX_NONE: &str = "GROMACS has no directive of its form (NoEngineForm)";
 const OMM_EXPR: &str = "the CustomBondForce / CustomAngleForce of its expression, rewritten exactly (held by OpenMM on bond fene, bond morse, angle class2)";
 const NO_OMM_PAIR: &str = "its parameters do not mix, so a pair's are a cross row's, which a CustomNonbondedForce has not";

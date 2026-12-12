@@ -378,8 +378,63 @@ def data_frame(data_path):
     return mp.io.read_lammps_data(data_path)
 
 
+def test_class2_numeric_id_and_named_parameters():
+    source = b"""LAMMPS data
+
+0 atoms
+1 atom types
+1 angle types
+
+Angle Type Labels
+
+1 bend
+
+Angle Coeffs # class2
+
+1 100 0 0 0
+
+BondBond Coeffs
+
+bend -0.5 1.5 1.75
+
+BondAngle Coeffs
+
+1 0 0 1.5 1.75
+
+Pair Coeffs # lj/class2/coul/long
+
+1 0.125 3.75
+"""
+    frame = mp.io.read_lammps_data(source)
+    reader = mp.io.lammps.LammpsForcefieldReader()
+    ff = reader.read_data_coeffs(
+        frame,
+        units="real",
+        cutoff=9.5,
+        special_lj=(0, 0, 1),
+        special_coul=(0, 0, 1),
+        tail=True,
+    )
+    angle = ff.get_style("angle", "class2").get_type_by_source_id(1)
+    assert angle.name == "bend"
+    assert angle.params["bb_m"] == -0.5
+    assert angle.params["ba_r2"] == 1.75
+    assert ff.get_style("pair", "lj/class2").params["tail"] == 1
+    assert ff.get_style("pair", "coul/long/pme").params["cutoff"] == 9.5
+    with pytest.raises(TypeError, match="tail"):
+        reader.read_data_coeffs(
+            frame, cutoff=9.5, special_lj=(0, 0, 1), special_coul=(0, 0, 1)
+        )
+
+
 def test_read_data_coeffs_reads_the_data_file(data_frame):
-    ff = LammpsForcefieldReader().read_data_coeffs(data_frame)
+    ff = LammpsForcefieldReader().read_data_coeffs(
+        data_frame,
+        cutoff=10,
+        special_lj=(0, 0, 0.5),
+        special_coul=(0, 0, 1 / 1.2),
+        tail=False,
+    )
     text = _include(ff, data_frame)
     assert "pair_coeff hc hc 0.015700 2.649500" in text
     assert "pair_coeff c3 c3 0.109400 3.399700" in text
@@ -388,9 +443,19 @@ def test_read_data_coeffs_reads_the_data_file(data_frame):
 
 
 def test_read_data_coeffs_of_the_text_read_is_the_path_read(data_frame):
-    by_path = LammpsForcefieldReader().read_data_coeffs(data_frame)
+    by_path = LammpsForcefieldReader().read_data_coeffs(
+        data_frame,
+        cutoff=10,
+        special_lj=(0, 0, 0.5),
+        special_coul=(0, 0, 1 / 1.2),
+        tail=False,
+    )
     by_text = LammpsForcefieldReader().read_data_coeffs(
-        mp.io.read_lammps_data(mp.io.Text(_DATA))
+        mp.io.read_lammps_data(mp.io.Text(_DATA)),
+        cutoff=10,
+        special_lj=(0, 0, 0.5),
+        special_coul=(0, 0, 1 / 1.2),
+        tail=False,
     )
     assert _include(by_text, data_frame) == _include(by_path, data_frame)
 
@@ -398,7 +463,13 @@ def test_read_data_coeffs_of_the_text_read_is_the_path_read(data_frame):
 def test_lammps_data_forcefield_lammps_round_trip(data_frame, tmp_path):
     """data file -> ForceField -> data file (frame + ``* Coeffs``) -> the
     same ForceField."""
-    ff = LammpsForcefieldReader().read_data_coeffs(data_frame)
+    ff = LammpsForcefieldReader().read_data_coeffs(
+        data_frame,
+        cutoff=10,
+        special_lj=(0, 0, 0.5),
+        special_coul=(0, 0, 1 / 1.2),
+        tail=False,
+    )
     out = tmp_path / "out.data"
     mp.io.write_lammps_data(out, data_frame)
     out.write_text(
@@ -406,26 +477,50 @@ def test_lammps_data_forcefield_lammps_round_trip(data_frame, tmp_path):
         encoding="utf-8",
     )
     again_frame = mp.io.read_lammps_data(out)
-    again = LammpsForcefieldReader().read_data_coeffs(again_frame, units="real")
+    again = LammpsForcefieldReader().read_data_coeffs(
+        again_frame,
+        units="real",
+        cutoff=10,
+        special_lj=(0, 0, 0.5),
+        special_coul=(0, 0, 1 / 1.2),
+        tail=False,
+    )
     assert _include(again, again_frame) == _include(ff, data_frame)
 
 
 def test_read_data_coeffs_refuses_other_units(data_frame):
     with pytest.raises(ValueError, match="metal"):
-        LammpsForcefieldReader().read_data_coeffs(data_frame, units="metal")
+        LammpsForcefieldReader().read_data_coeffs(
+            data_frame,
+            units="metal",
+            cutoff=10,
+            special_lj=(0, 0, 0.5),
+            special_coul=(0, 0, 1 / 1.2),
+            tail=False,
+        )
 
 
 def test_read_data_coeffs_needs_coeffs(data_frame, tmp_path):
     path = tmp_path / "bare.data"
     mp.io.write_lammps_data(path, data_frame)
     with pytest.raises(ValueError, match="lammps_coeffs_text"):
-        LammpsForcefieldReader().read_data_coeffs(mp.io.read_lammps_data(path))
+        LammpsForcefieldReader().read_data_coeffs(
+            mp.io.read_lammps_data(path),
+            cutoff=10,
+            special_lj=(0, 0, 0.5),
+            special_coul=(0, 0, 1 / 1.2),
+            tail=False,
+        )
 
 
 def test_read_lammps_data_coeffs_names_a_missing_file(tmp_path):
     with pytest.raises(OSError, match="absent.data"):
         mp.io.lammps.LammpsForcefieldReader().read_data_coeffs(
-            mp.io.read_lammps_data(tmp_path / "absent.data")
+            mp.io.read_lammps_data(tmp_path / "absent.data"),
+            cutoff=10,
+            special_lj=(0, 0, 0.5),
+            special_coul=(0, 0, 1 / 1.2),
+            tail=False,
         )
 
 

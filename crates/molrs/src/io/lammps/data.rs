@@ -521,6 +521,22 @@ fn push_atom_line(
 // Section parsers
 // ============================================================================
 
+/// Keep diagnostics in the original file's line coordinates across sections.
+struct DataLines<'a, R> {
+    input: &'a mut R,
+    number: usize,
+}
+
+impl<R: BufRead> DataLines<'_, R> {
+    fn read_line(&mut self, line: &mut String) -> std::io::Result<usize> {
+        let n = self.input.read_line(line)?;
+        if n != 0 {
+            self.number += 1;
+        }
+        Ok(n)
+    }
+}
+
 /// Read the header up to the first section header, which is returned.
 ///
 /// As in LAMMPS `read_data`, every header line is a keyword line; a line that
@@ -529,7 +545,7 @@ fn push_atom_line(
 /// it. The general-triclinic keywords (`avec`, `bvec`, `cvec`, `abc origin`)
 /// are not read, so they are refused rather than leaving the box unset.
 fn parse_header_with_first_section<R: BufRead>(
-    reader: &mut R,
+    reader: &mut DataLines<'_, R>,
     skipped: &HashSet<String>,
 ) -> std::io::Result<(LammpsDataHeader, Option<SectionHeader>)> {
     let mut header = LammpsDataHeader::default();
@@ -715,9 +731,9 @@ fn not_a_row(section: &str, row: &str) -> std::io::Error {
 /// Read the body of the current section up to the next section header (which
 /// is returned) or EOF, handing every non-blank, non-comment line to `row`.
 fn for_each_row<R: BufRead>(
-    reader: &mut R,
+    reader: &mut DataLines<'_, R>,
     skipped: &HashSet<String>,
-    mut row: impl FnMut(&str) -> std::io::Result<()>,
+    mut row: impl FnMut(usize, &str) -> std::io::Result<()>,
 ) -> std::io::Result<Option<SectionHeader>> {
     let mut line = String::new();
     loop {
@@ -732,7 +748,7 @@ fn for_each_row<R: BufRead>(
         if let Some(header) = SectionHeader::parse(&line, skipped) {
             return Ok(Some(header));
         }
-        row(trimmed)?;
+        row(reader.number, trimmed)?;
     }
 }
 
@@ -740,12 +756,12 @@ fn for_each_row<R: BufRead>(
 /// A row that does not start with a type id is refused as a section this
 /// reader does not read.
 fn parse_type_labels<R: BufRead>(
-    reader: &mut R,
+    reader: &mut DataLines<'_, R>,
     section: &str,
     skipped: &HashSet<String>,
 ) -> std::io::Result<(HashMap<String, String>, Option<SectionHeader>)> {
     let mut labels = HashMap::new();
-    let next = for_each_row(reader, skipped, |row| {
+    let next = for_each_row(reader, skipped, |_, row| {
         let tokens = tokenize(row);
         if tokens.first().is_none_or(|t| t.parse::<I>().is_err()) {
             return Err(not_a_row(section, row));
@@ -764,13 +780,13 @@ fn parse_type_labels<R: BufRead>(
 /// Masses section: `type mass` per row → map type-id → mass. `type` is a
 /// numeric type id or a label from the `Atom Type Labels` read before it.
 fn parse_masses<R: BufRead>(
-    reader: &mut R,
+    reader: &mut DataLines<'_, R>,
     atom_type_labels: &HashMap<String, String>,
     skipped: &HashSet<String>,
 ) -> std::io::Result<(HashMap<I, F>, Option<SectionHeader>)> {
     let label_to_id = invert_type_labels(atom_type_labels);
     let mut masses = HashMap::new();
-    let next = for_each_row(reader, skipped, |row| {
+    let next = for_each_row(reader, skipped, |_, row| {
         let tokens = tokenize(row);
         if tokens.len() < 2 {
             return Err(invalid_data(format!(
@@ -797,7 +813,7 @@ fn parse_masses<R: BufRead>(
 }
 
 fn parse_atoms_streamed<R: BufRead>(
-    reader: &mut R,
+    reader: &mut DataLines<'_, R>,
     n_atoms: usize,
     style_hint: Option<&str>,
 ) -> std::io::Result<AtomColumns> {
@@ -851,7 +867,7 @@ fn parse_atoms_streamed<R: BufRead>(
 }
 
 fn parse_topology_section<R: BufRead>(
-    reader: &mut R,
+    reader: &mut DataLines<'_, R>,
     count: usize,
     n_members: usize,
     section: &str,
@@ -901,7 +917,7 @@ fn parse_topology_section<R: BufRead>(
 /// An id that is not an atom, an id given twice, and fewer rows than atoms are
 /// each refused with an `InvalidData` error naming `section`.
 fn parse_per_atom_rows<const K: usize, R: BufRead>(
-    reader: &mut R,
+    reader: &mut DataLines<'_, R>,
     ids: &[I],
     section: &str,
     skipped: &HashSet<String>,
@@ -910,7 +926,7 @@ fn parse_per_atom_rows<const K: usize, R: BufRead>(
     let mut values = vec![[0.0 as F; K]; ids.len()];
     let mut seen = vec![false; ids.len()];
     let mut filled = 0usize;
-    let next = for_each_row(reader, skipped, |row| {
+    let next = for_each_row(reader, skipped, |_, row| {
         let invalid = |why: String| invalid_data(format!("Invalid {section} line `{row}`: {why}"));
         let tokens = tokenize(row);
         if tokens.len() < K + 1 {
@@ -1028,6 +1044,27 @@ struct ParsedDataFile {
     improper_type_labels: HashMap<String, String>,
     /// Captured `* Coeffs` section bodies for force-field I/O (no style lines).
     coeffs_text: String,
+    last_coeff_line: usize,
+}
+
+pub(super) fn declared_type_counts(
+    frame: &impl FrameAccess,
+) -> Result<std::collections::BTreeMap<String, u32>, String> {
+    let mut counts = std::collections::BTreeMap::new();
+    if let Some(raw) = frame.meta_ref().get("lammps_counts") {
+        for field in raw.as_str().ok_or("lammps_counts must be text")?.split(',') {
+            let (name, value) = field.split_once('=').ok_or("malformed lammps_counts")?;
+            if let Some(category) = name.strip_suffix("_types") {
+                counts.insert(
+                    if category == "atom" { "pair" } else { category }.into(),
+                    value
+                        .parse()
+                        .map_err(|_| format!("invalid {name}: {value}"))?,
+                );
+            }
+        }
+    }
+    Ok(counts)
 }
 
 fn build_frame(mut parsed: ParsedDataFile) -> std::io::Result<Frame> {
@@ -1233,14 +1270,14 @@ fn build_frame(mut parsed: ParsedDataFile) -> std::io::Result<Frame> {
 /// section reader consumed it, `None` when it stopped at a row count.
 fn dispatch_section<R: BufRead>(
     header: &SectionHeader,
-    reader: &mut R,
+    reader: &mut DataLines<'_, R>,
     parsed: &mut ParsedDataFile,
     skipped: &HashSet<String>,
     atom_style: Option<&str>,
 ) -> std::io::Result<Option<SectionHeader>> {
     let name = header.name.as_str();
     if skipped.contains(name) {
-        return for_each_row(reader, skipped, |_| Ok(()));
+        return for_each_row(reader, skipped, |_, _| Ok(()));
     }
     match name {
         "Atom Type Labels" => {
@@ -1346,19 +1383,25 @@ fn dispatch_section<R: BufRead>(
             .into_iter()
             .flat_map(|labels| labels.values().map(String::as_str))
             .collect();
-            let text = &mut parsed.coeffs_text;
-            if !text.is_empty() {
+            // Keep the text at original line offsets. Non-coefficient lines cost
+            // one newline each and their potentially large payload is discarded.
+            let mut capture = |line: usize, raw: &str| {
+                let text = &mut parsed.coeffs_text;
+                text.extend(std::iter::repeat_n('\n', line - parsed.last_coeff_line - 1));
+                text.push_str(raw.trim_end());
                 text.push('\n');
-            }
-            text.push_str(header.line.trim());
-            text.push('\n');
-            for_each_row(reader, skipped, |row| {
+                parsed.last_coeff_line = line;
+            };
+            capture(reader.number, &header.line);
+            for_each_row(reader, skipped, |line, row| {
                 let first = tokenize(row).first().copied().unwrap_or(row);
                 if first.parse::<I>().is_err() && !declared.contains(first) {
-                    return Err(not_a_row(name, row));
+                    return Err(invalid_data(format!(
+                        "{name} type {first} line {line}: {}",
+                        not_a_row(name, row)
+                    )));
                 }
-                text.push_str(row);
-                text.push('\n');
+                capture(line, row);
                 Ok(())
             })
         }
@@ -1457,7 +1500,11 @@ impl<R: BufRead + Seek> LammpsDataReader<R> {
 
     fn parse_file(&mut self) -> std::io::Result<Option<Frame>> {
         self.reader.seek(SeekFrom::Start(0))?;
-        let (header, first) = parse_header_with_first_section(&mut self.reader, &self.skipped)?;
+        let mut reader = DataLines {
+            input: &mut self.reader,
+            number: 0,
+        };
+        let (header, first) = parse_header_with_first_section(&mut reader, &self.skipped)?;
         let mut parsed = ParsedDataFile {
             header,
             atoms: AtomColumns::with_capacity(0),
@@ -1473,6 +1520,7 @@ impl<R: BufRead + Seek> LammpsDataReader<R> {
             dihedral_type_labels: HashMap::new(),
             improper_type_labels: HashMap::new(),
             coeffs_text: String::new(),
+            last_coeff_line: 0,
         };
 
         let mut pending = first;
@@ -1490,7 +1538,7 @@ impl<R: BufRead + Seek> LammpsDataReader<R> {
                 }
                 pending = dispatch_section(
                     &section,
-                    &mut self.reader,
+                    &mut reader,
                     &mut parsed,
                     &self.skipped,
                     self.atom_style.as_deref(),
@@ -1499,7 +1547,7 @@ impl<R: BufRead + Seek> LammpsDataReader<R> {
             // A section that stops at its row count leaves the reader between
             // sections: scan to the next header.
             line.clear();
-            if self.reader.read_line(&mut line)? == 0 {
+            if reader.read_line(&mut line)? == 0 {
                 break;
             }
             let trimmed = line.trim();
@@ -2140,13 +2188,23 @@ fn write_lammps_data_frame_with<W: Write>(
         .fields
         .iter()
         .any(|f| matches!(f, DataField::Mass | DataField::Density | DataField::SmdMass));
+    let declared = declared_type_counts(frame).map_err(invalid_data)?;
+    let count = |category: &str, used: usize| {
+        used.max(declared.get(category).copied().unwrap_or(0) as usize)
+    };
+    let n_atom_types = count("pair", atom_rt.n_types().max(1));
+    let n_bond_types = count("bond", bond_rt.map(|r| r.n_types()).unwrap_or(0));
+    let n_angle_types = count("angle", angle_rt.map(|r| r.n_types()).unwrap_or(0));
+    let n_dihedral_types = count("dihedral", dihedral_rt.map(|r| r.n_types()).unwrap_or(0));
+    let n_improper_types = count("improper", improper_rt.map(|r| r.n_types()).unwrap_or(0));
+
     let type_masses = if per_atom_mass {
         None
     } else {
         Some(resolve_type_masses(
             frame,
             atom_rt,
-            atom_rt.n_types().max(1),
+            n_atom_types,
             row_masses.as_deref(),
         )?)
     };
@@ -2171,12 +2229,6 @@ fn write_lammps_data_frame_with<W: Write>(
     let n_crossterms = frame
         .visit_block("cmaps", |b| b.n_rows().unwrap_or(0))
         .unwrap_or(0);
-
-    let n_atom_types = atom_rt.n_types().max(1);
-    let n_bond_types = bond_rt.map(|r| r.n_types()).unwrap_or(0);
-    let n_angle_types = angle_rt.map(|r| r.n_types()).unwrap_or(0);
-    let n_dihedral_types = dihedral_rt.map(|r| r.n_types()).unwrap_or(0);
-    let n_improper_types = improper_rt.map(|r| r.n_types()).unwrap_or(0);
 
     if let Some(flags) = drude_flags(frame, atom_rt.type_ids(), n_atom_types) {
         // LAMMPS skips comment lines in the header; the DRUDE package's
