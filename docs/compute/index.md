@@ -45,11 +45,14 @@ measurement stays identical. Every optional setting has its default in the
 native core; `LocalDensity.spec()` lists them, and an instance reports its own
 through `.tunables()`.
 
-### Three computes are streams
+### Streaming over frames
 
-`Msd`, `Vacf` and `Rdf` average over a whole trajectory, so they have no
-`.compute(...)`. Their second beat is a stream: `.accumulator()` hands out an
-accumulator, you `push` one frame at a time, and `finish()` reads the result
+`Unwrap` can process a whole array or return a continuous frame from each
+`push`. This lets a displacement calculation consume that frame immediately.
+
+`Msd`, `Vacf`, `Rdf` and `EnergyDrift` accumulate results over a trajectory.
+Call `.accumulator()` to start, `push` one frame at a time and read the result
+with `finish()`
 over every frame pushed so far — without consuming the accumulator, so a run
 can be inspected and continued. Memory stays bounded however long the
 trajectory is:
@@ -87,7 +90,7 @@ or wrapped coordinates, which charges, which molecules — is a decision only
 you can make, so you make it with the Frame/Block API (`frame.coords`,
 `frame["atoms"]["q"]`, `frame.box`) and hand the arrays over. A trajectory is
 one `np.stack` of per-frame coordinates into a `(T, N, 3)` array — or, for
-the three streams, one `push` per frame.
+a stream, one `push` per frame.
 
 Transport and dielectric analyses take those time series and follow an
 explicit **compose** pattern: a series is built, a raw correlation comes out of

@@ -453,7 +453,7 @@ class TestTimeSeries:
 
 
 def test_unwrap_changing_box(TEST_DATA_DIR):
-    samples = np.loadtxt(TEST_DATA_DIR / "unwrap.txt")
+    samples = np.loadtxt(TEST_DATA_DIR / "unwrap.txt", encoding="ascii")
     stream = mp.compute.Unwrap().accumulator()
     for length, x, expected in samples:
         box = mp.core.Box(mp.core.Cell.lengths([length] * 3))

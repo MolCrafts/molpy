@@ -24,6 +24,9 @@ Four are **streams only**, as in the core (``molrs::compute::Stream``):
 consume the accumulator — memory stays bounded whatever the trajectory
 length.
 
+``Unwrap`` supports both contracts. Each push into its
+:class:`UnwrapAccumulator` returns the continuous coordinates for that frame.
+
 A result is a read-only object, and a result one compute produces is what the
 next consumes: ``Msd`` gives a ``TimeCorrelation`` that ``LinearFit`` reads,
 ``Steinhardt`` a ``SteinhardtResult`` that ``Pca`` reads, ``Cluster`` a
