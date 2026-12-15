@@ -112,7 +112,7 @@ impl Compute for BinaryTransport {
                 correlation,
                 channel,
             })?;
-            *value = line.slope * unit_factors::ANGSTROM2_PER_PS_TO_M2_PER_S.get() / 6.;
+            *value = line.einstein_3d();
         }
         let [d_plus, d_minus, pp, mm, pm] = terms;
         let self_pp = d_plus * pairs as F;

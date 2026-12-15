@@ -9,7 +9,8 @@ use crate::array::{ArrayArg1, ArrayArg2, ArrayArg3};
 use molrs::compute::{
     Accumulate, BinaryTransport, BinaryTransportInput, BinaryTransportResult, Compute, Correlator,
     CorrelatorAccumulator, CorrelatorFrame, CorrelatorInput, CurrentAcf, CurrentAcfInput,
-    Derivative, DerivativeInput, DipoleAcf, DipoleAcfInput, EnergyDrift, EnergyDriftAccumulator,
+    Derivative, DerivativeInput, DipoleAcf, DipoleAcfInput, DisplacementShells,
+    DisplacementShellsInput, DisplacementShellsResult, EnergyDrift, EnergyDriftAccumulator,
     EnergyDriftResult, EnergyDriftSample, LagKernel, Msd, OneSidedSpectrum, OnsagerCorrelation,
     OnsagerInput, OriginMoments, OriginMomentsInput, OriginMomentsResult, ReorientationAcf,
     ReorientationAcfInput, RotationalAutocorrelation, RotationalAutocorrelationInput, RouseModes,
@@ -1198,7 +1199,65 @@ impl PyStateTransitionsResult {
     }
 }
 
+py_result! {
+    /// Distinct displacement dot products by initial radial or chain separation.
+    PyDisplacementShellsResult(DisplacementShellsResult) as "DisplacementShellsResult" {edges,half_box,counts,correlation,cumulative,tail,full,origins}
+}
+/// Distinct displacement dot products by initial radial or chain separation.
+#[pyclass(module = "molpy.compute", name = "DisplacementShells", frozen)]
+struct PyDisplacementShells {
+    inner: DisplacementShells,
+}
+#[pymethods]
+impl PyDisplacementShells {
+    #[new]
+    fn new(n_bins: usize, stride: usize, self_query: bool, chain_length: usize) -> Result<Self> {
+        Ok(Self {
+            inner: DisplacementShells::new(n_bins, stride, self_query, chain_length)?,
+        })
+    }
+    /// Distinct displacement dot products by initial radial or chain separation.
+    ///
+    /// Args:
+    ///     a: Unwrapped first population in a common frame.
+    ///     b: Unwrapped second population in that frame.
+    ///     initial_a: Physical first-population coordinates for initial distances.
+    ///     initial_b: Physical second-population coordinates for initial distances.
+    ///     boxes: One periodic cell per sample.
+    ///     lags: Lags in frames.
+    ///
+    /// Returns:
+    ///     DisplacementShellsResult with edges, half_box, counts, correlation, cumulative, tail, full, origins.
+    #[pyo3(signature=(*,a,b,initial_a,initial_b,boxes,lags))]
+    fn compute(
+        &self,
+        a: crate::array::ArrayArg3<'_, f64>,
+        b: crate::array::ArrayArg3<'_, f64>,
+        initial_a: crate::array::ArrayArg3<'_, f64>,
+        initial_b: crate::array::ArrayArg3<'_, f64>,
+        boxes: Vec<PyRef<'_, crate::core::simbox::PyBox>>,
+        lags: Vec<usize>,
+    ) -> Result<PyDisplacementShellsResult> {
+        let boxes = args::boxes(&boxes);
+        Ok(self
+            .inner
+            .compute(DisplacementShellsInput {
+                a: a.as_array(),
+                b: b.as_array(),
+                initial_a: initial_a.as_array(),
+                initial_b: initial_b.as_array(),
+                boxes: &boxes,
+                lags: &lags,
+            })?
+            .into())
+    }
+}
+described!(PyDisplacementShells, DisplacementShells);
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyDisplacementShells>()?;
+    m.add_class::<PyDisplacementShellsResult>()?;
+
     m.add_class::<PyStateTransitions>()?;
     m.add_class::<PyStateTransitionsResult>()?;
 

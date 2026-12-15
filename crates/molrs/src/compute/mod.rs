@@ -487,7 +487,8 @@ pub use spectroscopy::{
 pub use time_series::{
     BinaryTransport, BinaryTransportInput, BinaryTransportResult, Correlator,
     CorrelatorAccumulator, CorrelatorFrame, CorrelatorInput, CurrentAcf, CurrentAcfInput,
-    Derivative, DerivativeInput, DipoleAcf, DipoleAcfInput, EnergyDrift, EnergyDriftAccumulator,
+    Derivative, DerivativeInput, DipoleAcf, DipoleAcfInput, DisplacementShells,
+    DisplacementShellsInput, DisplacementShellsResult, EnergyDrift, EnergyDriftAccumulator,
     EnergyDriftResult, EnergyDriftSample, FrequencyGrid, LagKernel, LagKernelKind, MeanPolicy, Msd,
     Normalization, OneSidedSpectrum, OnsagerCorrelation, OnsagerInput, OriginMoments,
     OriginMomentsInput, OriginMomentsResult, Origins, Reduction, ReorientationAcf,

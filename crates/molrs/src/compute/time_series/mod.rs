@@ -62,6 +62,7 @@ mod correlator;
 mod current_acf;
 mod derivative;
 mod dipole_acf;
+mod displacement_shells;
 mod energy_drift;
 pub(crate) mod guards;
 mod msd;
@@ -86,6 +87,9 @@ pub use correlator::{Correlator, CorrelatorInput};
 pub use current_acf::{CurrentAcf, CurrentAcfInput};
 pub use derivative::{Derivative, DerivativeInput, Stencil};
 pub use dipole_acf::{DipoleAcf, DipoleAcfInput};
+pub use displacement_shells::{
+    DisplacementShells, DisplacementShellsInput, DisplacementShellsResult,
+};
 pub use energy_drift::{EnergyDrift, EnergyDriftAccumulator, EnergyDriftResult, EnergyDriftSample};
 pub use msd::Msd;
 pub use onsager::{OnsagerCorrelation, OnsagerInput};

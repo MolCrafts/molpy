@@ -799,6 +799,51 @@ impl SiteExchange {
     }
 }
 
+output! {
+    /// Distinct displacement dot products by initial radial or chain separation.
+    DisplacementShellsResult => mc::DisplacementShellsResult
+}
+/// Distinct displacement dot products by initial radial or chain separation.
+#[wasm_bindgen]
+pub struct DisplacementShells {
+    inner: mc::DisplacementShells,
+}
+#[wasm_bindgen]
+impl DisplacementShells {
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        n_bins: usize,
+        stride: usize,
+        self_query: bool,
+        chain_length: usize,
+    ) -> Result<DisplacementShells, JsError> {
+        Ok(Self {
+            inner: mc::DisplacementShells::new(n_bins, stride, self_query, chain_length)?,
+        })
+    }
+    /// Supply `{ a, b, initial_a, initial_b, boxes, lags }`.
+    pub fn compute(&self, data: &JsValue) -> Result<DisplacementShellsResult, JsError> {
+        let data = Fields::new(data, "DisplacementShells")?;
+        let a = data.cube("a")?;
+        let b = data.cube("b")?;
+        let initial_a = data.cube("initial_a")?;
+        let initial_b = data.cube("initial_b")?;
+        let boxes = data.boxes("boxes")?;
+        let lags = data.indices("lags")?;
+        Ok(self
+            .inner
+            .compute(mc::DisplacementShellsInput {
+                a: a.view(),
+                b: b.view(),
+                initial_a: initial_a.view(),
+                initial_b: initial_b.view(),
+                boxes: &boxes,
+                lags: &lags,
+            })?
+            .into())
+    }
+}
+
 described!(
     Correlator => mc::Correlator,
     Msd => mc::Msd,
@@ -810,6 +855,7 @@ described!(
     StateTransitions => mc::StateTransitions,
     CoordinationEnvironment => mc::CoordinationEnvironment,
     SiteExchange => mc::SiteExchange,
+    DisplacementShells => mc::DisplacementShells,
     OnsagerCorrelation => mc::OnsagerCorrelation,
     DipoleAcf => mc::DipoleAcf,
     CurrentAcf => mc::CurrentAcf,

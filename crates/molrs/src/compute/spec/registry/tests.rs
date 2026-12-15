@@ -150,6 +150,7 @@ fn cases() -> Result<Vec<Case>, ComputeError> {
         case(StateTransitions::new(3, 2)?),
         case(CoordinationEnvironment::new(4, 3.8, 3.2)?),
         case(SiteExchange::new(4, 2)?),
+        case(DisplacementShells::new(4, 1, true, 0)?),
         case(OnsagerCorrelation::new(8)),
         case(DipoleAcf::new(8)),
         case(CurrentAcf::new(8)),

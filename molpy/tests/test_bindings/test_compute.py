@@ -45,6 +45,12 @@ REQUIRED: dict[str, dict[str, object]] = {
         "ligand_cutoff": 3.2,
     },
     "SiteExchange": {"chain_length": 4, "min_frames": 2},
+    "DisplacementShells": {
+        "n_bins": 4,
+        "stride": 1,
+        "self_query": True,
+        "chain_length": 0,
+    },
     "OnsagerCorrelation": {"max_lag": 4},
     "DipoleAcf": {"max_lag": 4},
     "CurrentAcf": {"max_lag": 4},
