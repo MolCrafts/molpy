@@ -9,12 +9,14 @@ of a :class:`molpy.simulation.Simulation`.
 """
 
 from molpy._core import (
+    Edr,
     GromacsMdpWriter,
     GromacsTopForcefieldReader,
     GromacsTopForcefieldWriter,
 )
 
 __all__ = [
+    "Edr",
     "GromacsMdpWriter",
     "GromacsTopForcefieldReader",
     "GromacsTopForcefieldWriter",

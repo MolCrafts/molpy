@@ -140,7 +140,10 @@ fn close(got: Vec<F>, want: &[F]) {
 #[test]
 fn each_frame_is_a_row_in_either_precision() {
     for is_double in [false, true] {
-        let block = read_edr(two_frames(is_double).as_slice(), "real").unwrap();
+        let block = read_edr(two_frames(is_double).as_slice())
+            .unwrap()
+            .thermo_block("real")
+            .unwrap();
         assert_eq!(
             block.keys().collect::<Vec<_>>(),
             [
@@ -174,13 +177,16 @@ fn each_frame_is_a_row_in_either_precision() {
 
 #[test]
 fn a_file_of_names_only_has_no_rows() {
-    let block = read_edr(names_section(&TERMS).as_slice(), "openmm").unwrap();
+    let block = read_edr(names_section(&TERMS).as_slice())
+        .unwrap()
+        .thermo_block("openmm")
+        .unwrap();
     assert_eq!(block.n_rows(), Some(0));
     assert!(block.contains_key("potential_energy"));
 }
 
 fn refused(bytes: &[u8]) -> String {
-    let err = read_edr(bytes, "openmm").unwrap_err();
+    let err = read_edr(bytes).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
     err.to_string()
 }
@@ -244,7 +250,10 @@ fn a_named_term_in_another_unit_is_refused() {
 #[test]
 fn units_it_cannot_be_stated_in_are_refused() {
     for units in ["lj", "furlongs"] {
-        let err = read_edr(two_frames(false).as_slice(), units).unwrap_err();
+        let err = read_edr(two_frames(false).as_slice())
+            .unwrap()
+            .thermo_block(units)
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{err}");
     }
 }

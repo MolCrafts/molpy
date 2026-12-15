@@ -54,47 +54,97 @@ fn quantity(term: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
-/// Read a GROMACS `.edr` energy file into the thermo block: a row per
-/// frame, its `step` and `time` (from the frame header), each term GROMACS
-/// names (`Potential`, `Kinetic En.`, `Total Energy`, `Conserved En.`,
-/// `Enthalpy`, `Temperature`, `Pressure`, `Volume`, `Density`) under its
-/// [`keys::THERMO_KEYS`] name and converted to the unit preset `units`, and
-/// every other term (`LJ (SR)`, `Box-X`, `Pres. DC`) under GROMACS's name with
-/// GROMACS's numbers. Each frame's instantaneous value is read; the sums
-/// GROMACS keeps for its averages, and the blocks (free-energy, restraint
-/// and AWH data), are skipped.
-///
-/// # Errors
-///
-/// `InvalidInput` when `units` names no built-in unit preset, or one
-/// GROMACS's cannot be converted to (`lj`). `InvalidData` for what is not a
-/// version-5 `.edr`, or not one this reader can read without guessing: a
-/// wrong magic number, another version, a truncated names section or frame,
-/// a frame of another term count or `e_size`, a named term in another unit
-/// than GROMACS writes, or a block of characters or strings.
-pub fn read_edr<'a>(src: impl Into<Source<'a>>, units: &str) -> io::Result<Block> {
+/// Instantaneous GROMACS energy samples, in header order.
+#[derive(Debug)]
+pub struct Edr {
+    terms: Vec<Term>,
+    series: Series,
+}
+
+/// Read a version-5 GROMACS energy file in single or double precision.
+/// Unsupported headers, inconsistent frames and truncated payloads are errors.
+pub fn read_edr<'a>(src: impl Into<Source<'a>>) -> io::Result<Edr> {
     let src = src.into();
-    let to = UnitPreset::builtin(units).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("`{units}` is no unit preset"),
-        )
-    })?;
-    let bytes = src.bytes()?;
-    let columns = parse(&bytes).map_err(|e| super::invalid_data(format!("{}: {e}", src.name())))?;
-    thermo_block(columns, &UnitPreset::openmm(), &to)
-        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", src.name())))
+    parse(&src.bytes()?).map_err(|e| super::invalid_data(format!("{}: {e}", src.name())))
+}
+
+impl Edr {
+    /// Term names paired with their units, including empty units.
+    pub fn units(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.terms
+            .iter()
+            .map(|t| (t.name.as_str(), t.unit.as_str()))
+    }
+
+    /// Integer steps, time in ps and each instantaneous term in its file units.
+    pub fn block(&self) -> io::Result<Block> {
+        use ndarray::Array1;
+        let mut block = Block::new();
+        block
+            .insert(
+                keys::STEP,
+                Array1::from(self.series.steps.clone()).into_dyn(),
+                None,
+            )
+            .map_err(super::invalid_data)?;
+        for (name, values) in std::iter::once((keys::TIME, &self.series.times)).chain(
+            self.terms
+                .iter()
+                .map(|t| t.name.as_str())
+                .zip(&self.series.terms),
+        ) {
+            block
+                .insert(name, Array1::from(values.clone()).into_dyn(), None)
+                .map_err(super::invalid_data)?;
+        }
+        Ok(block)
+    }
+
+    /// Convert recognized quantities to the thermo schema and unit preset.
+    /// Other columns retain their original names and units.
+    pub fn thermo_block(&self, units: &str) -> io::Result<Block> {
+        let to = UnitPreset::builtin(units).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("`{units}` is no unit preset"),
+            )
+        })?;
+        let density = UnitRegistry::global()
+            .factor("kilogram / meter ** 3", UnitPreset::openmm().density())
+            .map_err(super::invalid_data)?;
+        let mut columns = vec![
+            (
+                keys::STEP.to_owned(),
+                Cells::Steps(self.series.steps.clone()),
+            ),
+            (
+                keys::TIME.to_owned(),
+                Cells::numbers(self.series.times.iter().copied()),
+            ),
+        ];
+        for (term, values) in self.terms.iter().zip(&self.series.terms) {
+            let key = quantity(&term.name).map_or(term.name.as_str(), |(key, _)| key);
+            let scale = if term.name == "Density" { density } else { 1.0 };
+            columns.push((
+                key.to_owned(),
+                Cells::numbers(values.iter().map(|v| v * scale)),
+            ));
+        }
+        thermo_block(columns, &UnitPreset::openmm(), &to)
+    }
 }
 
 /// One energy term of the names section.
+#[derive(Debug)]
 struct Term {
     name: String,
     unit: String,
 }
 
 /// The values of every frame, by term.
+#[derive(Debug)]
 struct Series {
-    steps: Vec<F>,
+    steps: Vec<i64>,
     times: Vec<F>,
     terms: Vec<Vec<F>>,
 }
@@ -115,7 +165,7 @@ fn count(r: &mut Cursor<&[u8]>, what: &str) -> Result<usize, String> {
     usize::try_from(n).map_err(|_| format!("{what} is {n}"))
 }
 
-fn parse(bytes: &[u8]) -> Result<Vec<(String, Cells)>, String> {
+fn parse(bytes: &[u8]) -> Result<Edr, String> {
     let mut r = Cursor::new(bytes);
     let terms = names(&mut r).map_err(|e| format!("the energy names: {e}"))?;
     let mut series = Series {
@@ -130,32 +180,7 @@ fn parse(bytes: &[u8]) -> Result<Vec<(String, Cells)>, String> {
             frame(&mut r, is_double, &mut series).map_err(|e| format!("frame {index}: {e}"))?;
         }
     }
-    let density = UnitRegistry::global()
-        .factor("kilogram / meter ** 3", UnitPreset::openmm().density())
-        .map_err(|e| format!("density from kg/m^3: {e}"))?;
-    let mut columns = vec![
-        (keys::STEP.to_owned(), Cells::numbers(series.steps)),
-        (keys::TIME.to_owned(), Cells::numbers(series.times)),
-    ];
-    for (term, values) in terms.into_iter().zip(series.terms) {
-        let column = match quantity(&term.name) {
-            Some((_, unit)) if term.unit != unit => {
-                return Err(format!(
-                    "`{}` is in `{}`, not the `{unit}` GROMACS writes it in",
-                    term.name, term.unit
-                ));
-            }
-            // The `openmm` preset states a density in g/cm³.
-            Some((keys::DENSITY, _)) => (
-                keys::DENSITY.to_owned(),
-                Cells::numbers(values.into_iter().map(|v| v * density)),
-            ),
-            Some((key, _)) => (key.to_owned(), Cells::numbers(values)),
-            None => (term.name, Cells::numbers(values)),
-        };
-        columns.push(column);
-    }
-    Ok(columns)
+    Ok(Edr { terms, series })
 }
 
 /// The names section: every term's name and unit.
@@ -178,14 +203,24 @@ fn names(r: &mut Cursor<&[u8]>) -> Result<Vec<Term>, String> {
         ));
     }
     let n = count(r, "the term count")?;
-    (0..n)
-        .map(|_| {
-            Ok(Term {
-                name: decode_string(r).map_err(short)?,
-                unit: decode_string(r).map_err(short)?,
-            })
-        })
-        .collect()
+    let mut seen = std::collections::HashSet::from([keys::STEP.to_owned(), keys::TIME.to_owned()]);
+    let mut terms = Vec::new();
+    for _ in 0..n {
+        let name = decode_string(r).map_err(short)?;
+        let unit = decode_string(r).map_err(short)?;
+        if !seen.insert(name.clone()) {
+            return Err(format!("duplicate column {name}"));
+        }
+        if let Some((_, expected)) = quantity(&name)
+            && unit != expected
+        {
+            return Err(format!(
+                "`{name}` is in `{unit}`, not the `{expected}` GROMACS writes it in"
+            ));
+        }
+        terms.push(Term { name, unit });
+    }
+    Ok(terms)
 }
 
 /// Whether the frames hold doubles: the first frame's probe and magic read
@@ -216,7 +251,10 @@ struct SubBlock {
 /// One frame: its header, its energies, its blocks skipped.
 fn frame(r: &mut Cursor<&[u8]>, is_double: bool, series: &mut Series) -> Result<(), String> {
     let real_size = if is_double { 8 } else { 4 };
-    decode_real(r, is_double).map_err(short)?;
+    let probe = decode_real(r, is_double).map_err(short)?;
+    if !probe.is_finite() || probe >= PROBE_BELOW {
+        return Err(format!("invalid frame probe {probe}"));
+    }
     let magic = decode_i32(r).map_err(short)?;
     if magic != FRAME_MAGIC {
         return Err(format!("magic {magic}, not {FRAME_MAGIC}"));
@@ -229,7 +267,7 @@ fn frame(r: &mut Cursor<&[u8]>, is_double: bool, series: &mut Series) -> Result<
     }
     let time = decode_f64(r).map_err(short)?;
     let step = decode_i64(r).map_err(short)?;
-    let nsum = decode_i32(r).map_err(short)?;
+    let nsum = count(r, "nsum")?;
     decode_i64(r).map_err(short)?; // nsteps
     decode_f64(r).map_err(short)?; // dt
     let nre = count(r, "the term count")?;
@@ -284,7 +322,7 @@ fn frame(r: &mut Cursor<&[u8]>, is_double: bool, series: &mut Series) -> Result<
         }
         r.set_position(r.position() + skip);
     }
-    series.steps.push(step as F);
+    series.steps.push(step);
     series.times.push(time);
     Ok(())
 }

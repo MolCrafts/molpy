@@ -7,8 +7,6 @@ column and the error mapping.
 
 from __future__ import annotations
 
-import struct
-
 import numpy as np
 import pytest
 
@@ -47,34 +45,33 @@ def test_what_the_reader_refuses_is_a_value_error():
         mp.io.read_openmm_state_data(mp.io.Text(_REPORT), "furlongs")
 
 
-def _xdr_string(text: str) -> bytes:
-    data = text.encode()
-    return struct.pack(">I", len(data)) + data + b"\0" * (-len(data) % 4)
-
-
-def _edr() -> bytes:
-    """A single-precision version-5 ``.edr``: one term, one frame."""
-    names = struct.pack(">iii", -55555, 5, 1) + _xdr_string("Potential")
-    names += _xdr_string("kJ/mol")
-    header = struct.pack(">fii", -2e10, -7777777, 5)
-    header += struct.pack(">dqiqd", 2.0, 1000, 0, 1, 0.002)
-    header += struct.pack(">iii", 1, 0, 0)  # nre, reserved, nblock
-    header += struct.pack(">iii", 16, 0, 0)  # e_size, two reserved
-    return names + header + struct.pack(">f", -418.4)
-
-
-def test_edr_is_a_block_under_the_thermo_keys(tmp_path):
-    path = tmp_path / "ener.edr"
-    path.write_bytes(_edr())
-    block = mp.io.read_edr(path, "real")
+def test_edr_samples(TEST_DATA_DIR):
+    directory = TEST_DATA_DIR / "edr"
+    energy = mp.io.read_edr(directory / "samples.edr")
+    block = energy.block
     assert isinstance(block, mp.Block)
-    assert list(block.keys()) == ["step", "time", "potential_energy"]
+    assert energy.units == {
+        "Potential": "kJ/mol",
+        "Density": "kg/m^3",
+        "T-PEO": "K",
+        "Lamb-LI": "",
+    }
+    rows = (directory / "samples.txt").read_text(encoding="ascii").splitlines()
+    names = rows[0].split()
+    assert list(block.keys()) == ["step", "time", *names[2:]]
     assert block["step"].dtype == np.int64
-    np.testing.assert_array_equal(block["step"], [1000])
-    np.testing.assert_allclose(block["time"], [2000.0])
-    np.testing.assert_allclose(block["potential_energy"], [-100.0], rtol=1e-6)
+    for name, column in zip(
+        names, zip(*(line.split() for line in rows[1:]), strict=True), strict=True
+    ):
+        dtype = {"step": np.int64, "time": np.float64}.get(name, np.float32)
+        np.testing.assert_array_equal(block[name], np.array(column, dtype=dtype))
+
+    thermo = energy.thermo_block("real")
+    np.testing.assert_array_equal(thermo["step"], block["step"])
+    assert thermo["time"][0] == 2000.0
+    assert thermo["potential_energy"][0] == pytest.approx(-100.0, rel=1e-6)
 
 
-def test_bytes_that_are_no_edr_are_a_value_error():
+def test_bytes_that_are_no_edr_are_a_value_error(TEST_DATA_DIR):
     with pytest.raises(ValueError, match="not GROMACS's -55555"):
-        mp.io.read_edr(struct.pack(">i", -1), "real")
+        mp.io.read_edr((TEST_DATA_DIR / "edr" / "invalid.edr").read_bytes())
