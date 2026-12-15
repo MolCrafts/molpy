@@ -397,9 +397,9 @@ pub use decomposition::{Pca, PcaInput, PcaResult};
 pub use density::{
     CorrelationFunction, CorrelationFunctionInput, CorrelationFunctionResult, GaussianDensity,
     GaussianDensityInput, GaussianDensityResult, LocalDensity, LocalDensityInput,
-    LocalDensityResult, SpatialDistribution, SpatialDistributionAccumulator,
-    SpatialDistributionFrame, SpatialDistributionResult, SphereVoxelization,
-    SphereVoxelizationInput, SphereVoxelizationResult,
+    LocalDensityResult, MassDensity, MassDensityInput, MassDensityResult, SpatialDistribution,
+    SpatialDistributionAccumulator, SpatialDistributionFrame, SpatialDistributionResult,
+    SphereVoxelization, SphereVoxelizationInput, SphereVoxelizationResult,
 };
 pub use dielectric::{
     DipoleMoment, DipoleMomentInput, DipoleMomentResult, EwaldBoundary, StaticDielectric,
@@ -418,7 +418,8 @@ pub use distribution::{
     InternalCoordinate, Observable,
 };
 pub use dynamics::{
-    PairPresence, PairPresenceInput, Presence, VanHove, VanHoveInput, VanHoveResult,
+    ContactFrame, ContactSurvival, ContactSurvivalAccumulator, PairPresence, PairPresenceInput,
+    Presence, VanHove, VanHoveInput, VanHoveResult,
 };
 pub use environment::{
     AngularSeparationGlobal, AngularSeparationGlobalInput, AngularSeparationGlobalResult,
@@ -482,15 +483,16 @@ pub use spectroscopy::{
     RouteAgreementInput, SumRuleCheck, SumRuleInput,
 };
 pub use time_series::{
-    Correlator, CorrelatorAccumulator, CorrelatorFrame, CorrelatorInput, CurrentAcf,
-    CurrentAcfInput, Derivative, DerivativeInput, DipoleAcf, DipoleAcfInput, EnergyDrift,
-    EnergyDriftAccumulator, EnergyDriftResult, EnergyDriftSample, FrequencyGrid, LagKernel,
-    LagKernelKind, MeanPolicy, Msd, Normalization, OneSidedSpectrum, OnsagerCorrelation,
-    OnsagerInput, Origins, Reduction, ReorientationAcf, ReorientationAcfInput,
-    RotationalAutocorrelation, RotationalAutocorrelationInput, Spectrum, SpectrumInput, Stencil,
-    Survival, SurvivalAccumulator, SurvivalFrame, SurvivalInput, SurvivalKind,
-    SurvivalNormalization, SurvivalOrigin, TimeCorrelation, Ttcf, TtcfInput, Unwrap,
-    UnwrapAccumulator, UnwrapInput, Vacf, Window,
+    BinaryTransport, BinaryTransportInput, BinaryTransportResult, Correlator,
+    CorrelatorAccumulator, CorrelatorFrame, CorrelatorInput, CurrentAcf, CurrentAcfInput,
+    Derivative, DerivativeInput, DipoleAcf, DipoleAcfInput, EnergyDrift, EnergyDriftAccumulator,
+    EnergyDriftResult, EnergyDriftSample, FrequencyGrid, LagKernel, LagKernelKind, MeanPolicy, Msd,
+    Normalization, OneSidedSpectrum, OnsagerCorrelation, OnsagerInput, Origins, Reduction,
+    ReorientationAcf, ReorientationAcfInput, RotationalAutocorrelation,
+    RotationalAutocorrelationInput, Spectrum, SpectrumInput, Stencil, Survival,
+    SurvivalAccumulator, SurvivalFrame, SurvivalInput, SurvivalKind, SurvivalNormalization,
+    SurvivalOrigin, TimeCorrelation, Ttcf, TtcfInput, Unwrap, UnwrapAccumulator, UnwrapInput, Vacf,
+    Window,
 };
 #[cfg(feature = "voronoi")]
 pub use voronoi::{

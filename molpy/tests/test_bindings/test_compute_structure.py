@@ -233,3 +233,10 @@ class TestHBonds:
         assert tuned["dist_cutoff"] == default["dist_cutoff"]
         with pytest.raises(ValueError, match="HBondDistanceKind"):
             mc.HBonds(dist_kind="nope")
+
+
+def test_density_trace():
+    out = mp.compute.MassDensity().compute(
+        masses=np.array([602.214076]), volumes=np.array([1.0, 2.0])
+    )
+    np.testing.assert_allclose(out.density, [1, 0.5])

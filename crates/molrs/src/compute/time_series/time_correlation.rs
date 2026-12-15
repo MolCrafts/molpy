@@ -13,8 +13,9 @@ use crate::compute::ComputeError;
 /// is set by the correlator's [`Reduction`](super::Reduction): one for
 /// `Mean`, one per item for `PerItem`, one per component for `PerComponent`.
 ///
-/// The lag grid is uniform, `t_k = k · dt`; the fits and spectra read their
-/// sample interval off it.
+/// Correlators return a uniform grid, `t_k = k · dt`. Fits can also use
+/// nonuniform coordinates, such as a log transform of positive lags.
+/// Spectra require uniform spacing.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct TimeCorrelation {
@@ -25,6 +26,67 @@ pub struct TimeCorrelation {
 }
 
 impl TimeCorrelation {
+    /// Logarithmic coordinates for power-law fitting. Select positive lags
+    /// before transforming. The transformed axis need not be evenly spaced.
+    pub fn log_log(&self) -> Result<Self, ComputeError> {
+        for channel in 0..self.n_channels() {
+            self.require_channel(channel)?;
+        }
+        if self.lag_times.is_empty()
+            || self.values.is_empty()
+            || self.lag_times.iter().chain(&self.values).any(|x| *x <= 0.)
+        {
+            return Err(ComputeError::OutOfRange {
+                field: "logarithmic coordinates",
+                value: "expected positive finite times and values".into(),
+            });
+        }
+        Ok(Self {
+            lag_times: self.lag_times.mapv(F::ln),
+            values: self.values.mapv(F::ln),
+        })
+    }
+
+    /// Divide each channel by its nonzero initial value.
+    pub fn normalized(&self) -> Result<Self, ComputeError> {
+        let mut result = self.clone();
+        for (i, mut column) in result.values.columns_mut().into_iter().enumerate() {
+            let initial = *self
+                .require_channel(i)?
+                .first()
+                .ok_or(ComputeError::EmptyInput)?;
+            if initial == 0. {
+                return Err(ComputeError::OutOfRange {
+                    field: "initial correlation",
+                    value: initial.to_string(),
+                });
+            }
+            column /= initial;
+        }
+        Ok(result)
+    }
+
+    /// First sampled lag at or below 1/e of the positive initial value.
+    /// A right-censored decay is an error.
+    pub fn decay_time(&self, channel: usize) -> Result<F, ComputeError> {
+        let values = self.require_channel(channel)?;
+        let initial = *values.first().ok_or(ComputeError::EmptyInput)?;
+        if initial <= 0. {
+            return Err(ComputeError::OutOfRange {
+                field: "initial correlation",
+                value: initial.to_string(),
+            });
+        }
+        let index = values
+            .iter()
+            .position(|&x| x <= initial / std::f64::consts::E)
+            .ok_or(ComputeError::OutOfRange {
+                field: "decay",
+                value: "no e-fold crossing".into(),
+            })?;
+        Ok(self.lag_times[index])
+    }
+
     /// Number of lags, `max_lag + 1`.
     pub fn n_lags(&self) -> usize {
         self.values.nrows()
@@ -56,6 +118,12 @@ impl TimeCorrelation {
         &self,
         channel: usize,
     ) -> Result<ArrayView1<'_, F>, ComputeError> {
+        if let Some(index) = self.lag_times.iter().position(|v| !v.is_finite()) {
+            return Err(ComputeError::NonFinite {
+                where_: "lag times",
+                index,
+            });
+        }
         if self.lag_times.len() != self.n_lags() {
             return Err(ComputeError::DimensionMismatch {
                 expected: self.n_lags(),
@@ -118,6 +186,20 @@ mod tests {
             lag_times: array![0.0, 0.5, 1.0],
             values: array![[1.0, 2.0], [0.5, 1.0], [0.25, 0.5]],
         }
+    }
+
+    #[test]
+    fn scaling_and_sampled_decay() {
+        let c = TimeCorrelation {
+            lag_times: array![1., 2., 4.],
+            values: array![[4.], [2.], [1.]],
+        };
+        assert_eq!(c.normalized().unwrap().values, array![[1.], [0.5], [0.25]]);
+        assert_eq!(c.decay_time(0).unwrap(), 4.);
+        assert_eq!(c.log_log().unwrap().values[[2, 0]], 0.);
+        let mut bad = c;
+        bad.values[[0, 0]] = 0.;
+        assert!(bad.normalized().is_err() && bad.log_log().is_err());
     }
 
     #[test]

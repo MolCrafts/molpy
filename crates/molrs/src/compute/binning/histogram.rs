@@ -24,6 +24,26 @@ pub struct Histogram<const N: usize> {
     binned: F,
 }
 
+impl Histogram<1> {
+    /// Count scalar samples without interpolation. Both endpoints are included.
+    /// Reject out-of-range data so normalization cannot silently discard tails.
+    pub fn from_samples(
+        axis: Axis,
+        samples: ndarray::ArrayView1<'_, F>,
+    ) -> Result<Self, ComputeError> {
+        let mut histogram = Self::new([axis]);
+        for &x in samples {
+            if !histogram.add([x], UpperEdge::Closed)? {
+                return Err(ComputeError::OutOfRange {
+                    field: "sample",
+                    value: x.to_string(),
+                });
+            }
+        }
+        Ok(histogram)
+    }
+}
+
 impl<const N: usize> Histogram<N> {
     /// An empty histogram over `axes`.
     pub(crate) fn new(axes: [Axis; N]) -> Self {
@@ -64,6 +84,11 @@ impl<const N: usize> Histogram<N> {
     /// The volume of one bin: the product of the axis widths.
     pub fn bin_volume(&self) -> F {
         self.axes.iter().map(Axis::width).product()
+    }
+
+    /// Probability per bin, undefined when no weight landed in the histogram.
+    pub fn probabilities(&self) -> Option<ArrayD<F>> {
+        (self.binned > 0.).then(|| &self.counts / self.binned)
     }
 
     /// The probability density `counts / (binned · bin_volume)`, whose
@@ -145,6 +170,17 @@ mod tests {
 
     fn axis(min: F, max: F, n: usize) -> Axis {
         Axis::new(min, max, n).unwrap()
+    }
+
+    #[test]
+    fn scalar_samples_include_the_upper_endpoint() {
+        let a = axis(0., 4., 2);
+        let h = Histogram::from_samples(a, ndarray::array![0., 1., 2., 4.].view()).unwrap();
+        assert_eq!(
+            h.probabilities().unwrap(),
+            ndarray::array![0.5, 0.5].into_dyn()
+        );
+        assert!(Histogram::from_samples(a, ndarray::array![-1.].view()).is_err());
     }
 
     #[test]

@@ -76,6 +76,18 @@ impl<O: Observable> DistributionFunction<O> {
         Ok(Self::new(observable, Axis::new(min, max, n_bins)?))
     }
 
+    /// One value per tuple before histogram deposition. Angles are in radians.
+    pub fn samples(&self, frame: DistributionFrame<'_>) -> Result<Array1<F>, ComputeError> {
+        let mut values = Vec::new();
+        self.observable.sample_into(
+            frame.positions,
+            &frame.simbox.map_or(Mic::free(), SimBox::mic),
+            frame.tuples,
+            &mut values,
+        )?;
+        Ok(Array1::from(values))
+    }
+
     /// The observable.
     pub fn observable(&self) -> &O {
         &self.observable

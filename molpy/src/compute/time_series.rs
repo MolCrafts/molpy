@@ -7,13 +7,13 @@
 
 use crate::array::{ArrayArg1, ArrayArg2, ArrayArg3};
 use molrs::compute::{
-    Accumulate, Compute, Correlator, CorrelatorAccumulator, CorrelatorFrame, CorrelatorInput,
-    CurrentAcf, CurrentAcfInput, Derivative, DerivativeInput, DipoleAcf, DipoleAcfInput,
-    EnergyDrift, EnergyDriftAccumulator, EnergyDriftResult, EnergyDriftSample, LagKernel, Msd,
-    OneSidedSpectrum, OnsagerCorrelation, OnsagerInput, ReorientationAcf, ReorientationAcfInput,
-    RotationalAutocorrelation, RotationalAutocorrelationInput, Spectrum, SpectrumInput, Stream,
-    Survival, SurvivalInput, TimeCorrelation, Ttcf, TtcfInput, Unwrap, UnwrapAccumulator,
-    UnwrapInput, Vacf,
+    Accumulate, BinaryTransport, BinaryTransportInput, BinaryTransportResult, Compute, Correlator,
+    CorrelatorAccumulator, CorrelatorFrame, CorrelatorInput, CurrentAcf, CurrentAcfInput,
+    Derivative, DerivativeInput, DipoleAcf, DipoleAcfInput, EnergyDrift, EnergyDriftAccumulator,
+    EnergyDriftResult, EnergyDriftSample, LagKernel, Msd, OneSidedSpectrum, OnsagerCorrelation,
+    OnsagerInput, ReorientationAcf, ReorientationAcfInput, RotationalAutocorrelation,
+    RotationalAutocorrelationInput, Spectrum, SpectrumInput, Stream, Survival, SurvivalInput,
+    TimeCorrelation, Ttcf, TtcfInput, Unwrap, UnwrapAccumulator, UnwrapInput, Vacf,
 };
 use numpy::{IntoPyArray, PyArray2, PyArray3};
 use pyo3::IntoPyObjectExt;
@@ -55,6 +55,19 @@ impl PyTimeCorrelation {
     #[getter]
     fn n_channels(&self) -> usize {
         self.inner.n_channels()
+    }
+
+    /// Divide each channel by its nonzero first sample.
+    fn normalized(&self) -> Result<Self> {
+        Ok(self.inner.normalized()?.into())
+    }
+    /// Take natural logs of positive times and values for a power-law fit.
+    fn log_log(&self) -> Result<Self> {
+        Ok(self.inner.log_log()?.into())
+    }
+    /// First lag at or below 1/e of the initial value. Raises on right censoring.
+    fn decay_time(&self, channel: usize) -> Result<f64> {
+        Ok(self.inner.decay_time(channel)?)
     }
 
     /// Pickle as ``TimeCorrelation(lag_times, values)``.
@@ -964,7 +977,50 @@ impl PyEnergyDriftAccumulator {
 
 described!(PyEnergyDrift, EnergyDrift);
 
+py_result! {
+    /// Diffusion and collective terms in m²/s, sigma and sigma_ne in mS/cm.
+    PyBinaryTransportResult(BinaryTransportResult) as "BinaryTransportResult" { d_plus, d_minus, pp, mm, pm, self_pp, self_mm, distinct_pp, distinct_mm, sigma, sigma_ne, t_plus }
+}
+/// Einstein transport of a 1:1 salt with charge magnitude in elementary charges.
+#[pyclass(module = "molpy.compute", name = "BinaryTransport", frozen)]
+struct PyBinaryTransport {
+    inner: BinaryTransport,
+}
+#[pymethods]
+impl PyBinaryTransport {
+    #[new]
+    fn new(charge: f64) -> Result<Self> {
+        Ok(Self {
+            inner: BinaryTransport::new(charge)?,
+        })
+    }
+    /// Supply the selected lag window in ps with self +, self -, ++, --, +-
+    /// displacement channels in Å², volume in nm³ and temperature in K.
+    #[pyo3(signature=(*,correlation,pairs,volume,temperature))]
+    fn compute(
+        &self,
+        correlation: &PyTimeCorrelation,
+        pairs: usize,
+        volume: f64,
+        temperature: f64,
+    ) -> Result<PyBinaryTransportResult> {
+        Ok(self
+            .inner
+            .compute(BinaryTransportInput {
+                correlation: &correlation.inner,
+                pairs,
+                volume,
+                temperature,
+            })?
+            .into())
+    }
+}
+described!(PyBinaryTransport, BinaryTransport);
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyBinaryTransport>()?;
+    m.add_class::<PyBinaryTransportResult>()?;
+
     m.add_class::<PyTimeCorrelation>()?;
     m.add_class::<PyEnergyDriftResult>()?;
     m.add_class::<PyEnergyDrift>()?;

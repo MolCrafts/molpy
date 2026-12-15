@@ -7,8 +7,9 @@ use crate::array::{ArrayArg1, ArrayArg2};
 use molrs::compute::{
     Compute, CorrelationFunction, CorrelationFunctionInput, CorrelationFunctionResult,
     GaussianDensity, GaussianDensityInput, GaussianDensityResult, LocalDensity, LocalDensityInput,
-    LocalDensityResult, SpatialDistribution, SpatialDistributionFrame, SpatialDistributionResult,
-    SphereVoxelization, SphereVoxelizationInput, SphereVoxelizationResult,
+    LocalDensityResult, MassDensity, MassDensityInput, MassDensityResult, SpatialDistribution,
+    SpatialDistributionFrame, SpatialDistributionResult, SphereVoxelization,
+    SphereVoxelizationInput, SphereVoxelizationResult,
 };
 
 use pyo3::prelude::*;
@@ -341,7 +342,53 @@ impl PySpatialDistribution {
 
 described!(PySpatialDistribution, SpatialDistribution);
 
+py_result! {
+    /// A series of bulk densities in g/cm³.
+    PyMassDensityResult(MassDensityResult) as "MassDensityResult" { density }
+}
+
+/// Density in g/cm³ from particle masses in g/mol and snapshot volumes in nm³.
+#[pyclass(module = "molpy.compute", name = "MassDensity", frozen)]
+struct PyMassDensity {
+    inner: MassDensity,
+}
+#[pymethods]
+impl PyMassDensity {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: MassDensity::new(),
+        }
+    }
+    #[pyo3(signature=(*,masses,volumes))]
+    /// Evaluate a fixed composition over a volume trace.
+    ///
+    /// Args:
+    ///     masses: Particle masses in g/mol, one per atom.
+    ///     volumes: Positive box volumes in nm³, one per sample.
+    ///
+    /// Returns:
+    ///     A MassDensityResult with one density in g/cm³ per volume.
+    fn compute(
+        &self,
+        masses: ArrayArg1<'_, f64>,
+        volumes: ArrayArg1<'_, f64>,
+    ) -> Result<PyMassDensityResult> {
+        Ok(self
+            .inner
+            .compute(MassDensityInput {
+                masses: masses.as_array(),
+                volumes: volumes.as_array(),
+            })?
+            .into())
+    }
+}
+described!(PyMassDensity, MassDensity);
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyMassDensity>()?;
+    m.add_class::<PyMassDensityResult>()?;
+
     m.add_class::<PyCorrelationFunctionResult>()?;
     m.add_class::<PyLocalDensityResult>()?;
     m.add_class::<PyGaussianDensityResult>()?;

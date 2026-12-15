@@ -16,10 +16,11 @@ Every compute class has the same two steps:
   ``CombinedDistribution``, ``SpatialDistribution``) takes one list per field,
   an entry per frame. Nothing here reads a ``Frame``.
 
-Four are **streams only**, as in the core (``molrs::compute::Stream``):
-``Msd``, ``Vacf``, ``Rdf`` and ``EnergyDrift`` have no ``compute``.
+Five are **streams only**, as in the core (``molrs::compute::Stream``):
+``Msd``, ``Vacf``, ``Rdf``, ``ContactSurvival`` and ``EnergyDrift`` have no ``compute``.
 ``x.accumulator()`` hands out an accumulator (:class:`CorrelatorAccumulator` /
-:class:`RdfAccumulator` / :class:`EnergyDriftAccumulator`);
+:class:`RdfAccumulator` / :class:`ContactSurvivalAccumulator` /
+:class:`EnergyDriftAccumulator`);
 ``push`` one frame at a time and ``finish()`` reads the result, which does not
 consume the accumulator — memory stays bounded whatever the trajectory
 length.
@@ -47,6 +48,8 @@ from molpy._core import (
     AngularSeparationNeighbor,
     AngularSeparationNeighborResult,
     Axis,
+    BinaryTransport,
+    BinaryTransportResult,
     BondOrientationalOrder,
     BondOrientationalOrderResult,
     CenterOfMass,
@@ -59,6 +62,8 @@ from molpy._core import (
     CombinedDistributionResult,
     ComputeSpec,
     ConductivitySumRule,
+    ContactSurvival,
+    ContactSurvivalAccumulator,
     ContinuousCoordination,
     ContinuousCoordinationResult,
     CorrelationFunction,
@@ -119,6 +124,8 @@ from molpy._core import (
     LocalDensityResult,
     LocalDescriptors,
     LocalDescriptorsResult,
+    MassDensity,
+    MassDensityResult,
     MolecularMoments,
     Msd,
     Nematic,
@@ -131,8 +138,6 @@ from molpy._core import (
     PcaResult,
     Percolation,
     PercolationResult,
-    RingPiercing,
-    RingPiercingResult,
     Plateau,
     PlateauResult,
     PmftR12,
@@ -154,6 +159,8 @@ from molpy._core import (
     RdfResult,
     RegularGrid,
     ReorientationAcf,
+    RingPiercing,
+    RingPiercingResult,
     RotationalAutocorrelation,
     RouteAgreement,
     RouteAgreementCheck,
@@ -189,7 +196,6 @@ from molpy._core import (
     VoronoiVoidAnalysis,
     VoronoiVoidResult,
 )
-
 from molpy.compute.protocol import Compute, Stream
 
 Compute.__module__ = __name__
@@ -240,6 +246,8 @@ __all__ = [
     "DistributionFunction",
     "DistributionResult",
     "EinsteinHelfandSpectrum",
+    "ContactSurvival",
+    "ContactSurvivalAccumulator",
     "EnergyDrift",
     "EnergyDriftAccumulator",
     "EnergyDriftResult",
@@ -272,6 +280,8 @@ __all__ = [
     "LinearFitResult",
     "LocalBondProjection",
     "LocalBondProjectionResult",
+    "MassDensity",
+    "MassDensityResult",
     "LocalDensity",
     "LocalDensityResult",
     "LocalDescriptors",
@@ -281,6 +291,8 @@ __all__ = [
     "Nematic",
     "NematicResult",
     "OneSidedSpectrum",
+    "BinaryTransport",
+    "BinaryTransportResult",
     "OnsagerCorrelation",
     "PairPresence",
     "ParamSpec",

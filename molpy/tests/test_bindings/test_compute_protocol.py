@@ -1,6 +1,6 @@
 """molpy.compute.Compute is a runtime_checkable Protocol every batch compute
 class satisfies; mp.compute.Stream the one every stream (Msd, Vacf, Rdf,
-EnergyDrift, Unwrap) satisfies."""
+ContactSurvival, EnergyDrift, Unwrap) satisfies."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ class TestComputeProtocol:
 
     def test_every_compute_class_satisfies_its_protocol(self) -> None:
         computes, streams = _compute_classes(), _stream_classes()
-        stream_only = {"Msd", "Vacf", "Rdf", "EnergyDrift"}
+        stream_only = {"Msd", "Vacf", "Rdf", "EnergyDrift", "ContactSurvival"}
         assert set(streams) == stream_only | {"Unwrap"}
         assert set(computes) == {spec.name for spec in ComputeSpec.all()} - stream_only
         assert not [

@@ -11,6 +11,8 @@ use crate::compute::{Compute, ComputeError, TimeCorrelation};
 pub struct LinearFitResult {
     /// Fitted slope dC/dt. Units: `[C]/[t]`.
     pub slope: F,
+    /// Fitted change from the first to the last sample of the window.
+    pub fitted_change: F,
     /// Fitted intercept (the value of the line at `t = 0`). Units: `[C]`.
     pub intercept: F,
     /// Coefficient of determination r², dimensionless in `[0, 1]`; `1.0` for
@@ -91,24 +93,22 @@ impl LinearFit {
         end: usize,
     ) -> Option<(F, F, F)> {
         let np = (end - start + 1) as F;
-        let (mut sx, mut sy, mut sxx, mut sxy) = (0.0, 0.0, 0.0, 0.0);
+        let x_mean = x[start..=end].iter().sum::<F>() / np;
+        let y_mean = y[start..=end].iter().sum::<F>() / np;
+        // Center before taking products: absolute simulation times can dwarf
+        // the span of a late fit window.
+        let mut variance = 0.0;
+        let mut covariance = 0.0;
         for i in start..=end {
-            let xi = x[i];
-            let yi = y[i];
-            sx += xi;
-            sy += yi;
-            sxx += xi * xi;
-            sxy += xi * yi;
+            let dx = x[i] - x_mean;
+            variance += dx * dx;
+            covariance += dx * (y[i] - y_mean);
         }
-        let denom = np * sxx - sx * sx;
-        if denom.abs() < F::EPSILON {
+        if variance == 0.0 {
             return None;
         }
-        let slope = (np * sxy - sx * sy) / denom;
-        let intercept = (sy - slope * sx) / np;
-
-        // r² = 1 − SS_res / SS_tot.
-        let y_mean = sy / np;
+        let slope = covariance / variance;
+        let intercept = y_mean - slope * x_mean;
         let mut ss_res = 0.0;
         let mut ss_tot = 0.0;
         for i in start..=end {
@@ -148,6 +148,7 @@ impl Compute for LinearFit {
             })?;
         Ok(LinearFitResult {
             slope,
+            fitted_change: slope * (xs[fit_end] - xs[fit_start]),
             intercept,
             r2,
             fit_start,
@@ -190,6 +191,13 @@ mod tests {
 
     fn linspace(n: usize) -> Vec<F> {
         (0..n).map(|i| i as F).collect()
+    }
+
+    #[test]
+    fn small_trend_at_late_times() {
+        let fit = fit((0., 1.), &[1e12, 1e12 + 1., 1e12 + 2.], &[7., 8., 9.]).unwrap();
+        assert_eq!(fit.fitted_change, 2.);
+        assert_eq!(fit.slope, 1.);
     }
 
     #[test]

@@ -33,6 +33,22 @@ impl DielectricPrefactor {
     /// [`ComputeError::OutOfRange`] unless `volume` and `temperature` are
     /// finite and positive.
     pub(crate) fn new(units: &UnitPreset, volume: F, temperature: F) -> Result<Self, ComputeError> {
+        Self::from_constants(volume, temperature, units.boltzmann(), units.coulomb())
+    }
+
+    /// Physical SI constants for measured coefficients. The LAMMPS
+    /// `units si` preset deliberately preserves its engine's constants.
+    pub(crate) fn si(volume: F, temperature: F) -> Result<Self, ComputeError> {
+        use crate::core::constants::{BOLTZMANN, COULOMB_CONSTANT};
+        Self::from_constants(volume, temperature, BOLTZMANN, COULOMB_CONSTANT)
+    }
+
+    fn from_constants(
+        volume: F,
+        temperature: F,
+        boltzmann: F,
+        coulomb: F,
+    ) -> Result<Self, ComputeError> {
         for (field, value) in [("volume", volume), ("temperature", temperature)] {
             if !(value.is_finite() && value > 0.0) {
                 return Err(ComputeError::OutOfRange {
@@ -44,8 +60,8 @@ impl DielectricPrefactor {
         Ok(Self {
             volume,
             temperature,
-            boltzmann: units.boltzmann(),
-            coulomb: units.coulomb(),
+            boltzmann,
+            coulomb,
         })
     }
 

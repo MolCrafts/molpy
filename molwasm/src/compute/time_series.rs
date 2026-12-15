@@ -540,10 +540,72 @@ impl Spectrum {
     }
 }
 
+/// Continuous pair survival conditional on fully observed occupied origins.
+#[wasm_bindgen]
+pub struct ContactSurvival {
+    inner: mc::ContactSurvival,
+}
+#[wasm_bindgen]
+impl ContactSurvival {
+    #[wasm_bindgen(constructor)]
+    pub fn new(cutoff: f64, max_lag: usize) -> Result<ContactSurvival, JsError> {
+        Ok(Self {
+            inner: mc::ContactSurvival::new(cutoff, max_lag)?,
+        })
+    }
+    /// One `{ pairs, dt }` record per snapshot.
+    pub fn compute(&self, frames: &JsValue) -> Result<TimeCorrelation, JsError> {
+        let mut acc = self.inner.accumulator();
+        for frame in records(frames, "ContactSurvival")? {
+            let data = Fields::new(&frame, "ContactSurvival")?;
+            let pairs = data.neighbors("pairs")?;
+            acc.push(mc::ContactFrame {
+                pairs: &*pairs,
+                dt: data.scalar("dt")?,
+            })?;
+        }
+        Ok(acc.finish()?.into())
+    }
+}
+
+output! {
+    /// Einstein coefficients in m²/s, conductivities in mS/cm and t_plus.
+    BinaryTransportResult => mc::BinaryTransportResult
+}
+/// Einstein transport of a 1:1 salt.
+#[wasm_bindgen]
+pub struct BinaryTransport {
+    inner: mc::BinaryTransport,
+}
+#[wasm_bindgen]
+impl BinaryTransport {
+    #[wasm_bindgen(constructor)]
+    pub fn new(charge: f64) -> Result<BinaryTransport, JsError> {
+        Ok(Self {
+            inner: mc::BinaryTransport::new(charge)?,
+        })
+    }
+    /// `{ correlation, pairs, volume, temperature }`, with volume in nm³.
+    pub fn compute(&self, data: &JsValue) -> Result<BinaryTransportResult, JsError> {
+        let data = Fields::new(data, "BinaryTransport")?;
+        let curve = data.handle::<TimeCorrelation>("correlation", "TimeCorrelation")?;
+        Ok(self
+            .inner
+            .compute(mc::BinaryTransportInput {
+                correlation: &curve.inner,
+                pairs: data.index("pairs")?,
+                volume: data.scalar("volume")?,
+                temperature: data.scalar("temperature")?,
+            })?
+            .into())
+    }
+}
+
 described!(
     Correlator => mc::Correlator,
     Msd => mc::Msd,
     Vacf => mc::Vacf,
+    BinaryTransport => mc::BinaryTransport,
     OnsagerCorrelation => mc::OnsagerCorrelation,
     DipoleAcf => mc::DipoleAcf,
     CurrentAcf => mc::CurrentAcf,
@@ -551,6 +613,7 @@ described!(
     ReorientationAcf => mc::ReorientationAcf,
     RotationalAutocorrelation => mc::RotationalAutocorrelation,
     Survival => mc::Survival,
+    ContactSurvival => mc::ContactSurvival,
     EnergyDrift => mc::EnergyDrift,
     Derivative => mc::Derivative,
     Unwrap => mc::Unwrap,

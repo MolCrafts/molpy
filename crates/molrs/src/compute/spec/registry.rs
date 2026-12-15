@@ -3,19 +3,20 @@
 use std::sync::LazyLock;
 
 use crate::compute::{
-    AngularSeparationGlobal, AngularSeparationNeighbor, BondOrientationalOrder, CenterOfMass,
-    CloseContacts, Cluster, CombinedDistribution, ComputeSpec, ConductivitySumRule,
-    ContinuousCoordination, CorrelationFunction, Correlator, Cubatic, CumulativeTrapezoid,
-    CurrentAcf, DebyeFit, Derivative, Described, DiffractionPattern, DipoleAcf,
-    DipoleAutocorrelationSpectrum, DipoleMoment, DipoleRateCrossSpectrum, DistributionFunction,
-    EinsteinHelfandSpectrum, EnergyDrift, EnvironmentMatch, FreeVolume, GaussianDensity,
-    GreenKuboSpectrum, GyrationTensor, HBonds, Hexatic, InertiaTensor, InternalCoordinate,
-    KineticEnergy, Kmeans, KramersKronig, LinearFit, LocalBondProjection, LocalDensity,
-    LocalDescriptors, Msd, Nematic, OnsagerCorrelation, PairPresence, Pca, Percolation, Plateau,
-    Pmft, PolarizabilityParts, PoreSizeDistribution, R12, RamanSpectrum, Rdf, ReorientationAcf,
-    RingPiercing, RotationalAutocorrelation, RouteAgreement, SolidLiquid, SpatialDistribution,
-    Spectrum, SphereVoxelization, StaticDielectric, StaticStructureFactorDebye,
-    StaticStructureFactorDirect, Steinhardt, Survival, Ttcf, Unwrap, Vacf, VanHove, Xy, Xyt, Xyz,
+    AngularSeparationGlobal, AngularSeparationNeighbor, BinaryTransport, BondOrientationalOrder,
+    CenterOfMass, CloseContacts, Cluster, CombinedDistribution, ComputeSpec, ConductivitySumRule,
+    ContactSurvival, ContinuousCoordination, CorrelationFunction, Correlator, Cubatic,
+    CumulativeTrapezoid, CurrentAcf, DebyeFit, Derivative, Described, DiffractionPattern,
+    DipoleAcf, DipoleAutocorrelationSpectrum, DipoleMoment, DipoleRateCrossSpectrum,
+    DistributionFunction, EinsteinHelfandSpectrum, EnergyDrift, EnvironmentMatch, FreeVolume,
+    GaussianDensity, GreenKuboSpectrum, GyrationTensor, HBonds, Hexatic, InertiaTensor,
+    InternalCoordinate, KineticEnergy, Kmeans, KramersKronig, LinearFit, LocalBondProjection,
+    LocalDensity, LocalDescriptors, MassDensity, Msd, Nematic, OnsagerCorrelation, PairPresence,
+    Pca, Percolation, Plateau, Pmft, PolarizabilityParts, PoreSizeDistribution, R12, RamanSpectrum,
+    Rdf, ReorientationAcf, RingPiercing, RotationalAutocorrelation, RouteAgreement, SolidLiquid,
+    SpatialDistribution, Spectrum, SphereVoxelization, StaticDielectric,
+    StaticStructureFactorDebye, StaticStructureFactorDirect, Steinhardt, Survival, Ttcf, Unwrap,
+    Vacf, VanHove, Xy, Xyt, Xyz,
 };
 
 static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
@@ -24,6 +25,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         Correlator::spec(),
         Msd::spec(),
         Vacf::spec(),
+        BinaryTransport::spec(),
         OnsagerCorrelation::spec(),
         DipoleAcf::spec(),
         CurrentAcf::spec(),
@@ -31,6 +33,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         ReorientationAcf::spec(),
         RotationalAutocorrelation::spec(),
         Survival::spec(),
+        ContactSurvival::spec(),
         EnergyDrift::spec(),
         Derivative::spec(),
         Unwrap::spec(),
@@ -56,6 +59,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         // binned and gridded structure
         Rdf::spec(),
         CorrelationFunction::spec(),
+        MassDensity::spec(),
         LocalDensity::spec(),
         GaussianDensity::spec(),
         SphereVoxelization::spec(),

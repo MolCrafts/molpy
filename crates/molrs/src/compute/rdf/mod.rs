@@ -500,6 +500,14 @@ mod tests {
         // Raw counts: the half list holds one pair, the directed list two.
         assert_eq!(self_result.n_r.to_vec(), vec![0.0, 1.0, 0.0, 0.0]);
         assert_eq!(cross_result.n_r.to_vec(), vec![0.0, 2.0, 0.0, 0.0]);
+        assert_eq!(
+            self_result.coordination().unwrap().to_vec(),
+            vec![0., 1., 1., 1.]
+        );
+        assert_eq!(
+            cross_result.coordination().unwrap().to_vec(),
+            vec![0., 1., 1., 1.]
+        );
         assert!(self_result.self_query);
         assert!(!cross_result.self_query);
 

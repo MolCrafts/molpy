@@ -4,7 +4,8 @@
 
 use crate::array::ArrayArg3;
 use molrs::compute::{
-    Compute, PairPresence, PairPresenceInput, Presence, VanHove, VanHoveInput, VanHoveResult,
+    Accumulate, Compute, ContactFrame, ContactSurvival, ContactSurvivalAccumulator, PairPresence,
+    PairPresenceInput, Presence, Stream, VanHove, VanHoveInput, VanHoveResult,
 };
 use ndarray::Array2;
 use pyo3::prelude::*;
@@ -161,7 +162,59 @@ impl PyVanHove {
 
 described!(PyVanHove, VanHove);
 
+/// Continuous pair survival, conditioned on fully observed occupied origins.
+///
+/// Args:
+///     cutoff: Strict upper bound on the pair separation.
+///     max_lag: Largest lag in frames, inclusive.
+#[pyclass(module = "molpy.compute", name = "ContactSurvival", frozen)]
+struct PyContactSurvival {
+    inner: ContactSurvival,
+}
+#[pymethods]
+impl PyContactSurvival {
+    #[new]
+    fn new(cutoff: f64, max_lag: usize) -> Result<Self> {
+        Ok(Self {
+            inner: ContactSurvival::new(cutoff, max_lag)?,
+        })
+    }
+    /// Start an independent block with no active contacts.
+    fn accumulator(&self) -> PyContactSurvivalAccumulator {
+        PyContactSurvivalAccumulator {
+            inner: self.inner.accumulator(),
+        }
+    }
+}
+described!(PyContactSurvival, ContactSurvival);
+
+/// Active contacts and capped age counts.
+#[pyclass(module = "molpy.compute", name = "ContactSurvivalAccumulator")]
+struct PyContactSurvivalAccumulator {
+    inner: ContactSurvivalAccumulator,
+}
+#[pymethods]
+impl PyContactSurvivalAccumulator {
+    /// Add one neighbor table with stable indices and squared separations.
+    #[pyo3(signature=(pairs,*,dt))]
+    fn push(&mut self, pairs: &Bound<'_, PyAny>, dt: f64) -> Result<()> {
+        let source = PairSourceArg::extract(pairs)?;
+        self.inner.push(ContactFrame {
+            pairs: source.source()?,
+            dt,
+        })?;
+        Ok(())
+    }
+    /// Return a single-channel curve. Each lag must have eligible origins.
+    fn finish(&self) -> Result<super::time_series::PyTimeCorrelation> {
+        Ok(self.inner.finish()?.into())
+    }
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyContactSurvival>()?;
+    m.add_class::<PyContactSurvivalAccumulator>()?;
+
     m.add_class::<PyPresence>()?;
     m.add_class::<PyVanHoveResult>()?;
     m.add_class::<PyPairPresence>()?;
