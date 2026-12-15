@@ -69,6 +69,15 @@ impl TimeCorrelation {
     /// First sampled lag at or below 1/e of the positive initial value.
     /// A right-censored decay is an error.
     pub fn decay_time(&self, channel: usize) -> Result<F, ComputeError> {
+        self.decay_crossing(channel)?
+            .ok_or(ComputeError::OutOfRange {
+                field: "decay",
+                value: "no e-fold crossing".into(),
+            })
+    }
+
+    /// First lag at or below 1/e, or None for a right-censored curve.
+    pub fn decay_crossing(&self, channel: usize) -> Result<Option<F>, ComputeError> {
         let values = self.require_channel(channel)?;
         let initial = *values.first().ok_or(ComputeError::EmptyInput)?;
         if initial <= 0. {
@@ -77,14 +86,10 @@ impl TimeCorrelation {
                 value: initial.to_string(),
             });
         }
-        let index = values
+        Ok(values
             .iter()
             .position(|&x| x <= initial / std::f64::consts::E)
-            .ok_or(ComputeError::OutOfRange {
-                field: "decay",
-                value: "no e-fold crossing".into(),
-            })?;
-        Ok(self.lag_times[index])
+            .map(|i| self.lag_times[i]))
     }
 
     /// Number of lags, `max_lag + 1`.

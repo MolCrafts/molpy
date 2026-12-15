@@ -62,16 +62,21 @@ mod correlator;
 mod current_acf;
 mod derivative;
 mod dipole_acf;
+mod displacement_shells;
 mod energy_drift;
 pub(crate) mod guards;
 mod msd;
 mod onsager;
 mod options;
+mod origin_moments;
 mod reorientation_acf;
 mod rotational_autocorrelation;
+mod rouse_modes;
 mod spectrum;
+mod state_transitions;
 mod survival;
 mod time_correlation;
+mod torsion_states;
 mod ttcf;
 mod unwrap;
 mod vacf;
@@ -82,18 +87,25 @@ pub use correlator::{Correlator, CorrelatorInput};
 pub use current_acf::{CurrentAcf, CurrentAcfInput};
 pub use derivative::{Derivative, DerivativeInput, Stencil};
 pub use dipole_acf::{DipoleAcf, DipoleAcfInput};
+pub use displacement_shells::{
+    DisplacementShells, DisplacementShellsInput, DisplacementShellsResult,
+};
 pub use energy_drift::{EnergyDrift, EnergyDriftAccumulator, EnergyDriftResult, EnergyDriftSample};
 pub use msd::Msd;
 pub use onsager::{OnsagerCorrelation, OnsagerInput};
 pub use options::{LagKernel, LagKernelKind, MeanPolicy, Normalization, Origins, Reduction};
+pub use origin_moments::{OriginMoments, OriginMomentsInput, OriginMomentsResult};
 pub use reorientation_acf::{ReorientationAcf, ReorientationAcfInput};
 pub use rotational_autocorrelation::{RotationalAutocorrelation, RotationalAutocorrelationInput};
+pub use rouse_modes::{RouseModes, RouseModesInput, RouseModesResult};
 pub use spectrum::{FrequencyGrid, OneSidedSpectrum, Spectrum, SpectrumInput, Window};
+pub use state_transitions::{StateTransitions, StateTransitionsInput, StateTransitionsResult};
 pub use survival::{
     Survival, SurvivalAccumulator, SurvivalFrame, SurvivalInput, SurvivalKind,
     SurvivalNormalization, SurvivalOrigin,
 };
 pub use time_correlation::TimeCorrelation;
+pub use torsion_states::{TorsionStates, TorsionStatesInput, TorsionStatesResult};
 pub use ttcf::{Ttcf, TtcfInput};
 pub use unwrap::{Unwrap, UnwrapAccumulator, UnwrapInput};
 pub use vacf::Vacf;

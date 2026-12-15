@@ -21,6 +21,17 @@ pub struct PlateauResult {
     pub std: F,
 }
 
+impl PlateauResult {
+    /// Signed difference in means and quadrature sum of independent sample
+    /// standard deviations. This measures block spread, not standard error.
+    pub fn contrast(&self, other: &Self) -> (F, F) {
+        (
+            self.value - other.value,
+            self.sample_std.hypot(other.sample_std),
+        )
+    }
+}
+
 /// Windowed mean of one channel of a curve over a fractional window.
 ///
 /// The window `(start, end)` maps to the inclusive index range

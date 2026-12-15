@@ -207,6 +207,22 @@ impl PyPlateau {
 
 described!(PyPlateau, Plateau);
 
+#[pymethods]
+impl PyLinearFitResult {
+    /// Einstein coefficient in m²/s for a 3D displacement slope in Å²/ps.
+    fn einstein_3d(&self) -> f64 {
+        self.inner.einstein_3d()
+    }
+}
+
+#[pymethods]
+impl PyPlateauResult {
+    /// Return the difference in means and pooled independent block spread.
+    fn contrast(&self, other: &Self) -> (f64, f64) {
+        self.inner.contrast(&other.inner)
+    }
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyDebyeFitResult>()?;
     m.add_class::<PyLinearFitResult>()?;

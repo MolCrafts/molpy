@@ -418,8 +418,10 @@ pub use distribution::{
     InternalCoordinate, Observable,
 };
 pub use dynamics::{
-    ContactFrame, ContactSurvival, ContactSurvivalAccumulator, PairPresence, PairPresenceInput,
-    Presence, VanHove, VanHoveInput, VanHoveResult,
+    ContactFrame, ContactSurvival, ContactSurvivalAccumulator, CoordinationEnvironment,
+    CoordinationEnvironmentInput, CoordinationEnvironmentResult, PairPresence, PairPresenceInput,
+    Presence, SiteExchange, SiteExchangeInput, SiteExchangeResult, VanHove, VanHoveInput,
+    VanHoveResult,
 };
 pub use environment::{
     AngularSeparationGlobal, AngularSeparationGlobalInput, AngularSeparationGlobalResult,
@@ -485,14 +487,17 @@ pub use spectroscopy::{
 pub use time_series::{
     BinaryTransport, BinaryTransportInput, BinaryTransportResult, Correlator,
     CorrelatorAccumulator, CorrelatorFrame, CorrelatorInput, CurrentAcf, CurrentAcfInput,
-    Derivative, DerivativeInput, DipoleAcf, DipoleAcfInput, EnergyDrift, EnergyDriftAccumulator,
+    Derivative, DerivativeInput, DipoleAcf, DipoleAcfInput, DisplacementShells,
+    DisplacementShellsInput, DisplacementShellsResult, EnergyDrift, EnergyDriftAccumulator,
     EnergyDriftResult, EnergyDriftSample, FrequencyGrid, LagKernel, LagKernelKind, MeanPolicy, Msd,
-    Normalization, OneSidedSpectrum, OnsagerCorrelation, OnsagerInput, Origins, Reduction,
-    ReorientationAcf, ReorientationAcfInput, RotationalAutocorrelation,
-    RotationalAutocorrelationInput, Spectrum, SpectrumInput, Stencil, Survival,
-    SurvivalAccumulator, SurvivalFrame, SurvivalInput, SurvivalKind, SurvivalNormalization,
-    SurvivalOrigin, TimeCorrelation, Ttcf, TtcfInput, Unwrap, UnwrapAccumulator, UnwrapInput, Vacf,
-    Window,
+    Normalization, OneSidedSpectrum, OnsagerCorrelation, OnsagerInput, OriginMoments,
+    OriginMomentsInput, OriginMomentsResult, Origins, Reduction, ReorientationAcf,
+    ReorientationAcfInput, RotationalAutocorrelation, RotationalAutocorrelationInput, RouseModes,
+    RouseModesInput, RouseModesResult, Spectrum, SpectrumInput, StateTransitions,
+    StateTransitionsInput, StateTransitionsResult, Stencil, Survival, SurvivalAccumulator,
+    SurvivalFrame, SurvivalInput, SurvivalKind, SurvivalNormalization, SurvivalOrigin,
+    TimeCorrelation, TorsionStates, TorsionStatesInput, TorsionStatesResult, Ttcf, TtcfInput,
+    Unwrap, UnwrapAccumulator, UnwrapInput, Vacf, Window,
 };
 #[cfg(feature = "voronoi")]
 pub use voronoi::{

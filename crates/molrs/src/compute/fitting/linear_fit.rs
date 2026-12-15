@@ -24,6 +24,13 @@ pub struct LinearFitResult {
     pub fit_end: usize,
 }
 
+impl LinearFitResult {
+    /// Three-dimensional Einstein coefficient in m²/s for an Å²/ps slope.
+    pub fn einstein_3d(&self) -> F {
+        self.slope * crate::core::unit_factors::ANGSTROM2_PER_PS_TO_M2_PER_S.get() / 6.
+    }
+}
+
 /// Ordinary-least-squares line through one channel of a correlation curve,
 /// against its lag times, over a fractional window.
 ///
