@@ -13,7 +13,8 @@ use molrs::compute::{
     EnergyDriftResult, EnergyDriftSample, LagKernel, Msd, OneSidedSpectrum, OnsagerCorrelation,
     OnsagerInput, OriginMoments, OriginMomentsInput, OriginMomentsResult, ReorientationAcf,
     ReorientationAcfInput, RotationalAutocorrelation, RotationalAutocorrelationInput, RouseModes,
-    RouseModesInput, RouseModesResult, Spectrum, SpectrumInput, Stream, Survival, SurvivalInput,
+    RouseModesInput, RouseModesResult, Spectrum, SpectrumInput, StateTransitions,
+    StateTransitionsInput, StateTransitionsResult, Stream, Survival, SurvivalInput,
     TimeCorrelation, TorsionStates, TorsionStatesInput, TorsionStatesResult, Ttcf, TtcfInput,
     Unwrap, UnwrapAccumulator, UnwrapInput, Vacf,
 };
@@ -1141,7 +1142,66 @@ impl PyTorsionStates {
 }
 described!(PyTorsionStates, TorsionStates);
 
+py_result! {
+    /// Lagged transition kinetics and Chapman–Kolmogorov diagnostics.
+    PyStateTransitionsResult(StateTransitionsResult) as "StateTransitionsResult" {counts,probabilities,conditional,jump_probability,exit_rate,lifetime,rate,eigenvalues,implied,its_change,ck2,ck4,direct2,direct4}
+}
+/// Lagged transition kinetics and Chapman–Kolmogorov diagnostics.
+#[pyclass(module = "molpy.compute", name = "StateTransitions", frozen)]
+struct PyStateTransitions {
+    inner: StateTransitions,
+}
+#[pymethods]
+impl PyStateTransitions {
+    #[new]
+    fn new(n_states: usize, n_groups: usize) -> Result<Self> {
+        Ok(Self {
+            inner: StateTransitions::new(n_states, n_groups)?,
+        })
+    }
+    /// Lagged transition kinetics and Chapman–Kolmogorov diagnostics.
+    ///
+    /// Args:
+    ///     states: Frames × items, integer conformational labels from zero.
+    ///     groups: Matching environmental labels from zero.
+    ///     lag: Positive lag in samples, with four lags available.
+    ///     dt: Time per sample.
+    ///
+    /// Returns:
+    ///     StateTransitionsResult with counts, probabilities, conditional, jump_probability, exit_rate, lifetime, rate, eigenvalues, implied, its_change, ck2, ck4, direct2, direct4.
+    #[pyo3(signature=(*,states,groups,lag,dt))]
+    fn compute(
+        &self,
+        states: crate::array::ArrayArg2<'_, f64>,
+        groups: crate::array::ArrayArg2<'_, f64>,
+        lag: usize,
+        dt: f64,
+    ) -> Result<PyStateTransitionsResult> {
+        Ok(self
+            .inner
+            .compute(StateTransitionsInput {
+                states: states.as_array(),
+                groups: groups.as_array(),
+                lag,
+                dt,
+            })?
+            .into())
+    }
+}
+described!(PyStateTransitions, StateTransitions);
+
+#[pymethods]
+impl PyStateTransitionsResult {
+    /// Weighted row total variation against a reference kernel.
+    fn distance(&self, reference: ArrayArg2<'_, f64>) -> Result<f64> {
+        Ok(self.inner.distance(reference.as_array())?)
+    }
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyStateTransitions>()?;
+    m.add_class::<PyStateTransitionsResult>()?;
+
     m.add_class::<PyTorsionStates>()?;
     m.add_class::<PyTorsionStatesResult>()?;
 

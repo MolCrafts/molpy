@@ -72,6 +72,7 @@ mod reorientation_acf;
 mod rotational_autocorrelation;
 mod rouse_modes;
 mod spectrum;
+mod state_transitions;
 mod survival;
 mod time_correlation;
 mod torsion_states;
@@ -94,6 +95,7 @@ pub use reorientation_acf::{ReorientationAcf, ReorientationAcfInput};
 pub use rotational_autocorrelation::{RotationalAutocorrelation, RotationalAutocorrelationInput};
 pub use rouse_modes::{RouseModes, RouseModesInput, RouseModesResult};
 pub use spectrum::{FrequencyGrid, OneSidedSpectrum, Spectrum, SpectrumInput, Window};
+pub use state_transitions::{StateTransitions, StateTransitionsInput, StateTransitionsResult};
 pub use survival::{
     Survival, SurvivalAccumulator, SurvivalFrame, SurvivalInput, SurvivalKind,
     SurvivalNormalization, SurvivalOrigin,

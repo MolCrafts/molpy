@@ -132,6 +132,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         RouseModes,
         OriginMoments,
         TorsionStates,
+        StateTransitions,
         OnsagerCorrelation,
         DipoleAcf,
         CurrentAcf,

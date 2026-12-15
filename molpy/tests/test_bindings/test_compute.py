@@ -38,6 +38,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "RouseModes": {"beads": 4, "modes": 2},
     "OriginMoments": {"n_groups": 2, "stride": 1},
     "TorsionStates": {"trans_cutoff": 2.0, "chain_length": 3},
+    "StateTransitions": {"n_states": 3, "n_groups": 2},
     "OnsagerCorrelation": {"max_lag": 4},
     "DipoleAcf": {"max_lag": 4},
     "CurrentAcf": {"max_lag": 4},

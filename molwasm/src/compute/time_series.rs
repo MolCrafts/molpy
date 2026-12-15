@@ -695,6 +695,42 @@ impl TorsionStates {
     }
 }
 
+output! {
+    /// Lagged transition kinetics and Chapman–Kolmogorov diagnostics.
+    StateTransitionsResult => mc::StateTransitionsResult
+}
+/// Lagged transition kinetics and Chapman–Kolmogorov diagnostics.
+#[wasm_bindgen]
+pub struct StateTransitions {
+    inner: mc::StateTransitions,
+}
+#[wasm_bindgen]
+impl StateTransitions {
+    #[wasm_bindgen(constructor)]
+    pub fn new(n_states: usize, n_groups: usize) -> Result<StateTransitions, JsError> {
+        Ok(Self {
+            inner: mc::StateTransitions::new(n_states, n_groups)?,
+        })
+    }
+    /// Supply `{ states, groups, lag, dt }`.
+    pub fn compute(&self, data: &JsValue) -> Result<StateTransitionsResult, JsError> {
+        let data = Fields::new(data, "StateTransitions")?;
+        let states = data.matrix("states", None)?;
+        let groups = data.matrix("groups", None)?;
+        let lag = data.index("lag")?;
+        let dt = data.scalar("dt")?;
+        Ok(self
+            .inner
+            .compute(mc::StateTransitionsInput {
+                states: states.view(),
+                groups: groups.view(),
+                lag,
+                dt,
+            })?
+            .into())
+    }
+}
+
 described!(
     Correlator => mc::Correlator,
     Msd => mc::Msd,
@@ -703,6 +739,7 @@ described!(
     RouseModes => mc::RouseModes,
     OriginMoments => mc::OriginMoments,
     TorsionStates => mc::TorsionStates,
+    StateTransitions => mc::StateTransitions,
     OnsagerCorrelation => mc::OnsagerCorrelation,
     DipoleAcf => mc::DipoleAcf,
     CurrentAcf => mc::CurrentAcf,
