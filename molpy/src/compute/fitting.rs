@@ -24,16 +24,16 @@ py_result! {
 py_result! {
     /// A least-squares line ``slope · t + intercept``
     /// (``molrs::compute::LinearFitResult``) with its ``r2``, fitted over the
-    /// lags ``[fit_start, fit_end)``.
+    /// lags ``[fit_start, fit_end]``.
     PyLinearFitResult(LinearFitResult) as "LinearFitResult" {
-        slope, intercept, r2, fit_start, fit_end
+        slope, intercept, fitted_change, r2, fit_start, fit_end
     }
 }
 
 py_result! {
     /// The mean ``value`` (and its ``std``) of a curve over a window of
     /// ``n_samples`` lags (``molrs::compute::PlateauResult``).
-    PyPlateauResult(PlateauResult) as "PlateauResult" { value, n_samples, std }
+    PyPlateauResult(PlateauResult) as "PlateauResult" { value, sum, n_samples, std, sample_std }
 }
 
 /// The running trapezoid integral of one channel of a correlation

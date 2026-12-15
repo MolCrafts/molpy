@@ -57,6 +57,19 @@ impl PyTimeCorrelation {
         self.inner.n_channels()
     }
 
+    /// Divide each channel by its nonzero first sample.
+    fn normalized(&self) -> Result<Self> {
+        Ok(self.inner.normalized()?.into())
+    }
+    /// Take natural logs of positive times and values for a power-law fit.
+    fn log_log(&self) -> Result<Self> {
+        Ok(self.inner.log_log()?.into())
+    }
+    /// First lag at or below 1/e of the initial value. Raises on right censoring.
+    fn decay_time(&self, channel: usize) -> Result<f64> {
+        Ok(self.inner.decay_time(channel)?)
+    }
+
     /// Pickle as ``TimeCorrelation(lag_times, values)``.
     fn __reduce__<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let inner = &slf.get().inner;

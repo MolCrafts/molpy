@@ -9,11 +9,15 @@ use crate::compute::{Compute, ComputeError, TimeCorrelation};
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct PlateauResult {
+    /// Sum over the selected samples before division by the sample count.
+    pub sum: F,
     /// Mean of the curve over the window. Units: `[C]`.
     pub value: F,
     /// Number of samples inside the window (`fit_end − fit_start + 1`).
     pub n_samples: usize,
-    /// Population standard deviation of the curve over the window. Units: `[C]`.
+    /// Sample standard deviation (Bessel correction), e.g. for block means.
+    pub sample_std: F,
+    /// Population standard deviation.
     pub std: F,
 }
 
@@ -67,12 +71,15 @@ impl Plateau {
         let (fit_start, fit_end) = self.window.indices(y.len())?;
         let n_samples = fit_end - fit_start + 1;
         let window = &y[fit_start..=fit_end];
-        let value = window.iter().sum::<F>() / n_samples as F;
-        let var = window.iter().map(|v| (v - value) * (v - value)).sum::<F>() / n_samples as F;
+        let sum = window.iter().sum::<F>();
+        let value = sum / n_samples as F;
+        let sum_sq = window.iter().map(|v| (v - value) * (v - value)).sum::<F>();
         Ok(PlateauResult {
+            sum,
             value,
             n_samples,
-            std: var.sqrt(),
+            std: (sum_sq / n_samples as F).sqrt(),
+            sample_std: (sum_sq / (n_samples - 1) as F).sqrt(),
         })
     }
 }
