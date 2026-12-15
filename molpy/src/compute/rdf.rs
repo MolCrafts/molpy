@@ -11,7 +11,7 @@ use super::spec::described;
 
 py_result! {
     /// A radial distribution function (``molrs::compute::RdfResult``):
-    /// ``rdf`` and the cumulative count ``n_r`` on the bins, with the
+    /// ``rdf`` and the raw pair count per bin ``n_r`` on the bins, with the
     /// normalisation it used.
     PyRdfResult(RdfResult) as "RdfResult" {
         bin_edges,
@@ -114,4 +114,19 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyRdf>()?;
     m.add_class::<PyRdfAccumulator>()?;
     Ok(())
+}
+
+#[pymethods]
+impl PyRdfResult {
+    /// Cumulative neighbours per query at each upper bin edge.
+    fn coordination<'py>(&self, py: Python<'py>) -> Result<Bound<'py, PyAny>> {
+        use super::output::ToPy;
+        Ok(self.inner.coordination()?.to_py(py)?)
+    }
+
+    /// Minimum bin after the dominant peak of an RDF, including a block mean.
+    #[staticmethod]
+    fn first_minimum(rdf: crate::array::ArrayArg1<'_, f64>, radius: usize) -> Result<usize> {
+        Ok(RdfResult::first_minimum(rdf.as_array(), radius)?)
+    }
 }

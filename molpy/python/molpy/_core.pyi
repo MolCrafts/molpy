@@ -6420,6 +6420,13 @@ class DistributionFunction:
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
+    def samples(
+        self,
+        *,
+        positions: ArrayF,
+        tuples: npt.NDArray[np.uintp],
+        simbox: Box | None = None,
+    ) -> ArrayF: ...
 
 @final
 class DistributionResult:
@@ -6725,6 +6732,10 @@ class Histogram:
     def binned(self) -> float: ...
     @property
     def counts(self) -> ArrayF: ...
+    @staticmethod
+    def from_samples(axis: Axis, samples: ArrayF) -> Histogram: ...
+    @property
+    def probabilities(self) -> ArrayF: ...
 
 @final
 class InertiaTensor:
@@ -7327,7 +7338,7 @@ class RdfAccumulator:
 @final
 class RdfResult:
     """A radial distribution function (``molrs::compute::RdfResult``):
-    ``rdf`` and the cumulative count ``n_r`` on the bins, with the
+    ``rdf`` and the raw pair count per bin ``n_r`` on the bins, with the
     normalisation it used."""
     @property
     def bin_centers(self) -> ArrayF: ...
@@ -7351,6 +7362,9 @@ class RdfResult:
     def self_query(self) -> bool: ...
     @property
     def volume(self) -> float: ...
+    def coordination(self) -> ArrayF: ...
+    @staticmethod
+    def first_minimum(rdf: ArrayF, radius: int) -> int: ...
 
 @final
 class RegularGrid:

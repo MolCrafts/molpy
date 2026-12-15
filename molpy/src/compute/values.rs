@@ -175,6 +175,7 @@ impl PyRegularGrid {
 #[pyclass(module = "molpy.compute", name = "Histogram", frozen)]
 pub(crate) struct PyHistogram {
     pub(crate) axes: Vec<Axis>,
+    pub(crate) probabilities: Option<ArrayD<f64>>,
     pub(crate) counts: ArrayD<f64>,
     pub(crate) binned: f64,
     pub(crate) bin_volume: f64,
@@ -182,6 +183,25 @@ pub(crate) struct PyHistogram {
 
 #[pymethods]
 impl PyHistogram {
+    /// Hard bins including the upper endpoint. Samples outside the axis are errors.
+    #[staticmethod]
+    fn from_samples<'py>(
+        py: Python<'py>,
+        axis: &PyAxis,
+        samples: crate::array::ArrayArg1<'_, f64>,
+    ) -> Result<Bound<'py, PyAny>> {
+        Ok(molrs::compute::Histogram::from_samples(axis.inner, samples.as_array())?.to_py(py)?)
+    }
+
+    #[getter]
+    fn probabilities<'py>(&self, py: Python<'py>) -> Result<Bound<'py, PyAny>> {
+        Ok(self
+            .probabilities
+            .as_ref()
+            .ok_or(molrs::compute::ComputeError::EmptyInput)?
+            .to_py(py)?)
+    }
+
     #[getter]
     fn axes(&self) -> Vec<PyAxis> {
         self.axes.iter().map(|&inner| PyAxis { inner }).collect()
