@@ -74,6 +74,7 @@ mod rouse_modes;
 mod spectrum;
 mod survival;
 mod time_correlation;
+mod torsion_states;
 mod ttcf;
 mod unwrap;
 mod vacf;
@@ -98,6 +99,7 @@ pub use survival::{
     SurvivalNormalization, SurvivalOrigin,
 };
 pub use time_correlation::TimeCorrelation;
+pub use torsion_states::{TorsionStates, TorsionStatesInput, TorsionStatesResult};
 pub use ttcf::{Ttcf, TtcfInput};
 pub use unwrap::{Unwrap, UnwrapAccumulator, UnwrapInput};
 pub use vacf::Vacf;

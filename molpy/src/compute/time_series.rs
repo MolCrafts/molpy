@@ -14,7 +14,8 @@ use molrs::compute::{
     OnsagerInput, OriginMoments, OriginMomentsInput, OriginMomentsResult, ReorientationAcf,
     ReorientationAcfInput, RotationalAutocorrelation, RotationalAutocorrelationInput, RouseModes,
     RouseModesInput, RouseModesResult, Spectrum, SpectrumInput, Stream, Survival, SurvivalInput,
-    TimeCorrelation, Ttcf, TtcfInput, Unwrap, UnwrapAccumulator, UnwrapInput, Vacf,
+    TimeCorrelation, TorsionStates, TorsionStatesInput, TorsionStatesResult, Ttcf, TtcfInput,
+    Unwrap, UnwrapAccumulator, UnwrapInput, Vacf,
 };
 use numpy::{IntoPyArray, PyArray2, PyArray3};
 use pyo3::IntoPyObjectExt;
@@ -1104,7 +1105,46 @@ impl PyOriginMoments {
 }
 described!(PyOriginMoments, OriginMoments);
 
+py_result! {
+    /// Signed rotamers, unit-circle coordinates and adjacent simultaneous jumps.
+    PyTorsionStatesResult(TorsionStatesResult) as "TorsionStatesResult" {states,binary,rotors,fractions,joint_jump,independent_jump,neighbor_given_jump}
+}
+/// Signed rotamers, unit-circle coordinates and adjacent simultaneous jumps.
+#[pyclass(module = "molpy.compute", name = "TorsionStates", frozen)]
+struct PyTorsionStates {
+    inner: TorsionStates,
+}
+#[pymethods]
+impl PyTorsionStates {
+    #[new]
+    fn new(trans_cutoff: f64, chain_length: usize) -> Result<Self> {
+        Ok(Self {
+            inner: TorsionStates::new(trans_cutoff, chain_length)?,
+        })
+    }
+    /// Signed rotamers, unit-circle coordinates and adjacent simultaneous jumps.
+    ///
+    /// Args:
+    ///     angles: Frames × ordered torsions, radians in [−π, π].
+    ///
+    /// Returns:
+    ///     TorsionStatesResult with states, binary, rotors, fractions, joint_jump, independent_jump, neighbor_given_jump.
+    #[pyo3(signature=(*,angles))]
+    fn compute(&self, angles: crate::array::ArrayArg2<'_, f64>) -> Result<PyTorsionStatesResult> {
+        Ok(self
+            .inner
+            .compute(TorsionStatesInput {
+                angles: angles.as_array(),
+            })?
+            .into())
+    }
+}
+described!(PyTorsionStates, TorsionStates);
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyTorsionStates>()?;
+    m.add_class::<PyTorsionStatesResult>()?;
+
     m.add_class::<PyOriginMoments>()?;
     m.add_class::<PyOriginMomentsResult>()?;
 

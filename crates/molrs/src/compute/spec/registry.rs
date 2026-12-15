@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 
 use crate::compute::OriginMoments;
 use crate::compute::RouseModes;
+use crate::compute::TorsionStates;
 use crate::compute::{
     AngularSeparationGlobal, AngularSeparationNeighbor, BinaryTransport, BondOrientationalOrder,
     CenterOfMass, CloseContacts, Cluster, CombinedDistribution, ComputeSpec, ConductivitySumRule,
@@ -30,6 +31,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         BinaryTransport::spec(),
         RouseModes::spec(),
         OriginMoments::spec(),
+        TorsionStates::spec(),
         OnsagerCorrelation::spec(),
         DipoleAcf::spec(),
         CurrentAcf::spec(),

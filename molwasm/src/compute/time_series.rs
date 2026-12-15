@@ -665,6 +665,36 @@ impl OriginMoments {
     }
 }
 
+output! {
+    /// Signed rotamers, unit-circle coordinates and adjacent simultaneous jumps.
+    TorsionStatesResult => mc::TorsionStatesResult
+}
+/// Signed rotamers, unit-circle coordinates and adjacent simultaneous jumps.
+#[wasm_bindgen]
+pub struct TorsionStates {
+    inner: mc::TorsionStates,
+}
+#[wasm_bindgen]
+impl TorsionStates {
+    #[wasm_bindgen(constructor)]
+    pub fn new(trans_cutoff: f64, chain_length: usize) -> Result<TorsionStates, JsError> {
+        Ok(Self {
+            inner: mc::TorsionStates::new(trans_cutoff, chain_length)?,
+        })
+    }
+    /// Supply `{ angles }`.
+    pub fn compute(&self, data: &JsValue) -> Result<TorsionStatesResult, JsError> {
+        let data = Fields::new(data, "TorsionStates")?;
+        let angles = data.matrix("angles", None)?;
+        Ok(self
+            .inner
+            .compute(mc::TorsionStatesInput {
+                angles: angles.view(),
+            })?
+            .into())
+    }
+}
+
 described!(
     Correlator => mc::Correlator,
     Msd => mc::Msd,
@@ -672,6 +702,7 @@ described!(
     BinaryTransport => mc::BinaryTransport,
     RouseModes => mc::RouseModes,
     OriginMoments => mc::OriginMoments,
+    TorsionStates => mc::TorsionStates,
     OnsagerCorrelation => mc::OnsagerCorrelation,
     DipoleAcf => mc::DipoleAcf,
     CurrentAcf => mc::CurrentAcf,

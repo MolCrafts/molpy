@@ -37,6 +37,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "BinaryTransport": {"charge": 1.0},
     "RouseModes": {"beads": 4, "modes": 2},
     "OriginMoments": {"n_groups": 2, "stride": 1},
+    "TorsionStates": {"trans_cutoff": 2.0, "chain_length": 3},
     "OnsagerCorrelation": {"max_lag": 4},
     "DipoleAcf": {"max_lag": 4},
     "CurrentAcf": {"max_lag": 4},
