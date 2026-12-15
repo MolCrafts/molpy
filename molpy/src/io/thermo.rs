@@ -97,7 +97,7 @@ impl PyEdr {
 #[pyfunction]
 pub fn read_edr(source: PySource<'_>) -> PyResult<PyEdr> {
     let inner = source
-        .read(|s| molrs::io::read_edr(s))
+        .read(molrs::io::read_edr)
         .map_err(io_error_to_pyerr)?;
     Ok(PyEdr { inner })
 }
