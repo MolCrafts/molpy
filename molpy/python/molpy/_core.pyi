@@ -7157,6 +7157,9 @@ class TorsionStatesResult:
 @final
 class StateTransitions:
     """Lagged transition kinetics and Chapman–Kolmogorov diagnostics."""
+    def residence_groups(
+        self, groups: ArrayF, classes: Sequence[int], thresholds: Sequence[int]
+    ) -> ArrayF: ...
     def __new__(cls, n_states: int, n_groups: int) -> Self: ...
     def compute(
         self, *, states: ArrayF, groups: ArrayF, lag: int, dt: float
@@ -7167,6 +7170,8 @@ class StateTransitions:
 
 @final
 class StateTransitionsResult:
+    @property
+    def origin_counts(self) -> ArrayF: ...
     @property
     def counts(self) -> ArrayF: ...
     @property

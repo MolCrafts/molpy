@@ -1154,6 +1154,19 @@ struct PyStateTransitions {
 }
 #[pymethods]
 impl PyStateTransitions {
+    /// Split current labels by elapsed samples in the current residence class.
+    fn residence_groups<'py>(
+        &self,
+        py: Python<'py>,
+        groups: ArrayArg2<'_, f64>,
+        classes: Vec<usize>,
+        thresholds: Vec<usize>,
+    ) -> Result<Bound<'py, PyAny>> {
+        Ok(self
+            .inner
+            .residence_groups(groups.as_array(), &classes, &thresholds)?
+            .to_py(py)?)
+    }
     #[new]
     fn new(n_states: usize, n_groups: usize) -> Result<Self> {
         Ok(Self {
@@ -1193,6 +1206,11 @@ described!(PyStateTransitions, StateTransitions);
 
 #[pymethods]
 impl PyStateTransitionsResult {
+    /// Number of eligible origins per state.
+    #[getter]
+    fn origin_counts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.inner.origin_counts().to_py(py)
+    }
     /// Normalize a pooled count matrix row by row.
     #[staticmethod]
     fn pooled<'py>(py: Python<'py>, counts: ArrayArg2<'_, f64>) -> Result<Bound<'py, PyAny>> {
