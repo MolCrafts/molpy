@@ -157,6 +157,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         RamanSpectrum,
         Rdf,
         CorrelationFunction,
+        MassDensity,
         LocalDensity,
         GaussianDensity,
         SphereVoxelization,

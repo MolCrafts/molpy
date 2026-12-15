@@ -119,6 +119,8 @@ from molpy._core import (
     LocalDensityResult,
     LocalDescriptors,
     LocalDescriptorsResult,
+    MassDensity,
+    MassDensityResult,
     MolecularMoments,
     Msd,
     Nematic,
@@ -131,8 +133,6 @@ from molpy._core import (
     PcaResult,
     Percolation,
     PercolationResult,
-    RingPiercing,
-    RingPiercingResult,
     Plateau,
     PlateauResult,
     PmftR12,
@@ -154,6 +154,8 @@ from molpy._core import (
     RdfResult,
     RegularGrid,
     ReorientationAcf,
+    RingPiercing,
+    RingPiercingResult,
     RotationalAutocorrelation,
     RouteAgreement,
     RouteAgreementCheck,
@@ -189,7 +191,6 @@ from molpy._core import (
     VoronoiVoidAnalysis,
     VoronoiVoidResult,
 )
-
 from molpy.compute.protocol import Compute, Stream
 
 Compute.__module__ = __name__
@@ -272,6 +273,8 @@ __all__ = [
     "LinearFitResult",
     "LocalBondProjection",
     "LocalBondProjectionResult",
+    "MassDensity",
+    "MassDensityResult",
     "LocalDensity",
     "LocalDensityResult",
     "LocalDescriptors",

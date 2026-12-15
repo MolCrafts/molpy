@@ -2,6 +2,7 @@
 
 use std::sync::LazyLock;
 
+use crate::compute::MassDensity;
 use crate::compute::{
     AngularSeparationGlobal, AngularSeparationNeighbor, BondOrientationalOrder, CenterOfMass,
     CloseContacts, Cluster, CombinedDistribution, ComputeSpec, ConductivitySumRule,
@@ -56,6 +57,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         // binned and gridded structure
         Rdf::spec(),
         CorrelationFunction::spec(),
+        MassDensity::spec(),
         LocalDensity::spec(),
         GaussianDensity::spec(),
         SphereVoxelization::spec(),

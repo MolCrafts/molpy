@@ -66,6 +66,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     # binned and gridded structure
     "Rdf": {"n_bins": 10, "r_max": 2.0, "r_min": 0.0},
     "CorrelationFunction": {"n_bins": 10, "r_max": 2.0, "r_min": 0.0},
+    "MassDensity": {},
     "LocalDensity": {"r_max": 1.5},
     "GaussianDensity": {"dims": [4, 4, 4], "sigma": 0.5},
     "SphereVoxelization": {"dims": [4, 4, 4], "r_max": 0.5},

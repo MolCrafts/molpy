@@ -16,6 +16,7 @@
 mod correlation_function;
 mod gaussian_density;
 mod local_density;
+mod mass_density;
 mod spatial_distribution;
 mod sphere_voxelization;
 
@@ -24,6 +25,7 @@ pub use correlation_function::{
 };
 pub use gaussian_density::{GaussianDensity, GaussianDensityInput, GaussianDensityResult};
 pub use local_density::{LocalDensity, LocalDensityInput, LocalDensityResult};
+pub use mass_density::{MassDensity, MassDensityInput, MassDensityResult};
 pub use spatial_distribution::{
     SpatialDistribution, SpatialDistributionAccumulator, SpatialDistributionFrame,
     SpatialDistributionResult,

@@ -7017,6 +7017,20 @@ class OneSidedSpectrum:
     def real(self) -> ArrayF: ...
 
 @final
+class MassDensity:
+    """Density in g/cm³ for masses in g/mol and volumes in nm³."""
+    def __new__(cls) -> Self: ...
+    def compute(self, *, masses: ArrayF, volumes: ArrayF) -> MassDensityResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class MassDensityResult:
+    @property
+    def density(self) -> ArrayF: ...
+
+@final
 class OnsagerCorrelation:
     """Onsager cross-correlation of two ``(T, C)`` series
     (``molrs::compute::OnsagerCorrelation``)."""

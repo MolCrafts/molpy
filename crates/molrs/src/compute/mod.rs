@@ -397,9 +397,9 @@ pub use decomposition::{Pca, PcaInput, PcaResult};
 pub use density::{
     CorrelationFunction, CorrelationFunctionInput, CorrelationFunctionResult, GaussianDensity,
     GaussianDensityInput, GaussianDensityResult, LocalDensity, LocalDensityInput,
-    LocalDensityResult, SpatialDistribution, SpatialDistributionAccumulator,
-    SpatialDistributionFrame, SpatialDistributionResult, SphereVoxelization,
-    SphereVoxelizationInput, SphereVoxelizationResult,
+    LocalDensityResult, MassDensity, MassDensityInput, MassDensityResult, SpatialDistribution,
+    SpatialDistributionAccumulator, SpatialDistributionFrame, SpatialDistributionResult,
+    SphereVoxelization, SphereVoxelizationInput, SphereVoxelizationResult,
 };
 pub use dielectric::{
     DipoleMoment, DipoleMomentInput, DipoleMomentResult, EwaldBoundary, StaticDielectric,

@@ -320,9 +320,41 @@ impl DiffractionPattern {
     }
 }
 
+output! {
+    /// A series of bulk densities in g/cm³.
+    MassDensityResult => mc::MassDensityResult
+}
+/// Bulk density from particle masses in g/mol and volumes in nm³.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct MassDensity {
+    inner: mc::MassDensity,
+}
+#[wasm_bindgen]
+impl MassDensity {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> MassDensity {
+        Self::default()
+    }
+    /// `{ masses, volumes }`.
+    pub fn compute(&self, data: &JsValue) -> Result<MassDensityResult, JsError> {
+        let data = Fields::new(data, "MassDensity")?;
+        let masses = data.reals("masses")?;
+        let volumes = data.reals("volumes")?;
+        Ok(self
+            .inner
+            .compute(mc::MassDensityInput {
+                masses: masses.view(),
+                volumes: volumes.view(),
+            })?
+            .into())
+    }
+}
+
 described!(
     Rdf => mc::Rdf,
     CorrelationFunction => mc::CorrelationFunction,
+    MassDensity => mc::MassDensity,
     LocalDensity => mc::LocalDensity,
     GaussianDensity => mc::GaussianDensity,
     SphereVoxelization => mc::SphereVoxelization,
