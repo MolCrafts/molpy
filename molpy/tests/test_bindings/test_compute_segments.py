@@ -17,3 +17,17 @@ def test_segment_pipeline():
         states=result.states, groups=groups, lag=1, dt=0.1
     )
     assert model.distance(c.StateTransitionsResult.pooled(model.counts)) == 0.0
+
+
+def test_residence_and_paired_fits():
+    c = mp.compute
+    groups = np.zeros((6, 2))
+    age = c.StateTransitions(2, 1).residence_groups(groups, [0], [2])
+    fitted = c.StateTransitions(2, 2).compute(states=groups, groups=age, lag=1, dt=1.0)
+    np.testing.assert_array_equal(fitted.origin_counts, [4, 0, 6, 0])
+    curve = c.TimeCorrelation(np.arange(6.0), age)
+    diff = curve.difference(curve)
+    assert c.Plateau(0.0, 1.0).compute(correlation=diff, channel=0).rms() == 0.0
+    assert (
+        c.LinearFit(0.0, 1.0).compute(correlation=diff, channel=0).predict(5.0) == 0.0
+    )

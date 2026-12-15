@@ -26,6 +26,24 @@ pub struct TimeCorrelation {
 }
 
 impl TimeCorrelation {
+    /// Paired differences on the same sampling grid, before averaging or fitting.
+    pub fn difference(&self, other: &Self) -> Result<Self, ComputeError> {
+        if self.lag_times != other.lag_times || self.values.dim() != other.values.dim() {
+            return Err(ComputeError::BadShape {
+                expected: "coincident grids and matching channels".into(),
+                got: format!("{:?} and {:?}", self.values.dim(), other.values.dim()),
+            });
+        }
+        for i in 0..self.n_channels() {
+            self.require_channel(i)?;
+            other.require_channel(i)?;
+        }
+        Ok(Self {
+            lag_times: self.lag_times.clone(),
+            values: &self.values - &other.values,
+        })
+    }
+
     /// Logarithmic coordinates for power-law fitting. Select positive lags
     /// before transforming. The transformed axis need not be evenly spaced.
     pub fn log_log(&self) -> Result<Self, ComputeError> {
@@ -193,6 +211,13 @@ mod tests {
         }
     }
 
+    #[test]
+    fn paired_differences_require_the_same_grid() {
+        let mut b = curve();
+        assert_eq!(curve().difference(&b).unwrap().values.sum(), 0.);
+        b.lag_times[0] = 0.1;
+        assert!(curve().difference(&b).is_err());
+    }
     #[test]
     fn scaling_and_sampled_decay() {
         let c = TimeCorrelation {

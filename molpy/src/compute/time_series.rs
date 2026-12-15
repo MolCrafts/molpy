@@ -41,6 +41,10 @@ py_result! {
 
 #[pymethods]
 impl PyTimeCorrelation {
+    /// Difference of two identically sampled curves.
+    fn difference(&self, other: &Self) -> Result<Self> {
+        Ok(self.inner.difference(&other.inner)?.into())
+    }
     #[new]
     fn new(lag_times: ArrayArg1<'_, f64>, values: ArrayArg2<'_, f64>) -> Self {
         Self {

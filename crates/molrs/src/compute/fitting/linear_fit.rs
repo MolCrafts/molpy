@@ -25,6 +25,11 @@ pub struct LinearFitResult {
 }
 
 impl LinearFitResult {
+    /// Evaluate the fitted line at a new abscissa.
+    pub fn predict(&self, x: F) -> F {
+        self.slope.mul_add(x, self.intercept)
+    }
+
     /// Three-dimensional Einstein coefficient in m²/s for an Å²/ps slope.
     pub fn einstein_3d(&self) -> F {
         self.slope * crate::core::unit_factors::ANGSTROM2_PER_PS_TO_M2_PER_S.get() / 6.
@@ -124,9 +129,10 @@ impl LinearFit {
             let dev = y[i] - y_mean;
             ss_tot += dev * dev;
         }
-        // Perfectly flat y (ss_tot == 0): the line is exact iff residuals vanish.
-        let r2 = if ss_tot.abs() < F::EPSILON {
-            if ss_res.abs() < F::EPSILON { 1.0 } else { 0.0 }
+        // Compare with a constant response in the original units. An
+        // absolute tolerance on the variance changes R² upon unit conversion.
+        let r2 = if ss_tot == 0. || y[start..=end].iter().all(|&v| v == y[start]) {
+            1.0
         } else {
             1.0 - ss_res / ss_tot
         };
@@ -200,6 +206,12 @@ mod tests {
         (0..n).map(|i| i as F).collect()
     }
 
+    #[test]
+    fn small_units_preserve_residual_fraction() {
+        let fit = fit((0., 1.), &[0., 1., 2.], &[0., 1e-10, 0.]).unwrap();
+        assert!(fit.r2.abs() < 1e-12);
+        assert!((fit.predict(4.) - 1e-10 / 3.).abs() < 1e-24);
+    }
     #[test]
     fn small_trend_at_late_times() {
         let fit = fit((0., 1.), &[1e12, 1e12 + 1., 1e12 + 2.], &[7., 8., 9.]).unwrap();
