@@ -1193,6 +1193,12 @@ described!(PyStateTransitions, StateTransitions);
 
 #[pymethods]
 impl PyStateTransitionsResult {
+    /// Normalize a pooled count matrix row by row.
+    #[staticmethod]
+    fn pooled<'py>(py: Python<'py>, counts: ArrayArg2<'_, f64>) -> Result<Bound<'py, PyAny>> {
+        Ok(StateTransitionsResult::pooled(counts.as_array())?.to_py(py)?)
+    }
+
     /// Weighted row total variation against a reference kernel.
     fn distance(&self, reference: ArrayArg2<'_, f64>) -> Result<f64> {
         Ok(self.inner.distance(reference.as_array())?)

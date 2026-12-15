@@ -215,6 +215,14 @@ impl PyLinearFitResult {
     }
 }
 
+#[pymethods]
+impl PyPlateauResult {
+    /// Return the difference in means and pooled independent block spread.
+    fn contrast(&self, other: &Self) -> (f64, f64) {
+        self.inner.contrast(&other.inner)
+    }
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyDebyeFitResult>()?;
     m.add_class::<PyLinearFitResult>()?;

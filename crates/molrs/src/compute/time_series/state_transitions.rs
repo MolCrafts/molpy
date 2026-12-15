@@ -101,6 +101,30 @@ impl StateTransitions {
     }
 }
 impl StateTransitionsResult {
+    /// Pool transition counts before normalizing rows. Empty rows stay zero.
+    pub fn pooled(counts: ArrayView2<'_, F>) -> Result<Array2<F>, ComputeError> {
+        if counts.nrows() != counts.ncols()
+            || counts.is_empty()
+            || counts.iter().any(|&v| !v.is_finite() || v < 0.)
+        {
+            return Err(ComputeError::BadShape {
+                expected: "square nonnegative finite counts".into(),
+                got: format!("{:?}", counts.dim()),
+            });
+        }
+        Ok(Self::normalize_rows(counts))
+    }
+    fn normalize_rows(counts: ArrayView2<'_, F>) -> Array2<F> {
+        let mut p = counts.to_owned();
+        for mut row in p.rows_mut() {
+            let w = row.sum();
+            if w > 0. {
+                row /= w;
+            }
+        }
+        p
+    }
+
     fn weighted_tv(
         counts: ArrayView2<'_, F>,
         observed: ArrayView2<'_, F>,
@@ -195,13 +219,7 @@ impl Compute for StateTransitions {
                     counts[[joint[[i, j]], joint[[i + step, j]]]] += 1.;
                 }
             }
-            let mut p = counts.clone();
-            for mut row in p.rows_mut() {
-                let w = row.sum();
-                if w > 0. {
-                    row /= w;
-                }
-            }
+            let p = StateTransitionsResult::normalize_rows(counts.view());
             (counts, p)
         };
         let (counts, probabilities) = estimate(lag);
