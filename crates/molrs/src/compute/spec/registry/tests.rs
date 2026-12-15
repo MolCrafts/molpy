@@ -143,6 +143,7 @@ fn cases() -> Result<Vec<Case>, ComputeError> {
         case(Correlator::new(LagKernel::Product, 8)),
         case(Msd::new(8)),
         case(Vacf::new(8)),
+        case(BinaryTransport::new(1.0)?),
         case(OnsagerCorrelation::new(8)),
         case(DipoleAcf::new(8)),
         case(CurrentAcf::new(8)),

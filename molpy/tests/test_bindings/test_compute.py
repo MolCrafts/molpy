@@ -7,7 +7,7 @@ tests pin what the binding itself owns:
   ``{spec.name for spec in ComputeSpec.all()}``;
 * **signature parity** — ``__init__`` takes exactly the spec's parameters and
   ``compute`` exactly the spec's input fields, every optional one ``None``; a
-  stream only (``Msd``, ``Vacf``, ``Rdf``, ``EnergyDrift``) has no ``compute`` and its
+  stream only (``Msd``, ``Vacf``, ``Rdf``, ``ContactSurvival``, ``EnergyDrift``) has no ``compute`` and its
   accumulator's ``push`` takes every spec input;
 * **defaults parity** — a class built from its required arguments alone holds
   the spec's defaults (``tunables()``), so no default is typed in a binding;
@@ -34,6 +34,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "Correlator": {"kernel": "product", "max_lag": 4},
     "Msd": {"max_lag": 4},
     "Vacf": {"max_lag": 4},
+    "BinaryTransport": {"charge": 1.0},
     "OnsagerCorrelation": {"max_lag": 4},
     "DipoleAcf": {"max_lag": 4},
     "CurrentAcf": {"max_lag": 4},
@@ -473,3 +474,15 @@ def test_unwrap_changing_box(TEST_DATA_DIR):
     anchored = stream.push(origin, simbox=box, images=images)
     np.testing.assert_array_equal(anchored, images * length)
     np.testing.assert_array_equal(stream.push(origin, simbox=box), anchored)
+
+
+def test_transport_coefficients():
+    c = mp.compute
+    curve = c.TimeCorrelation(
+        np.array([1.0, 2.0]), np.array([[0.0] * 5, [6, 12, 12, 24, 0]])
+    )
+    fit = c.BinaryTransport(1.0).compute(
+        correlation=curve, pairs=2, volume=1.0, temperature=300.0
+    )
+    assert fit.t_plus == pytest.approx(1 / 3)
+    assert fit.sigma == fit.sigma_ne

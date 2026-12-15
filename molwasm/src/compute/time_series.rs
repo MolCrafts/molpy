@@ -568,10 +568,44 @@ impl ContactSurvival {
     }
 }
 
+output! {
+    /// Einstein coefficients in m²/s, conductivities in mS/cm and t_plus.
+    BinaryTransportResult => mc::BinaryTransportResult
+}
+/// Einstein transport of a 1:1 salt.
+#[wasm_bindgen]
+pub struct BinaryTransport {
+    inner: mc::BinaryTransport,
+}
+#[wasm_bindgen]
+impl BinaryTransport {
+    #[wasm_bindgen(constructor)]
+    pub fn new(charge: f64) -> Result<BinaryTransport, JsError> {
+        Ok(Self {
+            inner: mc::BinaryTransport::new(charge)?,
+        })
+    }
+    /// `{ correlation, pairs, volume, temperature }`, with volume in nm³.
+    pub fn compute(&self, data: &JsValue) -> Result<BinaryTransportResult, JsError> {
+        let data = Fields::new(data, "BinaryTransport")?;
+        let curve = data.handle::<TimeCorrelation>("correlation", "TimeCorrelation")?;
+        Ok(self
+            .inner
+            .compute(mc::BinaryTransportInput {
+                correlation: &curve.inner,
+                pairs: data.index("pairs")?,
+                volume: data.scalar("volume")?,
+                temperature: data.scalar("temperature")?,
+            })?
+            .into())
+    }
+}
+
 described!(
     Correlator => mc::Correlator,
     Msd => mc::Msd,
     Vacf => mc::Vacf,
+    BinaryTransport => mc::BinaryTransport,
     OnsagerCorrelation => mc::OnsagerCorrelation,
     DipoleAcf => mc::DipoleAcf,
     CurrentAcf => mc::CurrentAcf,

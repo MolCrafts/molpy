@@ -128,6 +128,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         Correlator,
         Msd,
         Vacf,
+        BinaryTransport,
         OnsagerCorrelation,
         DipoleAcf,
         CurrentAcf,

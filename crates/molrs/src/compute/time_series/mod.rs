@@ -57,6 +57,7 @@
 //! ```
 
 mod accumulator;
+mod binary_transport;
 mod correlator;
 mod current_acf;
 mod derivative;
@@ -76,6 +77,7 @@ mod unwrap;
 mod vacf;
 
 pub use accumulator::{CorrelatorAccumulator, CorrelatorFrame};
+pub use binary_transport::{BinaryTransport, BinaryTransportInput, BinaryTransportResult};
 pub use correlator::{Correlator, CorrelatorInput};
 pub use current_acf::{CurrentAcf, CurrentAcfInput};
 pub use derivative::{Derivative, DerivativeInput, Stencil};
