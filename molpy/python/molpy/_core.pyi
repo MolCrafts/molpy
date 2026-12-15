@@ -7690,9 +7690,16 @@ class TimeCorrelation:
     def values(self) -> ArrayF: ...
 
 @final
+class UnwrapAccumulator:
+    def push(
+        self, positions: ArrayF, *, simbox: Box, images: ArrayI32 | None = None
+    ) -> ArrayF: ...
+
+@final
 class Unwrap:
     """Unwrap a wrapped ``(T, N, 3)`` trajectory (``molrs::compute::Unwrap``),
     from int32 image flags when given, else by minimum image between frames."""
+    def accumulator(self) -> UnwrapAccumulator: ...
     def __init__(self) -> None: ...
     def compute(
         self, *, positions: ArrayF, images: ArrayI32 | None = None, boxes: Sequence[Box]

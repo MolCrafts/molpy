@@ -93,7 +93,7 @@ pub use survival::{
 };
 pub use time_correlation::TimeCorrelation;
 pub use ttcf::{Ttcf, TtcfInput};
-pub use unwrap::{Unwrap, UnwrapInput};
+pub use unwrap::{Unwrap, UnwrapAccumulator, UnwrapInput};
 pub use vacf::Vacf;
 
 /// Series the time-series tests share.
