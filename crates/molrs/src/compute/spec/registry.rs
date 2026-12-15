@@ -2,8 +2,10 @@
 
 use std::sync::LazyLock;
 
+use crate::compute::CoordinationEnvironment;
 use crate::compute::OriginMoments;
 use crate::compute::RouseModes;
+use crate::compute::SiteExchange;
 use crate::compute::StateTransitions;
 use crate::compute::TorsionStates;
 use crate::compute::{
@@ -34,6 +36,8 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         OriginMoments::spec(),
         TorsionStates::spec(),
         StateTransitions::spec(),
+        CoordinationEnvironment::spec(),
+        SiteExchange::spec(),
         OnsagerCorrelation::spec(),
         DipoleAcf::spec(),
         CurrentAcf::spec(),

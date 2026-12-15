@@ -4,8 +4,10 @@
 
 use crate::array::ArrayArg3;
 use molrs::compute::{
-    Accumulate, Compute, ContactFrame, ContactSurvival, ContactSurvivalAccumulator, PairPresence,
-    PairPresenceInput, Presence, Stream, VanHove, VanHoveInput, VanHoveResult,
+    Accumulate, Compute, ContactFrame, ContactSurvival, ContactSurvivalAccumulator,
+    CoordinationEnvironment, CoordinationEnvironmentInput, CoordinationEnvironmentResult,
+    PairPresence, PairPresenceInput, Presence, SiteExchange, SiteExchangeInput, SiteExchangeResult,
+    Stream, VanHove, VanHoveInput, VanHoveResult,
 };
 use ndarray::Array2;
 use pyo3::prelude::*;
@@ -211,7 +213,99 @@ impl PyContactSurvivalAccumulator {
     }
 }
 
+py_result! {
+    /// Classify polymer donor sites by their bound ions and co-ligands.
+    PyCoordinationEnvironmentResult(CoordinationEnvironmentResult) as "CoordinationEnvironmentResult" {labels,nearest,coordination,ion_counts}
+}
+/// Classify polymer donor sites by their bound ions and co-ligands.
+#[pyclass(module = "molpy.compute", name = "CoordinationEnvironment", frozen)]
+struct PyCoordinationEnvironment {
+    inner: CoordinationEnvironment,
+}
+#[pymethods]
+impl PyCoordinationEnvironment {
+    #[new]
+    fn new(chain_length: usize, donor_cutoff: f64, ligand_cutoff: f64) -> Result<Self> {
+        Ok(Self {
+            inner: CoordinationEnvironment::new(chain_length, donor_cutoff, ligand_cutoff)?,
+        })
+    }
+    /// Classify polymer donor sites by their bound ions and co-ligands.
+    ///
+    /// Args:
+    ///     donors: Ion queries against chain-major donor sites.
+    ///     ligands: The same ion queries against co-ligands.
+    ///
+    /// Returns:
+    ///     CoordinationEnvironmentResult with labels, nearest, coordination, ion_counts.
+    #[pyo3(signature=(*,donors,ligands))]
+    fn compute(
+        &self,
+        donors: &Bound<'_, PyAny>,
+        ligands: &Bound<'_, PyAny>,
+    ) -> Result<PyCoordinationEnvironmentResult> {
+        let donors = PairSourceArg::extract(donors)?;
+        let ligands = PairSourceArg::extract(ligands)?;
+        Ok(self
+            .inner
+            .compute(CoordinationEnvironmentInput {
+                donors: donors.source()?,
+                ligands: ligands.source()?,
+            })?
+            .into())
+    }
+}
+described!(PyCoordinationEnvironment, CoordinationEnvironment);
+
+py_result! {
+    /// Count persistent site changes within and between linear chains.
+    PySiteExchangeResult(SiteExchangeResult) as "SiteExchangeResult" {intra,inter,intra_rate,inter_rate,unbound}
+}
+/// Count persistent site changes within and between linear chains.
+#[pyclass(module = "molpy.compute", name = "SiteExchange", frozen)]
+struct PySiteExchange {
+    inner: SiteExchange,
+}
+#[pymethods]
+impl PySiteExchange {
+    #[new]
+    fn new(chain_length: usize, min_frames: usize) -> Result<Self> {
+        Ok(Self {
+            inner: SiteExchange::new(chain_length, min_frames)?,
+        })
+    }
+    /// Count persistent site changes within and between linear chains.
+    ///
+    /// Args:
+    ///     nearest: Frames × ions, nearest donor indices or −1.
+    ///     dt: Time between frames.
+    ///
+    /// Returns:
+    ///     SiteExchangeResult with intra, inter, intra_rate, inter_rate, unbound.
+    #[pyo3(signature=(*,nearest,dt))]
+    fn compute(
+        &self,
+        nearest: crate::array::ArrayArg2<'_, f64>,
+        dt: f64,
+    ) -> Result<PySiteExchangeResult> {
+        Ok(self
+            .inner
+            .compute(SiteExchangeInput {
+                nearest: nearest.as_array(),
+                dt,
+            })?
+            .into())
+    }
+}
+described!(PySiteExchange, SiteExchange);
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PySiteExchange>()?;
+    m.add_class::<PySiteExchangeResult>()?;
+
+    m.add_class::<PyCoordinationEnvironment>()?;
+    m.add_class::<PyCoordinationEnvironmentResult>()?;
+
     m.add_class::<PyContactSurvival>()?;
     m.add_class::<PyContactSurvivalAccumulator>()?;
 

@@ -39,6 +39,12 @@ REQUIRED: dict[str, dict[str, object]] = {
     "OriginMoments": {"n_groups": 2, "stride": 1},
     "TorsionStates": {"trans_cutoff": 2.0, "chain_length": 3},
     "StateTransitions": {"n_states": 3, "n_groups": 2},
+    "CoordinationEnvironment": {
+        "chain_length": 4,
+        "donor_cutoff": 3.8,
+        "ligand_cutoff": 3.2,
+    },
+    "SiteExchange": {"chain_length": 4, "min_frames": 2},
     "OnsagerCorrelation": {"max_lag": 4},
     "DipoleAcf": {"max_lag": 4},
     "CurrentAcf": {"max_lag": 4},

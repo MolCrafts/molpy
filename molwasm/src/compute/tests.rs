@@ -133,6 +133,8 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         OriginMoments,
         TorsionStates,
         StateTransitions,
+        CoordinationEnvironment,
+        SiteExchange,
         OnsagerCorrelation,
         DipoleAcf,
         CurrentAcf,

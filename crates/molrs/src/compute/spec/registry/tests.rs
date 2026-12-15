@@ -148,6 +148,8 @@ fn cases() -> Result<Vec<Case>, ComputeError> {
         case(OriginMoments::new(2, 1)?),
         case(TorsionStates::new(2.0, 3)?),
         case(StateTransitions::new(3, 2)?),
+        case(CoordinationEnvironment::new(4, 3.8, 3.2)?),
+        case(SiteExchange::new(4, 2)?),
         case(OnsagerCorrelation::new(8)),
         case(DipoleAcf::new(8)),
         case(CurrentAcf::new(8)),

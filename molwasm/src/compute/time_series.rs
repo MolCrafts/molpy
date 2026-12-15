@@ -731,6 +731,74 @@ impl StateTransitions {
     }
 }
 
+output! {
+    /// Classify polymer donor sites by their bound ions and co-ligands.
+    CoordinationEnvironmentResult => mc::CoordinationEnvironmentResult
+}
+/// Classify polymer donor sites by their bound ions and co-ligands.
+#[wasm_bindgen]
+pub struct CoordinationEnvironment {
+    inner: mc::CoordinationEnvironment,
+}
+#[wasm_bindgen]
+impl CoordinationEnvironment {
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        chain_length: usize,
+        donor_cutoff: f64,
+        ligand_cutoff: f64,
+    ) -> Result<CoordinationEnvironment, JsError> {
+        Ok(Self {
+            inner: mc::CoordinationEnvironment::new(chain_length, donor_cutoff, ligand_cutoff)?,
+        })
+    }
+    /// Supply `{ donors, ligands }`.
+    pub fn compute(&self, data: &JsValue) -> Result<CoordinationEnvironmentResult, JsError> {
+        let data = Fields::new(data, "CoordinationEnvironment")?;
+        let donors = data.neighbors("donors")?;
+        let ligands = data.neighbors("ligands")?;
+        Ok(self
+            .inner
+            .compute(mc::CoordinationEnvironmentInput {
+                donors: &*donors,
+                ligands: &*ligands,
+            })?
+            .into())
+    }
+}
+
+output! {
+    /// Count persistent site changes within and between linear chains.
+    SiteExchangeResult => mc::SiteExchangeResult
+}
+/// Count persistent site changes within and between linear chains.
+#[wasm_bindgen]
+pub struct SiteExchange {
+    inner: mc::SiteExchange,
+}
+#[wasm_bindgen]
+impl SiteExchange {
+    #[wasm_bindgen(constructor)]
+    pub fn new(chain_length: usize, min_frames: usize) -> Result<SiteExchange, JsError> {
+        Ok(Self {
+            inner: mc::SiteExchange::new(chain_length, min_frames)?,
+        })
+    }
+    /// Supply `{ nearest, dt }`.
+    pub fn compute(&self, data: &JsValue) -> Result<SiteExchangeResult, JsError> {
+        let data = Fields::new(data, "SiteExchange")?;
+        let nearest = data.matrix("nearest", None)?;
+        let dt = data.scalar("dt")?;
+        Ok(self
+            .inner
+            .compute(mc::SiteExchangeInput {
+                nearest: nearest.view(),
+                dt,
+            })?
+            .into())
+    }
+}
+
 described!(
     Correlator => mc::Correlator,
     Msd => mc::Msd,
@@ -740,6 +808,8 @@ described!(
     OriginMoments => mc::OriginMoments,
     TorsionStates => mc::TorsionStates,
     StateTransitions => mc::StateTransitions,
+    CoordinationEnvironment => mc::CoordinationEnvironment,
+    SiteExchange => mc::SiteExchange,
     OnsagerCorrelation => mc::OnsagerCorrelation,
     DipoleAcf => mc::DipoleAcf,
     CurrentAcf => mc::CurrentAcf,

@@ -418,8 +418,10 @@ pub use distribution::{
     InternalCoordinate, Observable,
 };
 pub use dynamics::{
-    ContactFrame, ContactSurvival, ContactSurvivalAccumulator, PairPresence, PairPresenceInput,
-    Presence, VanHove, VanHoveInput, VanHoveResult,
+    ContactFrame, ContactSurvival, ContactSurvivalAccumulator, CoordinationEnvironment,
+    CoordinationEnvironmentInput, CoordinationEnvironmentResult, PairPresence, PairPresenceInput,
+    Presence, SiteExchange, SiteExchangeInput, SiteExchangeResult, VanHove, VanHoveInput,
+    VanHoveResult,
 };
 pub use environment::{
     AngularSeparationGlobal, AngularSeparationGlobalInput, AngularSeparationGlobalResult,
