@@ -1225,7 +1225,7 @@ impl PyStateTransitionsResult {
 
 py_result! {
     /// Distinct displacement dot products by initial radial or chain separation.
-    PyDisplacementShellsResult(DisplacementShellsResult) as "DisplacementShellsResult" {edges,half_box,counts,correlation,cumulative,tail,full,origins}
+    PyDisplacementShellsResult(DisplacementShellsResult) as "DisplacementShellsResult" {edges,half_box,counts,correlation,cumulative,tail,tail_pairs,tail_mean,full,origins}
 }
 /// Distinct displacement dot products by initial radial or chain separation.
 #[pyclass(module = "molpy.compute", name = "DisplacementShells", frozen)]
@@ -1277,6 +1277,18 @@ impl PyDisplacementShells {
     }
 }
 described!(PyDisplacementShells, DisplacementShells);
+
+#[pymethods]
+impl PyDisplacementShellsResult {
+    /// Convert one per-pair value per lag to a predicted sum outside each cutoff.
+    fn uniform_tail<'py>(
+        &self,
+        py: Python<'py>,
+        background: ArrayArg1<'_, f64>,
+    ) -> Result<Bound<'py, PyAny>> {
+        Ok(self.inner.uniform_tail(background.as_array())?.to_py(py)?)
+    }
+}
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyDisplacementShells>()?;

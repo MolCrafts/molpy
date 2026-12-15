@@ -50,10 +50,38 @@ pub struct DisplacementShellsResult {
     pub cumulative: ndarray::Array2<F>,
     /// Complement of the cumulative sum, including all pairs beyond half the cell.
     pub tail: ndarray::Array2<F>,
+    /// Number of complementary pairs per origin at each lag and cutoff.
+    pub tail_pairs: Array2<F>,
+    /// Mean dot product per complementary pair. Check tail_pairs before using empty bins.
+    pub tail_mean: Array2<F>,
     /// Sum of all distinct pair products per origin.
     pub full: ndarray::Array1<F>,
     /// Number of time origins at each lag.
     pub origins: ndarray::Array1<F>,
+}
+
+impl DisplacementShellsResult {
+    /// Expected sum outside each cutoff for a spatially uniform per-pair
+    /// correlation. Use the actual pair exposure at each lag, including
+    /// pairs in the box corners.
+    pub fn uniform_tail(
+        &self,
+        background: ndarray::ArrayView1<'_, F>,
+    ) -> Result<Array2<F>, ComputeError> {
+        if background.len() != self.tail.nrows() {
+            return Err(ComputeError::BadShape {
+                expected: format!("{} lags", self.tail.nrows()),
+                got: background.len().to_string(),
+            });
+        }
+        if let Some(index) = background.iter().position(|v| !v.is_finite()) {
+            return Err(ComputeError::NonFinite {
+                where_: "background",
+                index,
+            });
+        }
+        Ok(&self.tail_pairs * &background.insert_axis(ndarray::Axis(1)))
+    }
 }
 
 impl DisplacementShells {
@@ -202,7 +230,15 @@ impl Compute for DisplacementShells {
         let mut correlation = Array2::zeros((k, n_bins));
         let mut cumulative = Array2::zeros((k, n_bins));
         let mut tail = Array2::zeros((k, n_bins));
+        let mut tail_pairs = Array2::zeros((k, n_bins));
+        let mut tail_mean = Array2::zeros((k, n_bins));
+        let partners = if chain_length == 0 {
+            m - usize::from(self_query)
+        } else {
+            chain_length - 1
+        };
         for h in 0..k {
+            let mut remaining = n as F * partners as F * origins[h];
             full[h] /= origins[h];
             let mut total = 0.;
             for j in 0..n_bins {
@@ -213,6 +249,11 @@ impl Compute for DisplacementShells {
                 total += sums[cell];
                 cumulative[cell] = total / origins[h];
                 tail[cell] = full[h] - cumulative[cell];
+                remaining -= counts[cell];
+                tail_pairs[cell] = remaining / origins[h];
+                if remaining > 0. {
+                    tail_mean[cell] = tail[cell] / tail_pairs[cell];
+                }
             }
         }
         Ok(DisplacementShellsResult {
@@ -222,6 +263,8 @@ impl Compute for DisplacementShells {
             correlation,
             cumulative,
             tail,
+            tail_pairs,
+            tail_mean,
             full,
             origins,
         })
@@ -263,6 +306,10 @@ mod tests {
         assert_eq!(r.full, array![-4.]);
         assert_eq!(r.cumulative, array![[0., -4.]]);
         assert_eq!(r.tail, array![[-4., 0.]]);
+        assert_eq!(r.tail_pairs, array![[2., 0.]]);
+        assert_eq!(r.tail_mean, array![[-2., 0.]]);
+        assert_eq!(r.uniform_tail(array![-2.].view()).unwrap(), r.tail);
+        assert!(r.uniform_tail(array![1., 2.].view()).is_err());
         let c = DisplacementShells::new(1, 1, true, 2)
             .unwrap()
             .compute(data)
