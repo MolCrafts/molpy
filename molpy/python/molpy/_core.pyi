@@ -7088,6 +7088,20 @@ class BinaryTransportResult:
     def t_plus(self) -> float: ...
 
 @final
+class RouseModes:
+    """Cosine modes of contiguous equal-length linear chains."""
+    def __new__(cls, beads: int, modes: int) -> Self: ...
+    def compute(self, *, positions: ArrayF) -> RouseModesResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class RouseModesResult:
+    @property
+    def amplitudes(self) -> ArrayF: ...
+
+@final
 class OnsagerCorrelation:
     """Onsager cross-correlation of two ``(T, C)`` series
     (``molrs::compute::OnsagerCorrelation``)."""

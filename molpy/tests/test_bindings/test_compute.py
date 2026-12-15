@@ -35,6 +35,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "Msd": {"max_lag": 4},
     "Vacf": {"max_lag": 4},
     "BinaryTransport": {"charge": 1.0},
+    "RouseModes": {"beads": 4, "modes": 2},
     "OnsagerCorrelation": {"max_lag": 4},
     "DipoleAcf": {"max_lag": 4},
     "CurrentAcf": {"max_lag": 4},

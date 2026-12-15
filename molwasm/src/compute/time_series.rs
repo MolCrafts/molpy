@@ -601,11 +601,42 @@ impl BinaryTransport {
     }
 }
 
+output! {
+    /// Cosine modes of contiguous equal-length linear chains.
+    RouseModesResult => mc::RouseModesResult
+}
+/// Cosine modes of contiguous equal-length linear chains.
+#[wasm_bindgen]
+pub struct RouseModes {
+    inner: mc::RouseModes,
+}
+#[wasm_bindgen]
+impl RouseModes {
+    #[wasm_bindgen(constructor)]
+    pub fn new(beads: usize, modes: usize) -> Result<RouseModes, JsError> {
+        Ok(Self {
+            inner: mc::RouseModes::new(beads, modes)?,
+        })
+    }
+    /// Supply `{ positions }`.
+    pub fn compute(&self, data: &JsValue) -> Result<RouseModesResult, JsError> {
+        let data = Fields::new(data, "RouseModes")?;
+        let positions = data.cube("positions")?;
+        Ok(self
+            .inner
+            .compute(mc::RouseModesInput {
+                positions: positions.view(),
+            })?
+            .into())
+    }
+}
+
 described!(
     Correlator => mc::Correlator,
     Msd => mc::Msd,
     Vacf => mc::Vacf,
     BinaryTransport => mc::BinaryTransport,
+    RouseModes => mc::RouseModes,
     OnsagerCorrelation => mc::OnsagerCorrelation,
     DipoleAcf => mc::DipoleAcf,
     CurrentAcf => mc::CurrentAcf,

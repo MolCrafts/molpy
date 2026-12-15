@@ -489,10 +489,10 @@ pub use time_series::{
     EnergyDriftResult, EnergyDriftSample, FrequencyGrid, LagKernel, LagKernelKind, MeanPolicy, Msd,
     Normalization, OneSidedSpectrum, OnsagerCorrelation, OnsagerInput, Origins, Reduction,
     ReorientationAcf, ReorientationAcfInput, RotationalAutocorrelation,
-    RotationalAutocorrelationInput, Spectrum, SpectrumInput, Stencil, Survival,
-    SurvivalAccumulator, SurvivalFrame, SurvivalInput, SurvivalKind, SurvivalNormalization,
-    SurvivalOrigin, TimeCorrelation, Ttcf, TtcfInput, Unwrap, UnwrapAccumulator, UnwrapInput, Vacf,
-    Window,
+    RotationalAutocorrelationInput, RouseModes, RouseModesInput, RouseModesResult, Spectrum,
+    SpectrumInput, Stencil, Survival, SurvivalAccumulator, SurvivalFrame, SurvivalInput,
+    SurvivalKind, SurvivalNormalization, SurvivalOrigin, TimeCorrelation, Ttcf, TtcfInput, Unwrap,
+    UnwrapAccumulator, UnwrapInput, Vacf, Window,
 };
 #[cfg(feature = "voronoi")]
 pub use voronoi::{

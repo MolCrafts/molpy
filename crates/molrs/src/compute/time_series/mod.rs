@@ -69,6 +69,7 @@ mod onsager;
 mod options;
 mod reorientation_acf;
 mod rotational_autocorrelation;
+mod rouse_modes;
 mod spectrum;
 mod survival;
 mod time_correlation;
@@ -88,6 +89,7 @@ pub use onsager::{OnsagerCorrelation, OnsagerInput};
 pub use options::{LagKernel, LagKernelKind, MeanPolicy, Normalization, Origins, Reduction};
 pub use reorientation_acf::{ReorientationAcf, ReorientationAcfInput};
 pub use rotational_autocorrelation::{RotationalAutocorrelation, RotationalAutocorrelationInput};
+pub use rouse_modes::{RouseModes, RouseModesInput, RouseModesResult};
 pub use spectrum::{FrequencyGrid, OneSidedSpectrum, Spectrum, SpectrumInput, Window};
 pub use survival::{
     Survival, SurvivalAccumulator, SurvivalFrame, SurvivalInput, SurvivalKind,

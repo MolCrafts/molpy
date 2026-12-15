@@ -144,6 +144,7 @@ fn cases() -> Result<Vec<Case>, ComputeError> {
         case(Msd::new(8)),
         case(Vacf::new(8)),
         case(BinaryTransport::new(1.0)?),
+        case(RouseModes::new(4, 2)?),
         case(OnsagerCorrelation::new(8)),
         case(DipoleAcf::new(8)),
         case(CurrentAcf::new(8)),

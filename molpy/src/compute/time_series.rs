@@ -12,8 +12,9 @@ use molrs::compute::{
     Derivative, DerivativeInput, DipoleAcf, DipoleAcfInput, EnergyDrift, EnergyDriftAccumulator,
     EnergyDriftResult, EnergyDriftSample, LagKernel, Msd, OneSidedSpectrum, OnsagerCorrelation,
     OnsagerInput, ReorientationAcf, ReorientationAcfInput, RotationalAutocorrelation,
-    RotationalAutocorrelationInput, Spectrum, SpectrumInput, Stream, Survival, SurvivalInput,
-    TimeCorrelation, Ttcf, TtcfInput, Unwrap, UnwrapAccumulator, UnwrapInput, Vacf,
+    RotationalAutocorrelationInput, RouseModes, RouseModesInput, RouseModesResult, Spectrum,
+    SpectrumInput, Stream, Survival, SurvivalInput, TimeCorrelation, Ttcf, TtcfInput, Unwrap,
+    UnwrapAccumulator, UnwrapInput, Vacf,
 };
 use numpy::{IntoPyArray, PyArray2, PyArray3};
 use pyo3::IntoPyObjectExt;
@@ -1017,7 +1018,46 @@ impl PyBinaryTransport {
 }
 described!(PyBinaryTransport, BinaryTransport);
 
+py_result! {
+    /// Cosine modes of contiguous equal-length linear chains.
+    PyRouseModesResult(RouseModesResult) as "RouseModesResult" {amplitudes}
+}
+/// Cosine modes of contiguous equal-length linear chains.
+#[pyclass(module = "molpy.compute", name = "RouseModes", frozen)]
+struct PyRouseModes {
+    inner: RouseModes,
+}
+#[pymethods]
+impl PyRouseModes {
+    #[new]
+    fn new(beads: usize, modes: usize) -> Result<Self> {
+        Ok(Self {
+            inner: RouseModes::new(beads, modes)?,
+        })
+    }
+    /// Cosine modes of contiguous equal-length linear chains.
+    ///
+    /// Args:
+    ///     positions: Whole chain coordinates, frames × (chains · beads) × 3.
+    ///
+    /// Returns:
+    ///     RouseModesResult with amplitudes.
+    #[pyo3(signature=(*,positions))]
+    fn compute(&self, positions: crate::array::ArrayArg3<'_, f64>) -> Result<PyRouseModesResult> {
+        Ok(self
+            .inner
+            .compute(RouseModesInput {
+                positions: positions.as_array(),
+            })?
+            .into())
+    }
+}
+described!(PyRouseModes, RouseModes);
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyRouseModes>()?;
+    m.add_class::<PyRouseModesResult>()?;
+
     m.add_class::<PyBinaryTransport>()?;
     m.add_class::<PyBinaryTransportResult>()?;
 
