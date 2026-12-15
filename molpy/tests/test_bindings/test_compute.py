@@ -41,6 +41,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "ReorientationAcf": {"l": 2, "max_lag": 4},
     "RotationalAutocorrelation": {"l": 2, "max_lag": 4},
     "Survival": {"kind": "continuous", "max_lag": 4},
+    "ContactSurvival": {"cutoff": 2.0, "max_lag": 4},
     "EnergyDrift": {"n_atoms": 4},
     "Derivative": {"stencil": "central"},
     "Unwrap": {},
@@ -146,7 +147,7 @@ def _compute_classes() -> set[str]:
     }
 
 
-STREAMS = {"Msd", "Vacf", "Rdf", "EnergyDrift"}
+STREAMS = {"Msd", "Vacf", "Rdf", "EnergyDrift", "ContactSurvival"}
 
 
 def _is_stream(name: str) -> bool:

@@ -192,7 +192,10 @@ impl PairPresence {
     }
 
     /// The `dist_sq` of every pair of one frame within `r1`.
-    fn frame_pairs(&self, source: &dyn PairSource) -> Result<HashMap<(u32, u32), F>, ComputeError> {
+    pub(super) fn frame_pairs(
+        &self,
+        source: &dyn PairSource,
+    ) -> Result<HashMap<(u32, u32), F>, ComputeError> {
         require_dist_sq(source)?;
         let r1_sq = self.r1 * self.r1;
         let mut within = HashMap::new();
@@ -202,7 +205,13 @@ impl PairPresence {
             if failure.is_none() {
                 // `require_dist_sq` has vouched for the column.
                 match dist_sq {
-                    Some(d2) if !d2.is_nan() => {
+                    Some(d2) if d2.is_finite() && d2 < 0. => {
+                        failure = Some(ComputeError::OutOfRange {
+                            field: "pair dist_sq",
+                            value: d2.to_string(),
+                        })
+                    }
+                    Some(d2) if d2.is_finite() => {
                         if d2 <= r1_sq && !(self.exclude_self && i == j) {
                             within.insert((i, j), d2);
                         }
@@ -355,6 +364,19 @@ mod tests {
         let i = xs.iter().map(|_| vec![[0.0, 0.0, 0.0]]).collect();
         let j = xs.iter().map(|&x| vec![[x, 0.0, 0.0]]).collect();
         (i, j)
+    }
+
+    #[test]
+    fn continuous_contacts_exclude_censored_origins() {
+        use crate::compute::{Accumulate, ContactFrame, ContactSurvival, Stream};
+        let (a, b) = one_pair(&[0.5, 0.5, 1.0, 0.5]);
+        let mut acc = ContactSurvival::new(1., 2).unwrap().accumulator();
+        for pairs in &tables(&a, &b, &cube(100.), 2.) {
+            acc.push(ContactFrame { pairs, dt: 5. }).unwrap();
+        }
+        let result = acc.finish().unwrap();
+        assert_eq!(result.lag_times.to_vec(), vec![0., 5., 10.]);
+        assert_eq!(result.values.column(0).to_vec(), vec![1., 0.5, 0.]);
     }
 
     #[test]

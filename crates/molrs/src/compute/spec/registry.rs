@@ -2,6 +2,7 @@
 
 use std::sync::LazyLock;
 
+use crate::compute::ContactSurvival;
 use crate::compute::MassDensity;
 use crate::compute::{
     AngularSeparationGlobal, AngularSeparationNeighbor, BondOrientationalOrder, CenterOfMass,
@@ -32,6 +33,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         ReorientationAcf::spec(),
         RotationalAutocorrelation::spec(),
         Survival::spec(),
+        ContactSurvival::spec(),
         EnergyDrift::spec(),
         Derivative::spec(),
         Unwrap::spec(),

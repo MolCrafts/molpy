@@ -135,6 +135,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         ReorientationAcf,
         RotationalAutocorrelation,
         Survival,
+        ContactSurvival,
         EnergyDrift,
         Derivative,
         Unwrap,
