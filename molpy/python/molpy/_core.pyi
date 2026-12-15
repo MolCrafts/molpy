@@ -3406,6 +3406,11 @@ def read_lammps_log(source: _IoSource, style: str = "default") -> LammpsLog:
     """Read a LAMMPS log into a structured ``LammpsLog``."""
 
 @final
+class EdrReader:
+    def __new__(cls, source: _IoSource) -> Self: ...
+    def read_chunk(self, n: int) -> Edr: ...
+
+@final
 class Edr:
     @property
     def units(self) -> dict[str, str]: ...

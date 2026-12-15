@@ -257,3 +257,14 @@ fn units_it_cannot_be_stated_in_are_refused() {
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{err}");
     }
 }
+
+#[test]
+fn chunks_preserve_precision_and_eof() {
+    for double in [false, true] {
+        let mut reader = EdrReader::new(Cursor::new(two_frames(double))).unwrap();
+        assert!(reader.read_chunk(0).is_err());
+        assert_eq!(reader.read_chunk(1).unwrap().series.steps, [0]);
+        assert_eq!(reader.read_chunk(3).unwrap().series.steps, [500]);
+        assert!(reader.read_chunk(1).unwrap().series.steps.is_empty());
+    }
+}

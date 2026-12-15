@@ -104,6 +104,30 @@ pub fn read_edr(source: PySource<'_>) -> PyResult<PyEdr> {
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyEdr>()?;
+    m.add_class::<PyEdrReader>()?;
     crate::add_function(m, "molpy.io", wrap_pyfunction!(read_openmm_state_data, m)?)?;
     crate::add_function(m, "molpy.io", wrap_pyfunction!(read_edr, m)?)
+}
+
+/// A streaming energy file. Read bounded chunks in file order.
+#[pyclass(module = "molpy.io.gromacs", name = "EdrReader", unsendable)]
+struct PyEdrReader {
+    inner: molrs::io::EdrReader<Box<dyn molrs::io::reader::ReadSeek>>,
+}
+#[pymethods]
+impl PyEdrReader {
+    #[new]
+    fn new(source: PySource<'_>) -> PyResult<Self> {
+        Ok(Self {
+            inner: source
+                .open(molrs::io::EdrReader::open)
+                .map_err(io_error_to_pyerr)?,
+        })
+    }
+    /// Read up to n samples. An empty block indicates EOF.
+    fn read_chunk(&mut self, n: usize) -> PyResult<PyEdr> {
+        Ok(PyEdr {
+            inner: self.inner.read_chunk(n).map_err(io_error_to_pyerr)?,
+        })
+    }
 }

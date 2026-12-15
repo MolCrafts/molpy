@@ -75,3 +75,15 @@ def test_edr_samples(TEST_DATA_DIR):
 def test_bytes_that_are_no_edr_are_a_value_error(TEST_DATA_DIR):
     with pytest.raises(ValueError, match="not GROMACS's -55555"):
         mp.io.read_edr((TEST_DATA_DIR / "edr" / "invalid.edr").read_bytes())
+
+
+def test_edr_chunks_match_whole_file(TEST_DATA_DIR):
+    path = TEST_DATA_DIR / "edr" / "samples.edr"
+    expected = mp.io.read_edr(path).block["time"].tolist()
+    for source in (path, path.read_bytes()):
+        reader = mp.io.gromacs.EdrReader(source)
+        first = reader.read_chunk(1).block["time"].tolist()
+        assert (
+            first + reader.read_chunk(len(expected)).block["time"].tolist() == expected
+        )
+        assert not len(reader.read_chunk(1).block["time"])

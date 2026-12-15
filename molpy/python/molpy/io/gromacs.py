@@ -10,6 +10,7 @@ of a :class:`molpy.simulation.Simulation`.
 
 from molpy._core import (
     Edr,
+    EdrReader,
     GromacsMdpWriter,
     GromacsTopForcefieldReader,
     GromacsTopForcefieldWriter,
@@ -17,6 +18,7 @@ from molpy._core import (
 
 __all__ = [
     "Edr",
+    "EdrReader",
     "GromacsMdpWriter",
     "GromacsTopForcefieldReader",
     "GromacsTopForcefieldWriter",

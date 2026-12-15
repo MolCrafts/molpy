@@ -19,7 +19,7 @@
 //! energies in `kJ/mol`, `Temperature` in `K`, `Pressure` in `bar`,
 //! `Volume` in `nm^3`, `Density` in `kg/m^3`.
 
-use std::io::{self, Cursor};
+use std::io::{self, BufRead, BufReader, Cursor, Read, Seek};
 
 use super::Source;
 use super::thermo::{Cells, thermo_block};
@@ -65,7 +65,9 @@ pub struct Edr {
 /// Unsupported headers, inconsistent frames and truncated payloads are errors.
 pub fn read_edr<'a>(src: impl Into<Source<'a>>) -> io::Result<Edr> {
     let src = src.into();
-    parse(&src.bytes()?).map_err(|e| super::invalid_data(format!("{}: {e}", src.name())))
+    EdrReader::new(src.reader()?)
+        .and_then(|mut reader| reader.read_chunk(usize::MAX))
+        .map_err(|e| super::invalid_data(format!("{}: {e}", src.name())))
 }
 
 impl Edr {
@@ -135,7 +137,7 @@ impl Edr {
 }
 
 /// One energy term of the names section.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Term {
     name: String,
     unit: String,
@@ -160,31 +162,70 @@ fn short(e: io::Error) -> String {
 }
 
 /// A count read from the file, refused when negative.
-fn count(r: &mut Cursor<&[u8]>, what: &str) -> Result<usize, String> {
+fn count(r: &mut impl Read, what: &str) -> Result<usize, String> {
     let n = decode_i32(r).map_err(short)?;
     usize::try_from(n).map_err(|_| format!("{what} is {n}"))
 }
 
-fn parse(bytes: &[u8]) -> Result<Edr, String> {
-    let mut r = Cursor::new(bytes);
-    let terms = names(&mut r).map_err(|e| format!("the energy names: {e}"))?;
-    let mut series = Series {
-        steps: Vec::new(),
-        times: Vec::new(),
-        terms: vec![Vec::new(); terms.len()],
-    };
-    if (r.position() as usize) < bytes.len() {
-        let is_double = precision(&bytes[r.position() as usize..])?;
-        while (r.position() as usize) < bytes.len() {
-            let index = series.steps.len();
-            frame(&mut r, is_double, &mut series).map_err(|e| format!("frame {index}: {e}"))?;
-        }
+/// Bounded GROMACS energy reader. Chunks preserve the header and file units.
+pub struct EdrReader<R> {
+    reader: BufReader<R>,
+    terms: Vec<Term>,
+    double: bool,
+    index: usize,
+}
+impl EdrReader<Box<dyn super::reader::ReadSeek>> {
+    /// Open a file or own a copy of an in-memory source for incremental reads.
+    pub fn open<'a>(src: impl Into<Source<'a>>) -> io::Result<Self> {
+        Self::new(src.into().owned_reader()?)
     }
-    Ok(Edr { terms, series })
+}
+impl<R: Read + Seek> EdrReader<R> {
+    /// Read the names and probe the first record without consuming it.
+    pub fn new(source: R) -> io::Result<Self> {
+        let mut reader = BufReader::new(source);
+        let terms = names(&mut reader)
+            .map_err(|e| super::invalid_data(format!("the energy names: {e}")))?;
+        let double = if reader.fill_buf()?.is_empty() {
+            false
+        } else {
+            let pos = reader.stream_position()?;
+            let mut header = Vec::new();
+            reader.by_ref().take(12).read_to_end(&mut header)?;
+            reader.seek(io::SeekFrom::Start(pos))?;
+            precision(&header).map_err(super::invalid_data)?
+        };
+        Ok(Self {
+            reader,
+            terms,
+            double,
+            index: 0,
+        })
+    }
+    /// Decode at most n samples. An empty chunk indicates EOF.
+    pub fn read_chunk(&mut self, n: usize) -> io::Result<Edr> {
+        if n == 0 {
+            return Err(super::invalid_data("zero chunk length"));
+        }
+        let mut series = Series {
+            steps: vec![],
+            times: vec![],
+            terms: vec![vec![]; self.terms.len()],
+        };
+        while series.steps.len() < n && !self.reader.fill_buf()?.is_empty() {
+            frame(&mut self.reader, self.double, &mut series)
+                .map_err(|e| super::invalid_data(format!("frame {}: {e}", self.index)))?;
+            self.index += 1;
+        }
+        Ok(Edr {
+            terms: self.terms.clone(),
+            series,
+        })
+    }
 }
 
 /// The names section: every term's name and unit.
-fn names(r: &mut Cursor<&[u8]>) -> Result<Vec<Term>, String> {
+fn names(r: &mut impl Read) -> Result<Vec<Term>, String> {
     let magic = decode_i32(r).map_err(short)?;
     if magic > 0 {
         return Err(format!(
@@ -249,7 +290,7 @@ struct SubBlock {
 }
 
 /// One frame: its header, its energies, its blocks skipped.
-fn frame(r: &mut Cursor<&[u8]>, is_double: bool, series: &mut Series) -> Result<(), String> {
+fn frame(r: &mut impl Read, is_double: bool, series: &mut Series) -> Result<(), String> {
     let real_size = if is_double { 8 } else { 4 };
     let probe = decode_real(r, is_double).map_err(short)?;
     if !probe.is_finite() || probe >= PROBE_BELOW {
@@ -317,10 +358,9 @@ fn frame(r: &mut Cursor<&[u8]>, is_double: bool, series: &mut Series) -> Result<
             other => return Err(format!("a sub-block of XDR type {other}")),
         };
         let skip = (sub.n * width) as u64;
-        if r.position() + skip > r.get_ref().len() as u64 {
+        if io::copy(&mut r.take(skip), &mut io::sink()).map_err(short)? != skip {
             return Err("truncated".into());
         }
-        r.set_position(r.position() + skip);
     }
     series.steps.push(step);
     series.times.push(time);
