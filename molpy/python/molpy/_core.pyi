@@ -3405,8 +3405,16 @@ def write_wire_frame(frame: Frame, encoding: Literal["msgpack", "json"]) -> byte
 def read_lammps_log(source: _IoSource, style: str = "default") -> LammpsLog:
     """Read a LAMMPS log into a structured ``LammpsLog``."""
 
-def read_edr(source: _IoSource, units: str) -> Block:
-    """A GROMACS ``.edr`` energy file as the thermo table, in ``units``."""
+@final
+class Edr:
+    @property
+    def units(self) -> dict[str, str]: ...
+    @property
+    def block(self) -> Block: ...
+    def thermo_block(self, units: str) -> Block: ...
+
+def read_edr(source: _IoSource) -> Edr:
+    """Instantaneous GROMACS samples with original names and units."""
 
 def read_openmm_state_data(source: _IoSource, units: str) -> Block:
     """OpenMM ``StateDataReporter`` output as the thermo table, in ``units``."""
@@ -7682,9 +7690,16 @@ class TimeCorrelation:
     def values(self) -> ArrayF: ...
 
 @final
+class UnwrapAccumulator:
+    def push(
+        self, positions: ArrayF, *, simbox: Box, images: ArrayI32 | None = None
+    ) -> ArrayF: ...
+
+@final
 class Unwrap:
     """Unwrap a wrapped ``(T, N, 3)`` trajectory (``molrs::compute::Unwrap``),
     from int32 image flags when given, else by minimum image between frames."""
+    def accumulator(self) -> UnwrapAccumulator: ...
     def __init__(self) -> None: ...
     def compute(
         self, *, positions: ArrayF, images: ArrayI32 | None = None, boxes: Sequence[Box]

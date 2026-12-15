@@ -450,3 +450,24 @@ class TestTimeSeries:
         msd = _stream(mp.compute.Msd(8), ballistic, dt=1.0)
         fit = mp.compute.LinearFit(0.5, 1.0).compute(correlation=msd, channel=0)
         assert fit.r2 > 0.9
+
+
+def test_unwrap_changing_box(TEST_DATA_DIR):
+    samples = np.loadtxt(TEST_DATA_DIR / "unwrap.txt", encoding="ascii")
+    stream = mp.compute.Unwrap().accumulator()
+    for length, x, expected in samples:
+        box = mp.core.Box(mp.core.Cell.lengths([length] * 3))
+        positions = np.zeros((1, 3))
+        positions[0, 0] = x
+        result = stream.push(positions, simbox=box)
+        assert result[0, 0] == expected
+        result.fill(np.nan)
+        positions.fill(np.nan)
+        with pytest.raises(ValueError):
+            stream.push(positions, simbox=box)
+
+    images = np.ones((1, 3), dtype=np.int32)
+    origin = np.zeros((1, 3))
+    anchored = stream.push(origin, simbox=box, images=images)
+    np.testing.assert_array_equal(anchored, images * length)
+    np.testing.assert_array_equal(stream.push(origin, simbox=box), anchored)

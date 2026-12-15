@@ -17,7 +17,7 @@ example `mp.io.lammps.LammpsDumpReader(path)` and
 | SMILES and CGsmiles | `mp.io.smiles.read_smiles(text)`, `mp.io.cgsmiles.read_cgsmiles(text)` |
 | Scientific records | `mp.io.write_mrec(sink, frame=..., trajectory=..., forcefield=...)`, `mp.io.mrec.MrecFile(path)`, `mp.io.mrec.MrecReader(path)` |
 | Wire frames | `mp.io.read_wire_frame` / `mp.io.write_wire_frame` |
-| Thermo output | `LammpsRun.thermo_block(units)`, `mp.io.read_openmm_state_data(source, units)`, `mp.io.read_edr(source, units)`: a `Block`, a row per output step, each quantity under its `mp.core.keys` name (`step`, `temperature`, `potential_energy`, …) in the unit preset `units`, the engine's other columns under its own names |
+| Thermo output | `LammpsRun.thermo_block(units)`, `mp.io.read_openmm_state_data(source, units)`, `mp.io.read_edr(source).thermo_block(units)`: a `Block`, a row per output step, each quantity under its `mp.core.keys` name (`step`, `temperature`, `potential_energy`, …) in the unit preset `units`, the engine's other columns under its own names |
 | Logs and metrics | `mp.io.read_lammps_log`; molpy's `lammps.LammpsLogMetricReader`, `mrec.MrecMetricReader` and `mlp_jsonl.MlpJsonlMetricReader` |
 
 The format-specific force-field classes use `read(source)` and
@@ -104,6 +104,8 @@ restored = mp.io.mrec.MrecFile(record).frame()
 ::: molpy.io.read_openmm_state_data
 
 ::: molpy.io.read_edr
+
+::: molpy.io.gromacs.Edr
 
 ### mrec (scientific records)
 

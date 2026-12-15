@@ -50,48 +50,60 @@ pub fn read_openmm_state_data(source: PySource<'_>, units: &str) -> PyResult<PyB
     PyBlock::from_core_block(block)
 }
 
-/// Read a GROMACS ``.edr`` energy file into the thermo table
-/// (``molrs::io::read_edr``).
+/// Instantaneous GROMACS samples in header order.
+#[pyclass(module = "molpy.io.gromacs", name = "Edr", frozen)]
+pub struct PyEdr {
+    inner: molrs::io::Edr,
+}
+
+#[pymethods]
+impl PyEdr {
+    /// Each original term name mapped to its header unit.
+    #[getter]
+    fn units<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+        let units = pyo3::types::PyDict::new(py);
+        for (name, unit) in self.inner.units() {
+            units.set_item(name, unit)?;
+        }
+        Ok(units)
+    }
+
+    /// A fresh block with step, time in ps and each term in its file units.
+    #[getter]
+    fn block(&self) -> PyResult<PyBlock> {
+        PyBlock::from_core_block(self.inner.block().map_err(io_error_to_pyerr)?)
+    }
+
+    /// Convert known terms to thermo keys in the requested unit preset.
+    ///
+    /// Args:
+    ///     units: A unit preset such as "real" or "openmm".
+    fn thermo_block(&self, units: &str) -> PyResult<PyBlock> {
+        PyBlock::from_core_block(self.inner.thermo_block(units).map_err(io_error_to_pyerr)?)
+    }
+}
+
+/// Read instantaneous samples from a single- or double-precision GROMACS energy file.
 ///
-/// A row per frame: its ``step`` and ``time``, each term GROMACS names
-/// (``Potential``, ``Kinetic En.``, ``Total Energy``, ``Conserved En.``,
-/// ``Enthalpy``, ``Temperature``, ``Pressure``, ``Volume``, ``Density``)
-/// under its :mod:`molpy.core.keys` name, converted to ``units``, and every
-/// other term (``LJ (SR)``, ``Box-X``, …) under GROMACS's name with
-/// GROMACS's numbers. Single- and double-precision files read alike.
+/// Args:
+///     source: Path or bytes of a version-5 EDR file.
 ///
-/// Parameters
-/// ----------
-/// source : os.PathLike | bytes
-///     The ``.edr`` file, or its bytes.
-/// units : str
-///     The unit preset to state the quantities in (``"openmm"`` keeps
-///     GROMACS's nm, ps, kJ/mol and bar; its density is g/cm³).
+/// Returns:
+///     An Edr with the original term units and one row per energy frame.
 ///
-/// Returns
-/// -------
-/// molpy.core.Block
-///     A row per energy frame.
-///
-/// Raises
-/// ------
-/// ValueError
-///     ``units`` is no unit preset or one GROMACS's cannot be converted to
-///     (``lj``), or the content is no version-5 ``.edr`` this reader reads:
-///     a wrong magic number or version, a truncated frame, a frame that
-///     disagrees with the names, a named term in another unit, a block of
-///     characters or strings.
-/// OSError
-///     The file cannot be read.
+/// Raises:
+///     ValueError: The file is malformed or its format is unsupported.
+///     OSError: The source cannot be read.
 #[pyfunction]
-pub fn read_edr(source: PySource<'_>, units: &str) -> PyResult<PyBlock> {
-    let block = source
-        .read(|s| molrs::io::read_edr(s, units))
+pub fn read_edr(source: PySource<'_>) -> PyResult<PyEdr> {
+    let inner = source
+        .read(molrs::io::read_edr)
         .map_err(io_error_to_pyerr)?;
-    PyBlock::from_core_block(block)
+    Ok(PyEdr { inner })
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyEdr>()?;
     crate::add_function(m, "molpy.io", wrap_pyfunction!(read_openmm_state_data, m)?)?;
     crate::add_function(m, "molpy.io", wrap_pyfunction!(read_edr, m)?)
 }

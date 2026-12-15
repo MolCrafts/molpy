@@ -303,12 +303,30 @@ minimum image between consecutive frames:
 ```python
 from molpy.compute import Unwrap
 
-boxes = [box] * len(wrapped)
-continuous = Unwrap().compute(positions=wrapped, boxes=boxes)
+unwrap = Unwrap().accumulator()
 accumulator_ok = Msd(max_lag=10).accumulator()
-for positions in continuous:
+for sample in wrapped:
+    positions = unwrap.push(sample, simbox=box)
     accumulator_ok.push(positions, dt=dt, simbox=box)
 print(accumulator_ok.finish().n_lags)                 # -> 11
+```
+
+For an NPT trajectory, pass the box from each new frame. The current cell
+sets the minimum image of the Cartesian step between wrapped samples. A
+change in cell size leaves all previously accumulated steps unchanged.
+With an XTC file the loop can consume each frame as it arrives:
+
+```python
+# docs: skip — requires an external trajectory sampled every 5 ps
+from pathlib import Path
+import molpy as mp
+
+unwrap = mp.compute.Unwrap().accumulator()
+msd = mp.compute.Msd(max_lag=100).accumulator()
+for frame in mp.io.xtc.XtcReader(Path("run.xtc")):
+    positions = unwrap.push(frame["atoms"].coords, simbox=frame.box)
+    msd.push(positions, dt=5.0)
+curve = msd.finish()
 ```
 
 Following by continuity is only correct while nothing moves half a box between

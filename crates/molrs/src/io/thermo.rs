@@ -22,6 +22,8 @@ use crate::op::F;
 
 /// The cells of one printed column.
 pub(crate) enum Cells {
+    /// Binary step counters retain all 64 bits.
+    Steps(Vec<i64>),
     /// A number per row; `None` is a row the engine printed no value in
     /// (OpenMM's `--` speed before its first interval), a null of the block.
     Numbers(Vec<Option<F>>),
@@ -43,6 +45,7 @@ impl Cells {
                 .enumerate()
                 .map(|(row, cell)| cell.ok_or_else(|| format!("`{name}` row {row} holds no value")))
                 .collect(),
+            Self::Steps(_) => Err(format!("{name} expects floating-point values")),
             Self::Text(cells) => Err(format!(
                 "`{name}` holds `{}`, no number",
                 cells.first().map_or("", String::as_str)
@@ -121,22 +124,26 @@ pub(crate) fn thermo_block(
 
     let mut block = Block::new();
     for (name, cells) in ordered {
-        let inserted = match scale(&name) {
-            None => match cells {
-                Cells::Numbers(cells) => {
-                    let validity = cells.iter().map(Option::is_some).collect();
-                    let values: Vec<F> = cells.into_iter().map(|c| c.unwrap_or(F::NAN)).collect();
-                    block.insert(
-                        name.as_str(),
-                        Array1::from(values).into_dyn(),
-                        Some(validity),
-                    )
-                }
-                Cells::Text(cells) => {
-                    block.insert(name.as_str(), Array1::from(cells).into_dyn(), None)
-                }
-            },
-            Some(scale) => {
+        let inserted = match (scale(&name), cells) {
+            (Some(Scale::Count), Cells::Steps(steps)) => {
+                block.insert(name.as_str(), Array1::from(steps).into_dyn(), None)
+            }
+            (None, Cells::Steps(_)) => {
+                return Err(bad_data(format!("unexpected step column {name}")));
+            }
+            (None, Cells::Numbers(cells)) => {
+                let validity = cells.iter().map(Option::is_some).collect();
+                let values: Vec<F> = cells.into_iter().map(|c| c.unwrap_or(F::NAN)).collect();
+                block.insert(
+                    name.as_str(),
+                    Array1::from(values).into_dyn(),
+                    Some(validity),
+                )
+            }
+            (None, Cells::Text(cells)) => {
+                block.insert(name.as_str(), Array1::from(cells).into_dyn(), None)
+            }
+            (Some(scale), cells) => {
                 let values = cells.values(&name).map_err(bad_data)?;
                 match scale {
                     Scale::Count => {

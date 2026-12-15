@@ -12,7 +12,8 @@ use molrs::compute::{
     EnergyDrift, EnergyDriftAccumulator, EnergyDriftResult, EnergyDriftSample, LagKernel, Msd,
     OneSidedSpectrum, OnsagerCorrelation, OnsagerInput, ReorientationAcf, ReorientationAcfInput,
     RotationalAutocorrelation, RotationalAutocorrelationInput, Spectrum, SpectrumInput, Stream,
-    Survival, SurvivalInput, TimeCorrelation, Ttcf, TtcfInput, Unwrap, UnwrapInput, Vacf,
+    Survival, SurvivalInput, TimeCorrelation, Ttcf, TtcfInput, Unwrap, UnwrapAccumulator,
+    UnwrapInput, Vacf,
 };
 use numpy::{IntoPyArray, PyArray2, PyArray3};
 use pyo3::IntoPyObjectExt;
@@ -779,6 +780,13 @@ impl PyUnwrap {
         }
     }
 
+    /// Start an independent continuous trajectory.
+    fn accumulator(&self) -> PyUnwrapAccumulator {
+        PyUnwrapAccumulator {
+            inner: self.inner.accumulator(),
+        }
+    }
+
     #[pyo3(signature = (*, positions, images = None, boxes))]
     fn compute<'py>(
         &self,
@@ -801,6 +809,42 @@ impl PyUnwrap {
 }
 
 described!(PyUnwrap, Unwrap);
+
+/// Streaming unwrapping with one previous sample per item.
+#[pyclass(module = "molpy.compute", name = "UnwrapAccumulator")]
+pub(crate) struct PyUnwrapAccumulator {
+    inner: UnwrapAccumulator,
+}
+
+#[pymethods]
+impl PyUnwrapAccumulator {
+    /// Return this frame's continuous coordinates.
+    ///
+    /// Args:
+    ///     positions: Wrapped (N, 3) coordinates.
+    ///     simbox: Current cell for the minimum image of each Cartesian
+    ///         step. Accumulated displacements retain their original scale.
+    ///     images: Optional (N, 3) int32 image flags for an absolute position.
+    ///
+    /// Returns:
+    ///     A new (N, 3) array. The first unflagged sample starts at its
+    ///     input coordinates when there is no preceding frame.
+    #[pyo3(signature = (positions, *, simbox, images=None))]
+    fn push<'py>(
+        &mut self,
+        py: Python<'py>,
+        positions: ArrayArg2<'py, f64>,
+        simbox: PyRef<'py, PyBox>,
+        images: Option<ArrayArg2<'py, i32>>,
+    ) -> Result<Bound<'py, PyArray2<f64>>> {
+        let out = self.inner.push(
+            positions.as_array(),
+            &simbox.inner,
+            images.as_ref().map(|i| i.as_array()),
+        )?;
+        Ok(out.into_pyarray(py))
+    }
+}
 
 /// The one-sided Fourier transform of a real signal
 /// (``molrs::compute::Spectrum``).
@@ -939,6 +983,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySurvival>()?;
     m.add_class::<PyDerivative>()?;
     m.add_class::<PyUnwrap>()?;
+    m.add_class::<PyUnwrapAccumulator>()?;
     m.add_class::<PySpectrum>()?;
     Ok(())
 }
