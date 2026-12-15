@@ -172,11 +172,9 @@ impl Compute for DisplacementShells {
                 }
             }
             for i in 0..n {
-                let range = if chain_length == 0 {
-                    0..m
-                } else {
-                    let start = i / chain_length * chain_length;
-                    start..start + chain_length
+                let range = match i.checked_div(chain_length) {
+                    Some(chain) => chain * chain_length..(chain + 1) * chain_length,
+                    None => 0..m,
                 };
                 for j in range {
                     if self_query && i == j {
