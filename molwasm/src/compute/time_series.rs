@@ -631,12 +631,47 @@ impl RouseModes {
     }
 }
 
+output! {
+    /// Lagged vector moments grouped by the label at each time origin.
+    OriginMomentsResult => mc::OriginMomentsResult
+}
+/// Lagged vector moments grouped by the label at each time origin.
+#[wasm_bindgen]
+pub struct OriginMoments {
+    inner: mc::OriginMoments,
+}
+#[wasm_bindgen]
+impl OriginMoments {
+    #[wasm_bindgen(constructor)]
+    pub fn new(n_groups: usize, stride: usize) -> Result<OriginMoments, JsError> {
+        Ok(Self {
+            inner: mc::OriginMoments::new(n_groups, stride)?,
+        })
+    }
+    /// Supply `{ vectors, groups, lags }`.
+    pub fn compute(&self, data: &JsValue) -> Result<OriginMomentsResult, JsError> {
+        let data = Fields::new(data, "OriginMoments")?;
+        let vectors = data.cube("vectors")?;
+        let groups = data.matrix("groups", None)?;
+        let lags = data.indices("lags")?;
+        Ok(self
+            .inner
+            .compute(mc::OriginMomentsInput {
+                vectors: vectors.view(),
+                groups: groups.view(),
+                lags: &lags,
+            })?
+            .into())
+    }
+}
+
 described!(
     Correlator => mc::Correlator,
     Msd => mc::Msd,
     Vacf => mc::Vacf,
     BinaryTransport => mc::BinaryTransport,
     RouseModes => mc::RouseModes,
+    OriginMoments => mc::OriginMoments,
     OnsagerCorrelation => mc::OnsagerCorrelation,
     DipoleAcf => mc::DipoleAcf,
     CurrentAcf => mc::CurrentAcf,

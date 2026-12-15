@@ -67,6 +67,7 @@ pub(crate) mod guards;
 mod msd;
 mod onsager;
 mod options;
+mod origin_moments;
 mod reorientation_acf;
 mod rotational_autocorrelation;
 mod rouse_modes;
@@ -87,6 +88,7 @@ pub use energy_drift::{EnergyDrift, EnergyDriftAccumulator, EnergyDriftResult, E
 pub use msd::Msd;
 pub use onsager::{OnsagerCorrelation, OnsagerInput};
 pub use options::{LagKernel, LagKernelKind, MeanPolicy, Normalization, Origins, Reduction};
+pub use origin_moments::{OriginMoments, OriginMomentsInput, OriginMomentsResult};
 pub use reorientation_acf::{ReorientationAcf, ReorientationAcfInput};
 pub use rotational_autocorrelation::{RotationalAutocorrelation, RotationalAutocorrelationInput};
 pub use rouse_modes::{RouseModes, RouseModesInput, RouseModesResult};

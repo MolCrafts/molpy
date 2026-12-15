@@ -11,10 +11,10 @@ use molrs::compute::{
     CorrelatorAccumulator, CorrelatorFrame, CorrelatorInput, CurrentAcf, CurrentAcfInput,
     Derivative, DerivativeInput, DipoleAcf, DipoleAcfInput, EnergyDrift, EnergyDriftAccumulator,
     EnergyDriftResult, EnergyDriftSample, LagKernel, Msd, OneSidedSpectrum, OnsagerCorrelation,
-    OnsagerInput, ReorientationAcf, ReorientationAcfInput, RotationalAutocorrelation,
-    RotationalAutocorrelationInput, RouseModes, RouseModesInput, RouseModesResult, Spectrum,
-    SpectrumInput, Stream, Survival, SurvivalInput, TimeCorrelation, Ttcf, TtcfInput, Unwrap,
-    UnwrapAccumulator, UnwrapInput, Vacf,
+    OnsagerInput, OriginMoments, OriginMomentsInput, OriginMomentsResult, ReorientationAcf,
+    ReorientationAcfInput, RotationalAutocorrelation, RotationalAutocorrelationInput, RouseModes,
+    RouseModesInput, RouseModesResult, Spectrum, SpectrumInput, Stream, Survival, SurvivalInput,
+    TimeCorrelation, Ttcf, TtcfInput, Unwrap, UnwrapAccumulator, UnwrapInput, Vacf,
 };
 use numpy::{IntoPyArray, PyArray2, PyArray3};
 use pyo3::IntoPyObjectExt;
@@ -66,6 +66,11 @@ impl PyTimeCorrelation {
     fn log_log(&self) -> Result<Self> {
         Ok(self.inner.log_log()?.into())
     }
+    /// First sampled e-fold lag, or None if the observation window ends first.
+    fn decay_crossing(&self, channel: usize) -> Result<Option<f64>> {
+        Ok(self.inner.decay_crossing(channel)?)
+    }
+
     /// First lag at or below 1/e of the initial value. Raises on right censoring.
     fn decay_time(&self, channel: usize) -> Result<f64> {
         Ok(self.inner.decay_time(channel)?)
@@ -1054,7 +1059,55 @@ impl PyRouseModes {
 }
 described!(PyRouseModes, RouseModes);
 
+py_result! {
+    /// Lagged vector moments grouped by the label at each time origin.
+    PyOriginMomentsResult(OriginMomentsResult) as "OriginMomentsResult" {counts,product,normalized,msd,fourth,alpha2}
+}
+/// Lagged vector moments grouped by the label at each time origin.
+#[pyclass(module = "molpy.compute", name = "OriginMoments", frozen)]
+struct PyOriginMoments {
+    inner: OriginMoments,
+}
+#[pymethods]
+impl PyOriginMoments {
+    #[new]
+    fn new(n_groups: usize, stride: usize) -> Result<Self> {
+        Ok(Self {
+            inner: OriginMoments::new(n_groups, stride)?,
+        })
+    }
+    /// Lagged vector moments grouped by the label at each time origin.
+    ///
+    /// Args:
+    ///     vectors: Frames × items × components, unwrapped for displacements.
+    ///     groups: Frame-by-item integer labels starting at zero.
+    ///     lags: Requested lags in frames.
+    ///
+    /// Returns:
+    ///     OriginMomentsResult with counts, product, normalized, msd, fourth, alpha2.
+    #[pyo3(signature=(*,vectors,groups,lags))]
+    fn compute(
+        &self,
+        vectors: crate::array::ArrayArg3<'_, f64>,
+        groups: crate::array::ArrayArg2<'_, f64>,
+        lags: Vec<usize>,
+    ) -> Result<PyOriginMomentsResult> {
+        Ok(self
+            .inner
+            .compute(OriginMomentsInput {
+                vectors: vectors.as_array(),
+                groups: groups.as_array(),
+                lags: &lags,
+            })?
+            .into())
+    }
+}
+described!(PyOriginMoments, OriginMoments);
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyOriginMoments>()?;
+    m.add_class::<PyOriginMomentsResult>()?;
+
     m.add_class::<PyRouseModes>()?;
     m.add_class::<PyRouseModesResult>()?;
 

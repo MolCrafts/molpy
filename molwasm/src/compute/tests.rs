@@ -130,6 +130,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         Vacf,
         BinaryTransport,
         RouseModes,
+        OriginMoments,
         OnsagerCorrelation,
         DipoleAcf,
         CurrentAcf,

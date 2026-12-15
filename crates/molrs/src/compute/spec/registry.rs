@@ -2,6 +2,7 @@
 
 use std::sync::LazyLock;
 
+use crate::compute::OriginMoments;
 use crate::compute::RouseModes;
 use crate::compute::{
     AngularSeparationGlobal, AngularSeparationNeighbor, BinaryTransport, BondOrientationalOrder,
@@ -28,6 +29,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         Vacf::spec(),
         BinaryTransport::spec(),
         RouseModes::spec(),
+        OriginMoments::spec(),
         OnsagerCorrelation::spec(),
         DipoleAcf::spec(),
         CurrentAcf::spec(),
