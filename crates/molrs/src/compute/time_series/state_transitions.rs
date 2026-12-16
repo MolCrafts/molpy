@@ -81,6 +81,44 @@ impl StateTransitions {
 }
 
 impl StateTransitions {
+    /// Split each group by time since the last change of residence class.
+    /// The first observation has age zero. Discard the first largest-cut
+    /// frames if the history before the first frame is unknown. The output
+    /// group index is original + n_groups × number of reached thresholds.
+    pub fn residence_groups(
+        &self,
+        groups: ArrayView2<'_, F>,
+        classes: &[usize],
+        thresholds: &[usize],
+    ) -> Result<Array2<F>, ComputeError> {
+        if groups.is_empty()
+            || classes.len() != self.n_groups
+            || thresholds.is_empty()
+            || thresholds[0] == 0
+            || thresholds.windows(2).any(|p| p[0] >= p[1])
+            || self.n_groups.checked_mul(thresholds.len() + 1).is_none()
+        {
+            return Err(ComputeError::BadShape{expected:"nonempty labels, one class per group and strictly increasing positive age thresholds".into(),got:format!("{:?}, {} classes, {thresholds:?}",groups.dim(),classes.len())});
+        }
+        let mut last = vec![None; groups.ncols()];
+        let mut age = vec![0usize; groups.ncols()];
+        let mut out = Array2::zeros(groups.dim());
+        for ((i, j), &g) in groups.indexed_iter() {
+            if g.fract() != 0. || g < 0. || g >= self.n_groups as F {
+                return Err(ComputeError::OutOfRange {
+                    field: "group index",
+                    value: g.to_string(),
+                });
+            }
+            let class = Some(classes[g as usize]);
+            age[j] = if class == last[j] { age[j] + 1 } else { 0 };
+            last[j] = class;
+            out[[i, j]] =
+                g + (self.n_groups * thresholds.partition_point(|&cut| cut <= age[j])) as F;
+        }
+        Ok(out)
+    }
+
     fn relaxation(counts: &Array2<F>, span: F) -> (Array1<F>, Array1<F>) {
         let sym = counts + &counts.t();
         let pop = sym.sum_axis(ndarray::Axis(1));
@@ -101,6 +139,11 @@ impl StateTransitions {
     }
 }
 impl StateTransitionsResult {
+    /// Observed origin exposures in joint state order at the requested lag.
+    pub fn origin_counts(&self) -> Array1<F> {
+        self.counts.sum_axis(ndarray::Axis(1))
+    }
+
     /// Pool transition counts before normalizing rows. Empty rows stay zero.
     pub fn pooled(counts: ArrayView2<'_, F>) -> Result<Array2<F>, ComputeError> {
         if counts.nrows() != counts.ncols()
@@ -297,6 +340,20 @@ mod tests {
     use ndarray::array;
 
     #[test]
+    fn residence_age_follows_each_item_and_resets_only_on_class_change() {
+        let g = array![[0., 1.], [0., 2.], [1., 2.], [2., 0.]];
+        let model = StateTransitions::new(3, 3).unwrap();
+        let split = model
+            .residence_groups(g.view(), &[0, 1, 1], &[1, 2])
+            .unwrap();
+        assert_eq!(split, array![[0., 1.], [3., 5.], [1., 8.], [5., 0.]]);
+        assert!(
+            model
+                .residence_groups(g.view(), &[0, 1, 1], &[1, 1])
+                .is_err()
+        );
+    }
+    #[test]
     fn periodic_chain_has_exact_ck_but_no_slow_positive_mode() {
         let s = array![[0.], [1.], [0.], [1.], [0.], [1.], [0.], [1.]];
         let g = Array2::zeros(s.dim());
@@ -309,6 +366,7 @@ mod tests {
                 dt: 0.5,
             })
             .unwrap();
+        assert_eq!(r.origin_counts(), array![4., 3.]);
         assert_eq!(r.rate, 2.);
         assert_eq!(r.lifetime, array![0.5, 0.5]);
         assert_eq!(r.ck2 + r.ck4, 0.);

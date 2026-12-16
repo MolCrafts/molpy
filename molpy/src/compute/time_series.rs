@@ -41,6 +41,10 @@ py_result! {
 
 #[pymethods]
 impl PyTimeCorrelation {
+    /// Difference of two identically sampled curves.
+    fn difference(&self, other: &Self) -> Result<Self> {
+        Ok(self.inner.difference(&other.inner)?.into())
+    }
     #[new]
     fn new(lag_times: ArrayArg1<'_, f64>, values: ArrayArg2<'_, f64>) -> Self {
         Self {
@@ -1154,6 +1158,19 @@ struct PyStateTransitions {
 }
 #[pymethods]
 impl PyStateTransitions {
+    /// Split current labels by elapsed samples in the current residence class.
+    fn residence_groups<'py>(
+        &self,
+        py: Python<'py>,
+        groups: ArrayArg2<'_, f64>,
+        classes: Vec<usize>,
+        thresholds: Vec<usize>,
+    ) -> Result<Bound<'py, PyAny>> {
+        Ok(self
+            .inner
+            .residence_groups(groups.as_array(), &classes, &thresholds)?
+            .to_py(py)?)
+    }
     #[new]
     fn new(n_states: usize, n_groups: usize) -> Result<Self> {
         Ok(Self {
@@ -1193,6 +1210,11 @@ described!(PyStateTransitions, StateTransitions);
 
 #[pymethods]
 impl PyStateTransitionsResult {
+    /// Number of eligible origins per state.
+    #[getter]
+    fn origin_counts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.inner.origin_counts().to_py(py)
+    }
     /// Normalize a pooled count matrix row by row.
     #[staticmethod]
     fn pooled<'py>(py: Python<'py>, counts: ArrayArg2<'_, f64>) -> Result<Bound<'py, PyAny>> {
@@ -1207,7 +1229,7 @@ impl PyStateTransitionsResult {
 
 py_result! {
     /// Distinct displacement dot products by initial radial or chain separation.
-    PyDisplacementShellsResult(DisplacementShellsResult) as "DisplacementShellsResult" {edges,half_box,counts,correlation,cumulative,tail,full,origins}
+    PyDisplacementShellsResult(DisplacementShellsResult) as "DisplacementShellsResult" {edges,half_box,counts,correlation,cumulative,tail,tail_pairs,tail_mean,full,origins}
 }
 /// Distinct displacement dot products by initial radial or chain separation.
 #[pyclass(module = "molpy.compute", name = "DisplacementShells", frozen)]
@@ -1259,6 +1281,18 @@ impl PyDisplacementShells {
     }
 }
 described!(PyDisplacementShells, DisplacementShells);
+
+#[pymethods]
+impl PyDisplacementShellsResult {
+    /// Convert one per-pair value per lag to a predicted sum outside each cutoff.
+    fn uniform_tail<'py>(
+        &self,
+        py: Python<'py>,
+        background: ArrayArg1<'_, f64>,
+    ) -> Result<Bound<'py, PyAny>> {
+        Ok(self.inner.uniform_tail(background.as_array())?.to_py(py)?)
+    }
+}
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyDisplacementShells>()?;

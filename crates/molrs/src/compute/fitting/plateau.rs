@@ -22,6 +22,11 @@ pub struct PlateauResult {
 }
 
 impl PlateauResult {
+    /// Root mean square over the selected window, including any bias.
+    pub fn rms(&self) -> F {
+        self.value.hypot(self.std)
+    }
+
     /// Signed difference in means and quadrature sum of independent sample
     /// standard deviations. This measures block spread, not standard error.
     pub fn contrast(&self, other: &Self) -> (F, F) {
