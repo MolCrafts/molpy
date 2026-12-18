@@ -376,6 +376,10 @@ impl PairRow<'_> {
 /// `coul/charmm` is `pair_style lj/charmm/coul/charmm`, its only LAMMPS
 /// spelling, `pair_coeff i j epsilon sigma epsilon14 sigma14`.
 ///
+/// When the frame is provided through [`with_frame`](Self::with_frame), its
+/// effective bonded parameter cells must agree with their type coefficients.
+/// An inline coefficient shared by only some instances needs a separate type.
+///
 /// # Per-pair 1-4 overrides
 ///
 /// LAMMPS has no per-pair exception. A frame whose `pairs` block carries an
@@ -385,6 +389,7 @@ impl PairRow<'_> {
 #[derive(Debug, Clone)]
 pub struct LammpsForcefieldWriter<'a> {
     labels: &'a TypeLabels,
+    frame: Option<&'a molrs::core::Frame>,
     options: Settings,
 }
 
@@ -397,6 +402,15 @@ struct Settings {
     skip_units: bool,
     units: &'static str,
     cmap_file: Option<String>,
+    amoeba: Option<AmoebaFiles>,
+}
+
+/// The Tinker PRM and key files `pair amoeba` reads, as the input script
+/// will find them.
+#[derive(Debug, Clone)]
+struct AmoebaFiles {
+    prm: String,
+    key: String,
 }
 
 impl<'a> LammpsForcefieldWriter<'a> {
@@ -405,6 +419,7 @@ impl<'a> LammpsForcefieldWriter<'a> {
     pub fn new(labels: &'a TypeLabels) -> Self {
         Self {
             labels,
+            frame: None,
             options: Settings {
                 precision: 6,
                 skip_pair_style: false,
@@ -412,8 +427,17 @@ impl<'a> LammpsForcefieldWriter<'a> {
                 skip_units: false,
                 units: "real",
                 cmap_file: None,
+                amoeba: None,
             },
         }
+    }
+
+    /// Check that the type coefficients written for this system reproduce its
+    /// effective per-instance parameters. A label inventory alone carries no
+    /// frame columns.
+    pub fn with_frame(mut self, frame: &'a molrs::core::Frame) -> Self {
+        self.frame = Some(frame);
+        self
     }
 
     /// Decimal places for floating-point coefficients (default 6).
@@ -468,6 +492,39 @@ impl<'a> LammpsForcefieldWriter<'a> {
         self
     }
 
+    /// Write a `polarization thole` force field's pair section as `lj/cut`
+    /// overlaid by `pair amoeba`, which reads `prm` and `key` (default:
+    /// none, and such a force field is refused). The charges and the induced
+    /// dipoles are then AMOEBA's, so the include holds no Coulomb style:
+    ///
+    /// ```text
+    /// special_bonds lj/coul 0.5 0.5 0.5 one/five yes
+    /// pair_style hybrid/overlay lj/cut <cutoff> amoeba include mpole polar
+    /// pair_coeff i j lj/cut <epsilon> <sigma>
+    /// pair_coeff * * amoeba <prm> <key>
+    /// pair_modify pair lj/cut special lj <w12> <w13> <w14>
+    /// ```
+    ///
+    /// `special_bonds` is the one `pair amoeba` requires; the force field's
+    /// Lennard-Jones weights are the `lj/cut` sub-style's own, and its
+    /// Coulomb weights belong in the PRM file (`mpole-1x-scale`). A
+    /// `hybrid/overlay` sub-style is not mixed by LAMMPS, so every unlike
+    /// pair is written, mixed here by the style's `mixing` where the force
+    /// field gives it no cross row. Only
+    /// [`write_lammps_inputs`](crate::io::lammps::write_lammps_inputs)
+    /// writes the files this names.
+    pub(crate) fn with_amoeba_files(
+        mut self,
+        prm: impl Into<String>,
+        key: impl Into<String>,
+    ) -> Self {
+        self.options.amoeba = Some(AmoebaFiles {
+            prm: prm.into(),
+            key: key.into(),
+        });
+        self
+    }
+
     /// Write data-file `* Coeffs` sections only (no `units` / `*_style`
     /// lines) into `sink` — a fragment of a data file, for the caller to
     /// splice in; nothing is written when it is refused.
@@ -495,8 +552,11 @@ impl<'a> LammpsForcefieldWriter<'a> {
     fn data_coeffs_text(&self, ff: &ForceField) -> Result<String, ForceFieldWriteError> {
         let units = units_of(ff, self.options.units)?;
         ff.registry().with(|reg| {
+            if let Some(frame) = self.frame {
+                super::bonded_coefficients::check(frame, ff, reg)?;
+            }
             let ff = &*drude_springs_as_bonds(ff)?;
-            refuse_other_categories(ff, reg)?;
+            refuse_other_categories(ff, reg, false)?;
             let mut lines: Vec<String> = Vec::new();
             self.write_data_pair_coeffs(&mut lines, ff, reg, &units)?;
             self.write_data_section(&mut lines, BOND, ff, reg, &units)?;
@@ -795,6 +855,65 @@ impl<'a> LammpsForcefieldWriter<'a> {
         reg: &Registry,
         units: &UnitScale,
     ) -> Result<(), ForceFieldWriteError> {
+        if let Some(files) = &self.options.amoeba {
+            return self.write_amoeba_overlay(lines, ff, reg, units, files);
+        }
+        // An expression-only dispersion has no numeric coefficient codec.
+        // LAMMPS LEPTON instead takes one specialized formula per type pair.
+        let labels = self.block_labels("atoms");
+        let used: HashSet<_> = labels.iter().collect();
+        let pair_styles = ff.get_styles("pair");
+        let active = |style: &Style| {
+            !typed(style)
+                || style
+                    .defs()
+                    .types()
+                    .iter()
+                    .any(|t| t.endpoints.iter().all(|e| used.contains(e)))
+        };
+        if let Some((style, spec)) = pair_styles.iter().find_map(|&style| {
+            if reg
+                .style("pair", style.name())
+                .is_some_and(|(spec, kernel)| {
+                    kernel.is_some() || spec.lammps != crate::ff::ir::LammpsForm::None
+                })
+                || !active(style)
+            {
+                return None;
+            }
+            style
+                .expression_spec(reg, reg.category("pair")?)
+                .map(|spec| (style, spec))
+        }) {
+            let coul = ff.get_style("pair", "coul/cut");
+            if pair_styles.iter().filter(|s| active(s)).count() != 1 + usize::from(coul.is_some()) {
+                return Err(format!(
+                    "pair/{}: LEPTON export supports a single dispersion with optional coul/cut",
+                    style.name()
+                )
+                .into());
+            }
+            self.resolve_pairs(ff)?;
+            let coul_args = coul
+                .map(|s| -> Result<String, ForceFieldWriteError> {
+                    let (cs, codec) = codec_of(reg, "pair", s.name())?;
+                    codec.check_style(cs, s.params())?;
+                    Ok(render(
+                        &codec.style_args(cs, s.params(), units)?,
+                        self.options.precision,
+                    ))
+                })
+                .transpose()?;
+            return super::lepton::write(
+                lines,
+                style,
+                &spec,
+                &labels,
+                units,
+                coul_args.as_deref(),
+                self.options.skip_pair_style,
+            );
+        }
         let rows = self.resolve_pairs(ff)?;
         if rows.is_empty() {
             return Ok(());
@@ -982,6 +1101,126 @@ impl<'a> LammpsForcefieldWriter<'a> {
                 )
                 .into());
             }
+        }
+        lines.push("\n".to_owned());
+        Ok(())
+    }
+
+    /// The pair section of [`with_amoeba_files`](Self::with_amoeba_files):
+    /// `lj/cut` under `pair amoeba`.
+    fn write_amoeba_overlay(
+        &self,
+        lines: &mut Vec<String>,
+        ff: &ForceField,
+        reg: &Registry,
+        units: &UnitScale,
+        files: &AmoebaFiles,
+    ) -> Result<(), ForceFieldWriteError> {
+        let refuse = |reason: String| -> ForceFieldWriteError {
+            Engine::Lammps
+                .refuse("polarization", "thole", reason)
+                .into()
+        };
+        if self.options.skip_pair_style {
+            return Err(refuse(
+                "its pair style is `hybrid/overlay lj/cut amoeba`, which a replacement \
+                 pair_style cannot stand in for"
+                    .to_owned(),
+            ));
+        }
+        let styles = ff.get_styles("pair");
+        let mut names: Vec<&str> = styles.iter().map(|s| s.name()).collect();
+        names.sort_unstable();
+        if !matches!(
+            names.as_slice(),
+            ["coul/cut", "lj/cut"] | ["coul/long/pme", "lj/cut"]
+        ) {
+            return Err(refuse(format!(
+                "beside it the pair styles are `lj/cut` and one of `coul/cut`, \
+                 `coul/long/pme` (pair amoeba overlays the Lennard-Jones style and prices \
+                 the charges itself), not {names:?}"
+            )));
+        }
+        let lj = *styles.iter().find(|s| s.name() == "lj/cut").unwrap();
+        let (spec, codec) = codec_of(reg, "pair", "lj/cut")?;
+        codec.check_style(spec, lj.params())?;
+        for coul in styles.iter().filter(|s| s.name() != "lj/cut") {
+            let (cs, cc) = codec_of(reg, "pair", coul.name())?;
+            cc.check_style(cs, coul.params())?;
+        }
+        let modify = codec.pair_modify(spec, lj.params())?;
+        let p = self.options.precision;
+        let labels = self.block_labels("atoms");
+        let rows: HashMap<(usize, usize), PairRow<'_>> = self
+            .resolve_pairs(ff)?
+            .into_iter()
+            .map(|r| (r.ids, r))
+            .collect();
+        let self_row = |i: usize| -> Result<(f64, f64), ForceFieldWriteError> {
+            let row = rows.get(&(i, i)).ok_or_else(|| {
+                format!(
+                    "atoms: type label `{}` has no pair type in the force field",
+                    labels[i - 1]
+                )
+            })?;
+            let number = |key: &str| {
+                row.ty
+                    .params
+                    .get(key)
+                    .and_then(|v| v.as_num())
+                    .ok_or_else(|| {
+                        ForceFieldWriteError::from(format!(
+                            "pair type `{}`: lj/cut needs a numeric {key}",
+                            row.ty.name
+                        ))
+                    })
+            };
+            Ok((number("epsilon")?, number("sigma")?))
+        };
+        let name = lammps_name(spec);
+        lines.push(format!(
+            "pair_style hybrid/overlay {name} {} amoeba include mpole polar\n",
+            render(&codec.style_args(spec, lj.params(), units)?, p)
+        ));
+        for i in 1..=labels.len() {
+            for j in i..=labels.len() {
+                let nums = match rows.get(&(i, j)) {
+                    Some(row) => row.coeffs(reg, units, p)?,
+                    None => {
+                        let rule = lj
+                            .params()
+                            .get("mixing")
+                            .and_then(|v| v.as_text())
+                            .ok_or("pair/lj/cut: unlike pairs need the style's `mixing`")?;
+                        let (epsilon, sigma) = crate::ff::ir::CombiningRule::parse(rule)?
+                            .combine(self_row(i)?, self_row(j)?);
+                        let mixed = crate::ff::ir::Params::from_iter([
+                            ("epsilon", epsilon),
+                            ("sigma", sigma),
+                        ]);
+                        render(&codec.write(spec, &mixed, units)?.values, p)
+                    }
+                };
+                lines.push(format!(
+                    "pair_coeff {} {} {name} {nums}\n",
+                    labels[i - 1],
+                    labels[j - 1]
+                ));
+            }
+        }
+        lines.push(format!(
+            "pair_coeff * * amoeba {} {}\n",
+            files.prm, files.key
+        ));
+        let lj_weights = ff.required_special_bonds()?.lj;
+        lines.push(format!(
+            "pair_modify pair {name} special lj {} {} {}\n",
+            fmt_num(lj_weights[0], p),
+            fmt_num(lj_weights[1], p),
+            fmt_num(lj_weights[2], p),
+        ));
+        if !modify.is_empty() {
+            lines.push(format!("pair_modify pair {name} {}\n", modify.join(" ")));
         }
         lines.push("\n".to_owned());
         Ok(())
@@ -1227,7 +1466,11 @@ impl LammpsForcefieldWriter<'_> {
         } else {
             Some(ff.required_special_bonds()?)
         };
-        if let (false, Some(sb)) = (self.options.skip_special_bonds, weights) {
+        if self.options.amoeba.is_some() {
+            // The one setting `pair amoeba` runs under; the force field's own
+            // weights are the pair section's and the PRM file's.
+            lines.push("special_bonds lj/coul 0.5 0.5 0.5 one/five yes\n\n".to_owned());
+        } else if let (false, Some(sb)) = (self.options.skip_special_bonds, weights) {
             let p = self.options.precision;
             lines.push(format!(
                 "special_bonds lj {} {} {} coul {} {} {}\n",
@@ -1242,8 +1485,11 @@ impl LammpsForcefieldWriter<'_> {
         }
 
         ff.registry().with(|reg| {
+            if let Some(frame) = self.frame {
+                super::bonded_coefficients::check(frame, ff, reg)?;
+            }
             let springs = drude_springs_as_bonds(ff)?;
-            refuse_other_categories(&springs, reg)?;
+            refuse_other_categories(&springs, reg, self.options.amoeba.is_some())?;
             self.write_pair_section(&mut lines, &springs, reg, &units)?;
             self.write_section(&mut lines, BOND, &springs, reg, &units)?;
             lines.extend(drude_note(
@@ -1278,12 +1524,33 @@ impl ForceFieldWriter for LammpsForcefieldWriter<'_> {
 /// moved to the bonds by then ([`drude_springs_as_bonds`]). A category that
 /// prices none (`constraint`, `virtual_site`) is the input script's (`fix
 /// shake`, a `*/tip4p/*` pair style, …).
-fn refuse_other_categories(ff: &ForceField, reg: &Registry) -> Result<(), ForceFieldWriteError> {
+///
+/// A `polarization` style holds no types and is priced by an engine, so it
+/// is refused whatever its rows: `thole` is written only as the AMOEBA
+/// overlay (`amoeba`,
+/// [`with_amoeba_files`](LammpsForcefieldWriter::with_amoeba_files)), which
+/// is one part of a deck.
+fn refuse_other_categories(
+    ff: &ForceField,
+    reg: &Registry,
+    amoeba: bool,
+) -> Result<(), ForceFieldWriteError> {
     const WRITTEN: [&str; 7] = [
         "atom", "pair", "bond", "angle", "dihedral", "improper", "cmap",
     ];
     for style in ff.styles() {
         let category = style.category();
+        if category == "polarization" {
+            let reason = match (style.name(), amoeba) {
+                ("thole", true) => continue,
+                ("thole", false) => {
+                    "induced dipoles are a whole deck (pair amoeba with its PRM and key \
+                     files, a `Tinker Types` data section): write it with write_lammps_inputs"
+                }
+                _ => "the LAMMPS deck writes `polarization thole` only",
+            };
+            return Err(Engine::Lammps.refuse(category, style.name(), reason).into());
+        }
         if WRITTEN.contains(&category) || style.type_rows().is_empty() {
             continue;
         }
@@ -1865,6 +2132,30 @@ pair_coeff c3 c3 0.107800 3.397710
         TypeLabels::from_frame(&frame).unwrap()
     }
 
+    #[test]
+    fn stored_expression_needs_no_runtime_registration() {
+        let mut ff = ForceField::new("stored");
+        ff.set_units("real");
+        ff.set_special_bonds(crate::ff::ir::SpecialBonds::EXCLUDE_12_13);
+        let mut params = Params::from_iter([("cutoff", 8.0)]);
+        params.set("expression", "sqrt(k1*k2)/r");
+        let style = ff.def_style("pair", "record-only", params).unwrap();
+        style
+            .def_type("first", &["A"], Params::from_iter([("k", 1.0)]))
+            .unwrap();
+        style
+            .def_type("second", &["B"], Params::from_iter([("k", 4.0)]))
+            .unwrap();
+        assert_eq!(ff.nonbonded(None).unwrap().vdw_cutoff, Some(8.0));
+        let labels = labels_of(&[("atoms", &["A", "B"])]);
+        let settings = LammpsForcefieldWriter::new(&labels).written(&ff).unwrap();
+        assert!(settings.contains("pair_style lepton 8\n"), "{settings}");
+        assert!(
+            settings.contains("pair_coeff A B \"sqrt(1*4)/r\""),
+            "{settings}"
+        );
+    }
+
     fn lj(eps: f64, sigma: f64) -> Params {
         Params::from_iter([("epsilon", eps), ("sigma", sigma)])
     }
@@ -1920,6 +2211,27 @@ pair_coeff c3 c3 0.107800 3.397710
             .filter(|l| l.starts_with(prefix))
             .map(str::to_owned)
             .collect()
+    }
+
+    /// Induced dipoles are a whole deck (`write_lammps_inputs`): the include
+    /// and the data-file sections alone would drop them, so both refuse.
+    #[test]
+    fn a_polarization_style_is_refused_outside_its_deck() {
+        let mut ff = split_pair_ff();
+        ff.def_style("polarization", "thole", Params::new())
+            .unwrap();
+        let labels = labels_of(&[("atoms", &["c3", "hc"]), ("bonds", &["c3-hc"])]);
+        let writer = LammpsForcefieldWriter::new(&labels);
+        for err in [
+            writer.written(&ff).unwrap_err(),
+            data_coeffs(&writer, &ff).unwrap_err(),
+        ] {
+            assert!(
+                err.contains("LAMMPS has no form for polarization `thole`")
+                    && err.contains("write_lammps_inputs"),
+                "{err}"
+            );
+        }
     }
 
     /// `lj/cut` (cutoff 9) with `c3` / `hc` self rows and, when given, the

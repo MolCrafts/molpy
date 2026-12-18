@@ -333,6 +333,28 @@ impl Topology {
         self.adj[idx].len()
     }
 
+    /// Count neighboring atoms selected by a boolean mask for every site.
+    /// The mask selects neighbors, not centers. Omit it for ordinary degrees.
+    ///
+    /// # Errors
+    ///
+    /// The supplied mask does not have one entry per atom.
+    pub fn neighbor_counts(&self, selected: Option<&[bool]>) -> Result<Vec<usize>, MolRsError> {
+        if selected.is_some_and(|s| s.len() != self.n_atoms()) {
+            return Err(MolRsError::validation(
+                "expected one selection flag per atom",
+            ));
+        }
+        Ok(self
+            .adj
+            .iter()
+            .map(|row| match selected {
+                Some(mask) => row.iter().filter(|&&j| mask[j]).count(),
+                None => row.len(),
+            })
+            .collect())
+    }
+
     /// Whether atoms `i` and `j` are directly bonded.
     pub fn are_bonded(&self, i: usize, j: usize) -> bool {
         self.adj[i].contains(&j)
@@ -373,6 +395,30 @@ impl Topology {
         labels
     }
 
+    /// A shortest bond path, including the two endpoint rows. A tie is
+    /// resolved by the smallest next row, independent of insertion order.
+    /// Returns ``None`` for a missing or unreachable endpoint.
+    pub fn shortest_path(&self, source: usize, target: usize) -> Option<Vec<usize>> {
+        if source >= self.n || target >= self.n {
+            return None;
+        }
+        let distance = self.distances(target);
+        if distance[source] < 0 {
+            return None;
+        }
+        let mut path = vec![source];
+        let mut row = source;
+        while row != target {
+            row = self.adj[row]
+                .iter()
+                .copied()
+                .filter(|&next| distance[next] == distance[row] - 1)
+                .min()?;
+            path.push(row);
+        }
+        Some(path)
+    }
+
     /// Single-source shortest-path distances (BFS over the unweighted bond
     /// graph).
     ///
@@ -386,6 +432,55 @@ impl Topology {
             dist[atom] = hops as i64;
         }
         dist
+    }
+
+    /// Dense symmetric adjacency, optionally weighted in bond row order.
+    /// Each edge writes its weight at both endpoints, including a self-edge
+    /// only once. A missing bond has weight zero. Uses O(N²) space.
+    ///
+    /// # Errors
+    ///
+    /// The weight count differs from the bond count or a weight is not finite.
+    pub fn adjacency_matrix(
+        &self,
+        weights: Option<&[f64]>,
+    ) -> Result<ndarray::Array2<f64>, MolRsError> {
+        if weights.is_some_and(|w| w.len() != self.edges.len() || w.iter().any(|v| !v.is_finite()))
+        {
+            return Err(MolRsError::validation(
+                "expected one finite weight per bond",
+            ));
+        }
+        let mut matrix = ndarray::Array2::zeros((self.n, self.n));
+        for (row, &[i, j]) in self.edges.iter().enumerate() {
+            let value = weights.map_or(1., |w| w[row]);
+            matrix[[i, j]] = value;
+            matrix[[j, i]] = value;
+        }
+        Ok(matrix)
+    }
+
+    /// All-pairs shortest-path lengths in bonds. Unreachable pairs have
+    /// distance −1. The diagonal is zero even for isolated atoms. The
+    /// returned square array costs O(N²) space. For local exclusions on
+    /// large systems use [`Self::pairs_block`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use molrs::core::Topology;
+    /// let mut top=Topology::with_atoms(4);
+    /// top.add_bonds(&[[2,0],[1,2]]);
+    /// assert_eq!(top.distance_matrix().row(0).to_vec(),[0,2,1,-1]);
+    /// ```
+    pub fn distance_matrix(&self) -> ndarray::Array2<i64> {
+        let mut result = ndarray::Array2::from_elem((self.n, self.n), -1);
+        for source in 0..self.n {
+            for (atom, hops) in self.hops_within(source, None) {
+                result[[source, atom]] = hops as i64;
+            }
+        }
+        result
     }
 
     /// Every atom within `cap` bonds of `source` (`None`: its whole connected
@@ -460,6 +555,42 @@ impl Topology {
             }
         }
         out
+    }
+
+    /// Nonbonded pairs with 1–4 flags in lexicographic atom order.
+    ///
+    /// Each pair appears once with the smaller row first. The shortest
+    /// bond path must contain at least three bonds. A flag is true for
+    /// exactly three bonds. Atoms in separate components are returned
+    /// with a false flag only if `include_disconnected` is set.
+    ///
+    /// ```
+    /// use molrs::core::Topology;
+    /// let mut graph = Topology::with_atoms(5);
+    /// graph.add_bonds(&[[0,1], [1,2], [2,3], [3,4]]);
+    /// let (pairs, one_four) = graph.nonbonded_pairs(false);
+    /// assert_eq!(pairs, [[0,3], [0,4], [1,4]]);
+    /// assert_eq!(one_four, [true, false, true]);
+    /// ```
+    pub fn nonbonded_pairs(&self, include_disconnected: bool) -> (Vec<[usize; 2]>, Vec<bool>) {
+        let mut pairs = Vec::new();
+        let mut one_four = Vec::new();
+        let components = (!include_disconnected).then(|| self.connected_components());
+        let mut near = vec![0; self.n];
+        for i in 0..self.n {
+            near.fill(0);
+            for (j, depth) in self.hops_within(i, Some(3)) {
+                near[j] = depth;
+            }
+            for j in i + 1..self.n {
+                if matches!(near[j], 1 | 2) || components.as_ref().is_some_and(|c| c[i] != c[j]) {
+                    continue;
+                }
+                pairs.push([i, j]);
+                one_four.push(near[j] == 3);
+            }
+        }
+        (pairs, one_four)
     }
 
     /// Number of connected components.
@@ -661,9 +792,66 @@ mod tests {
         topo
     }
 
+    #[test]
+    fn selected_neighbors_include_unselected_centers() {
+        let mut top = Topology::with_atoms(4);
+        top.add_bonds(&[[0, 1], [0, 2]]);
+        assert_eq!(top.neighbor_counts(None).unwrap(), [2, 1, 1, 0]);
+        assert_eq!(
+            top.neighbor_counts(Some(&[false, true, false, true]))
+                .unwrap(),
+            [1, 0, 0, 0]
+        );
+        assert!(top.neighbor_counts(Some(&[])).is_err());
+    }
+
+    #[test]
+    fn adjacency_weights_follow_swapped_bonds() {
+        let mut top = Topology::with_atoms(4);
+        top.add_bonds(&[[0, 1], [2, 0], [1, 2]]);
+        top.del_bond(0);
+        let matrix = top.adjacency_matrix(Some(&[2., 1.5])).unwrap();
+        assert_eq!(matrix.row(2).to_vec(), [1.5, 2., 0., 0.]);
+        assert_eq!(matrix, matrix.t());
+        assert!(top.adjacency_matrix(Some(&[1.])).is_err());
+        assert!(top.adjacency_matrix(Some(&[f64::NAN, 1.])).is_err());
+        assert_eq!(
+            Topology::with_atoms(0)
+                .adjacency_matrix(None)
+                .unwrap()
+                .dim(),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn distance_matrix_includes_cycles_isolated_sites_and_shortcuts() {
+        let mut top = bonded(5, &[[0, 1], [1, 2], [2, 3], [3, 0]]);
+        let d = top.distance_matrix();
+        assert_eq!(d.row(2).to_vec(), [2, 1, 0, 1, -1]);
+        assert_eq!(d.column(4).to_vec(), [-1, -1, -1, -1, 0]);
+        top.add_bonds(&[[0, 2]]);
+        assert_eq!(top.distance_matrix()[[0, 2]], 1);
+        assert_eq!(d[[0, 2]], 2);
+        assert_eq!(Topology::with_atoms(0).distance_matrix().dim(), (0, 0));
+    }
+
     /// A four-ring with a two-atom tail: every pair within three bonds, in
     /// order, at its shortest distance — the ring's diagonals are 1-3, and
     /// the tail's far end is four bonds from the ring atom across.
+    #[test]
+    fn nonbonded_pairs_skip_shortcuts_and_classify_disconnected_sites() {
+        let mut top = bonded(6, &[[0, 1], [1, 2], [2, 3], [3, 4]]);
+        let (pairs, flags) = top.nonbonded_pairs(false);
+        assert_eq!(pairs, [[0, 3], [0, 4], [1, 4]]);
+        assert_eq!(flags, [true, false, true]);
+        top.add_bonds(&[[4, 0]]);
+        assert!(top.nonbonded_pairs(false).0.is_empty());
+        let (pairs, flags) = top.nonbonded_pairs(true);
+        assert_eq!(pairs, [[0, 5], [1, 5], [2, 5], [3, 5], [4, 5]]);
+        assert_eq!(flags, [false; 5]);
+    }
+
     #[test]
     fn pairs_block_is_every_close_pair_at_its_shortest_distance() {
         let topo = bonded(6, &[[0, 1], [1, 2], [2, 3], [3, 0], [3, 4], [4, 5]]);
@@ -1257,5 +1445,19 @@ mod tests {
             (topo.n_atoms(), topo.n_bonds(), topo.n_components()),
             (7, 7, 1)
         );
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::Topology;
+    #[test]
+    fn shortest_path_uses_row_order_and_includes_both_endpoints() {
+        let mut t = Topology::with_atoms(5);
+        t.add_bonds(&[[0, 3], [3, 2], [0, 1], [1, 2]]);
+        assert_eq!(t.shortest_path(0, 2), Some(vec![0, 1, 2]));
+        assert_eq!(t.shortest_path(2, 2), Some(vec![2]));
+        assert_eq!(t.shortest_path(0, 4), None);
+        assert_eq!(t.shortest_path(5, 1), None);
     }
 }

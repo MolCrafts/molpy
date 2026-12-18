@@ -2,12 +2,15 @@
 
 use std::collections::HashMap;
 
+use super::stereo_geometry::trans_path;
 use crate::core::Atomistic;
 use crate::core::MolRsError;
 use crate::core::bond_order::carries_ez;
-use crate::core::stereo::{TetrahedralSite, priority_substituent, tetrahedral_reference};
+use crate::core::stereo::{
+    TetrahedralSite, alkene_sites, priority_substituent, tetrahedral_reference,
+};
 use crate::core::{NodeId, RelationId};
-use crate::op::vec3::{cross, dot, norm, scale, sub};
+use crate::op::vec3::{cross, dot, sub};
 
 // ---------------------------------------------------------------------------
 // Public enums
@@ -47,7 +50,12 @@ pub enum BondStereo {
 // Chiral volume
 // ---------------------------------------------------------------------------
 
-/// Compute the signed scalar triple product (chiral volume) at `center`.
+pub(super) fn volume([a, b, c, d]: [crate::op::Vec3; 4]) -> f64 {
+    dot(sub(a, d), cross(sub(b, d), sub(c, d)))
+}
+
+/// Compute the signed volume of the four substituents at the centre.
+/// The magnitude is six times the tetrahedron's volume.
 ///
 /// `neighbor_order` should list the four substituents in the order that
 /// determines the sign convention you want to test (typically CIP priority
@@ -60,27 +68,14 @@ pub enum BondStereo {
 ///
 /// Returns `0.0` if any atom lacks `x`/`y`/`z` coordinates.
 pub fn chiral_volume(mol: &Atomistic, center: NodeId, neighbor_order: &[NodeId; 4]) -> f64 {
-    let pos = |id: NodeId| -> Option<[f64; 3]> {
-        let a = mol.get_atom(id).ok()?;
-        Some([a.get_f64("x")?, a.get_f64("y")?, a.get_f64("z")?])
+    let pos = |id| mol.get_atom(id).ok()?.position();
+    let [Some(a), Some(b), Some(c), Some(d)] = neighbor_order.map(pos) else {
+        return 0.;
     };
-
-    let c = match pos(center) {
-        Some(p) => p,
-        None => return 0.0,
-    };
-    let p: Vec<[f64; 3]> = neighbor_order.iter().filter_map(|&id| pos(id)).collect();
-    if p.len() < 4 {
-        return 0.0;
+    if pos(center).is_none() {
+        return 0.;
     }
-
-    // Vectors from center to each neighbour
-    let v: Vec<[f64; 3]> = p.iter().map(|q| sub(*q, c)).collect();
-
-    // Scalar triple product of v1, v2, v3  (v4 is the "viewing" direction)
-    // volume = v[0] · (v[1] × v[2])
-    let v12 = cross(v[1], v[2]);
-    dot(v[0], v12)
+    volume([a, b, c, d])
 }
 
 // ---------------------------------------------------------------------------
@@ -88,24 +83,27 @@ pub fn chiral_volume(mol: &Atomistic, center: NodeId, neighbor_order: &[NodeId; 
 // ---------------------------------------------------------------------------
 
 /// Return the atom IDs that are potential tetrahedral stereocentres:
-/// atoms with exactly 4 distinct neighbour atom IDs.
+/// atoms with four distinct neighbours, or pyramidal P, As, S and Se
+/// atoms with three distinct neighbours and a lone pair.
 ///
 /// Note: this is a *topological* screen only.  Two neighbours may be
 /// constitutionally identical.  CIP rank comparison is outside the scope
 /// of this module.
 pub fn perceive_chiral_centers(mol: &Atomistic) -> Vec<NodeId> {
     let mut centers = Vec::new();
-    for (id, _atom) in mol.atoms() {
+    for (id, atom) in mol.atoms() {
         let nbrs: Vec<NodeId> = mol
             .neighbors(id, NeighborKinds::BONDS)
             .map(|(nb, _)| nb)
             .collect();
-        if nbrs.len() == 4 {
-            // Check all four are distinct
+        let lone_pair = nbrs.len() == 3
+            && matches!(atom.atomic_number(), Some(15 | 16 | 33 | 34))
+            && tetrahedral_reference(mol, id).is_some_and(|r| r[0] == TetrahedralSite::LonePair);
+        if nbrs.len() == 4 || lone_pair {
             let mut unique = nbrs.clone();
             unique.sort_unstable();
             unique.dedup();
-            if unique.len() == 4 {
+            if unique.len() == nbrs.len() {
                 centers.push(id);
             }
         }
@@ -123,13 +121,12 @@ pub fn perceive_chiral_centers(mol: &Atomistic) -> Vec<NodeId> {
 /// The sign of the chiral volume uses the four atoms of the reference order.
 /// For a centre whose four neighbors are atoms and
 /// whose `h_count` is absent or zero, that is the bond-neighbor order. The
-/// label is geometric, not CIP-ranked.
+/// label is geometric, not CIP-ranked. At a pyramidal centre the centre
+/// itself represents the lone pair in the signed volume.
 ///
 /// An implicit hydrogen is not an atom, and perception does not invent
 /// coordinates for it, so a centre such as `[C@H]` (three neighbors and
-/// `h_count` 1) stays unlabeled. [`perceive_chiral_centers`] only returns
-/// atoms with four neighbors, which is the same limit: a stated hydrogen is
-/// not a fourth neighbor. Four neighbors plus a non-zero `h_count` is an
+/// `h_count` 1) stays unlabeled. Four neighbors plus a non-zero `h_count` is an
 /// inconsistent graph and stays unlabeled too.
 ///
 /// Returns a map `NodeId → TetrahedralStereo`. Atoms without 3-D coordinates
@@ -150,6 +147,7 @@ fn tetrahedral_label(mol: &Atomistic, center: NodeId) -> TetrahedralStereo {
     for site in reference {
         match site {
             TetrahedralSite::Atom(id) => nbrs.push(id),
+            TetrahedralSite::LonePair => nbrs.push(center),
             TetrahedralSite::Hydrogen => return TetrahedralStereo::Unspecified,
         }
     }
@@ -168,15 +166,11 @@ fn tetrahedral_label(mol: &Atomistic, center: NodeId) -> TetrahedralStereo {
 
 /// Infer E/Z stereochemistry for every double bond from 3-D coordinates.
 ///
-/// A bond A=B is considered to have E/Z stereo if:
-/// * It is a double bond (`bond_type == Double`, or no class property and
-///   degree rules suggest double).
-/// * Both A and B have at least one other neighbour (substituents exist).
-///
-/// The dihedral angle φ between the highest-atomic-number substituent on A
-/// and the highest-atomic-number substituent on B determines the label:
-/// * |cos φ| < 0 (φ > 90°) → Z (same side, cis).
-/// * |cos φ| > 0 (φ < 90°) → E (opposite sides, trans).
+/// Each end requires one or two explicit substituents and must allow
+/// planar geometry. A bond in a cumulene has no local E/Z configuration.
+/// All paths across the double bond must agree after accounting for the
+/// side of each substituent relative to the reference at its end. Missing,
+/// degenerate or conflicting positions give [`BondStereo::Either`].
 ///
 /// Returns a map `RelationId → BondStereo`.
 pub fn perceive_bond_stereo(mol: &Atomistic) -> HashMap<RelationId, BondStereo> {
@@ -192,68 +186,37 @@ pub fn perceive_bond_stereo(mol: &Atomistic) -> HashMap<RelationId, BondStereo> 
 
         let (a, b) = (bond.nodes[0], bond.nodes[1]);
 
-        // Substituents on A (excluding B) and on B (excluding A)
-        let subs_a: Vec<NodeId> = mol
-            .neighbors(a, NeighborKinds::BONDS)
-            .map(|(nb, _)| nb)
-            .filter(|&x| x != b)
-            .collect();
-        let subs_b: Vec<NodeId> = mol
-            .neighbors(b, NeighborKinds::BONDS)
-            .map(|(nb, _)| nb)
-            .filter(|&x| x != a)
-            .collect();
-
-        if subs_a.is_empty() || subs_b.is_empty() {
-            result.insert(bid, BondStereo::None);
-            continue;
-        }
-
-        // Highest atomic number, then the earliest atom. See
-        // [`priority_substituent`]: the tie-break is what keeps 3-methyl-2-pentene
-        // from flipping when the two carbon substituents are inserted in the
-        // other order. Still one CIP sphere.
-        let Some(sa) = priority_substituent(mol, &subs_a) else {
+        let (Some(left), Some(right)) = (alkene_sites(mol, a, b), alkene_sites(mol, b, a)) else {
             result.insert(bid, BondStereo::None);
             continue;
         };
-        let Some(sb) = priority_substituent(mol, &subs_b) else {
-            result.insert(bid, BondStereo::None);
-            continue;
-        };
-
-        // Get 3-D positions
-        let pos = |id: NodeId| -> Option<[f64; 3]> {
-            let atom = mol.get_atom(id).ok()?;
+        let position = |id: NodeId| {
+            let atom = mol.get_atom(id).expect("a live atom");
             Some([atom.get_f64("x")?, atom.get_f64("y")?, atom.get_f64("z")?])
         };
-
-        let (pa, pb, psa, psb) = match (pos(a), pos(b), pos(sa), pos(sb)) {
-            (Some(pa), Some(pb), Some(psa), Some(psb)) => (pa, pb, psa, psb),
-            _ => {
-                result.insert(bid, BondStereo::Either);
-                continue;
+        let configuration = || {
+            let sa = priority_substituent(mol, &left)?;
+            let sb = priority_substituent(mol, &right)?;
+            let (p, q) = (position(a)?, position(b)?);
+            let mut opposite = None;
+            for l in left {
+                for &r in &right {
+                    let trans = trans_path([position(l)?, p, q, position(r)?])?;
+                    let sense = trans ^ (l != sa) ^ (r != sb);
+                    if opposite
+                        .replace(sense)
+                        .is_some_and(|previous| previous != sense)
+                    {
+                        return None;
+                    }
+                }
             }
+            opposite
         };
-
-        // Vectors from double-bond axis ends to substituents
-        let va = sub(psa, pa); // A → sub_a
-        let vb = sub(psb, pb); // B → sub_b
-        let ab = sub(pb, pa); // A → B (bond axis)
-
-        // Project va and vb onto the plane perpendicular to ab
-        let va_perp = sub(va, scale(ab, dot(va, ab) / dot(ab, ab)));
-        let vb_perp = sub(vb, scale(ab, dot(vb, ab) / dot(ab, ab)));
-
-        let cos_angle = dot(va_perp, vb_perp) / (norm(va_perp) * norm(vb_perp) + 1e-15);
-
-        // cos > 0 → same side → Z; cos < 0 → opposite sides → E
-        let stereo = if cos_angle > 1e-9 {
-            BondStereo::Z
-        } else if cos_angle < -1e-9 {
-            BondStereo::E
-        } else {
-            BondStereo::Either
+        let stereo = match configuration() {
+            Some(true) => BondStereo::E,
+            Some(false) => BondStereo::Z,
+            None => BondStereo::Either,
         };
         result.insert(bid, stereo);
     }
@@ -271,6 +234,11 @@ use crate::core::keys::STEREO;
 
 /// Perceive stereochemistry from 3-D coordinates and write it onto `mol`, in
 /// place.
+///
+/// Geometric candidates with two interchangeable substituents are skipped.
+/// Chemical equivalence ignores map numbers and preserves isotopes, formal
+/// charges, bond classes and existing stereochemical references. All checks
+/// see the graph before any new label is written.
 ///
 /// The [`perceive_tetrahedral_stereo`] and [`perceive_bond_stereo`] side
 /// tables, projected as props. Both are **maps**, and the bond map is
@@ -304,8 +272,47 @@ use crate::core::keys::STEREO;
 /// [`MolRsError`] when a descriptor cannot be written (a column of `mol`
 /// holding the key under a foreign dtype); `mol` may then be partly annotated.
 pub fn assign_stereo(mol: &mut Atomistic) -> Result<(), MolRsError> {
-    let atom_stereo = perceive_tetrahedral_stereo(mol);
-    let bond_stereo = perceive_bond_stereo(mol);
+    let mut atom_stereo = perceive_tetrahedral_stereo(mol);
+    let mut bond_stereo = perceive_bond_stereo(mol);
+    atom_stereo.retain(|_, label| *label != TetrahedralStereo::Unspecified);
+    bond_stereo.retain(|_, label| *label != BondStereo::None);
+    if atom_stereo.is_empty() && bond_stereo.is_empty() {
+        return Ok(());
+    }
+    let graph = super::mapping::Molecule::new(mol, true)
+        .ok_or_else(|| MolRsError::validation("invalid molecular graph or stereo reference"))?;
+    let table = mol.atom_table();
+    let row = |id| table.row(id).expect("a live atom");
+    let distinct = |center, skip| {
+        let subs: Vec<_> = mol
+            .neighbors(center, NeighborKinds::BONDS)
+            .map(|(id, _)| id)
+            .filter(|&id| Some(id) != skip)
+            .collect();
+        if skip.is_some() && subs.len() > 2 {
+            return false;
+        }
+        if let [only] = subs.as_slice() {
+            let atom = mol.get_atom(*only).expect("a live atom");
+            if super::valence::atomic_number(&atom) == 1
+                && atom.get_int(crate::core::keys::ISOTOPE).unwrap_or(0) == 0
+                && atom.formal_charge() == 0
+                && super::valence::n_implicit_hydrogens(mol, center) == Some(1)
+            {
+                return false;
+            }
+        }
+        subs.iter().enumerate().all(|(i, &a)| {
+            subs[..i]
+                .iter()
+                .all(|&b| !graph.interchangeable(row(center), row(a), row(b)))
+        })
+    };
+    atom_stereo.retain(|&id, _| distinct(id, None));
+    bond_stereo.retain(|&id, _| {
+        let ends = mol.get_bond(id).expect("a live bond").nodes;
+        distinct(ends[0], Some(ends[1])) && distinct(ends[1], Some(ends[0]))
+    });
     for (id, s) in atom_stereo {
         let label = match s {
             TetrahedralStereo::Clockwise => "CW",
@@ -345,6 +352,51 @@ mod tests {
         mol.add_bond(a, b, double()).expect("add double bond");
     }
 
+    #[test]
+    fn assignment_checks_chemical_equivalence_without_using_maps() {
+        let mut g = Atomistic::new();
+        let c = g.add_atom(atom_xyz(Element::C, 0.0, 0.0, 0.0)).unwrap();
+        let mut ids = Vec::new();
+        for (el, x, y, z) in [
+            (Element::F, 1., 0., 0.),
+            (Element::Cl, 0., 1., 0.),
+            (Element::H, 0., 0., 1.),
+            (Element::H, -1., -1., -1.),
+        ] {
+            let id = g.add_atom(atom_xyz(el, x, y, z)).unwrap();
+            ids.push(id);
+            g.set_atom(id, keys::ATOM_MAP, ids.len() as i32).unwrap();
+            g.add_bond(c, id, props! {}).unwrap();
+        }
+        assign_stereo(&mut g).unwrap();
+        assert_eq!(g.get_atom(c).unwrap().get_str(STEREO), None);
+        g.set_atom(ids[3], keys::ISOTOPE, 2_i32).unwrap();
+        assign_stereo(&mut g).unwrap();
+        assert_eq!(g.get_atom(c).unwrap().get_str(STEREO), Some("CCW"));
+        crate::perceive::validate_stereo(&g).unwrap();
+        g.set_atom(ids[0], keys::X, -2.0).unwrap();
+        assert!(crate::perceive::validate_stereo(&g).is_err());
+    }
+
+    #[test]
+    fn assignment_ignores_double_bonds_with_identical_branches() {
+        let mut g = Atomistic::new();
+        let a = g.add_atom(atom_xyz(Element::C, 0., 0., 0.)).unwrap();
+        let b = g.add_atom(atom_xyz(Element::C, 1.3, 0., 0.)).unwrap();
+        let d = g.add_bond(a, b, double()).unwrap();
+        for (end, el, x, y) in [
+            (a, Element::H, -0.5, 1.),
+            (a, Element::H, -0.5, -1.),
+            (b, Element::F, 1.8, 1.),
+            (b, Element::H, 1.8, -1.),
+        ] {
+            let id = g.add_atom(atom_xyz(el, x, y, 0.)).unwrap();
+            g.add_bond(end, id, props! {}).unwrap();
+        }
+        assign_stereo(&mut g).unwrap();
+        assert_eq!(g.get_bond(d).unwrap().props.get_str(STEREO), None);
+    }
+
     // --- Chiral volume tests ---
 
     #[test]
@@ -362,6 +414,15 @@ mod tests {
         }
         let vol = chiral_volume(&g, c, &[n1, n2, n3, n4]);
         assert!(vol > 0.0, "expected positive chiral volume, got {}", vol);
+    }
+
+    #[test]
+    fn coplanar_substituents_have_zero_volume_even_for_an_off_plane_center() {
+        let mut g = Atomistic::new();
+        let c = g.add_atom(atom_xyz(Element::C, 0., 0., 1.)).unwrap();
+        let ids = [[1., 0.], [0., 1.], [-1., 0.], [0., -1.]]
+            .map(|[x, y]| g.add_atom(atom_xyz(Element::H, x, y, 0.)).unwrap());
+        assert_eq!(chiral_volume(&g, c, &ids), 0.);
     }
 
     #[test]
@@ -494,6 +555,34 @@ mod tests {
             .map(|(&k, _)| k);
         assert!(double_bid.is_some(), "no E/Z bond found");
         assert_eq!(stereo[&double_bid.unwrap()], BondStereo::E);
+    }
+
+    #[test]
+    fn every_explicit_branch_must_support_the_same_configuration() {
+        let mut g = Atomistic::new();
+        let a = g.add_atom(atom_xyz(Element::C, 0., 0., 0.)).unwrap();
+        let b = g.add_atom(atom_xyz(Element::C, 1.3, 0., 0.)).unwrap();
+        let d = g.add_bond(a, b, double()).unwrap();
+        for (end, el, x, y) in [
+            (a, Element::Cl, -0.5, 1.),
+            (a, Element::H, -0.5, -1.),
+            (b, Element::F, 1.8, -1.),
+            (b, Element::H, 1.8, 1.),
+        ] {
+            let id = g.add_atom(atom_xyz(el, x, y, 0.)).unwrap();
+            g.add_bond(end, id, props! {}).unwrap();
+        }
+        assert_eq!(perceive_bond_stereo(&g)[&d], BondStereo::E);
+        let last = g.atom_ids().last().unwrap();
+        g.set_atom(last, keys::Y, -0.3).unwrap();
+        assert_eq!(perceive_bond_stereo(&g)[&d], BondStereo::Either);
+        g.set_atom(last, keys::Y, 1.).unwrap();
+        g.set_atom(b, keys::H_COUNT, 1_i32).unwrap();
+        assert_eq!(perceive_bond_stereo(&g)[&d], BondStereo::None);
+        g.set_atom(b, keys::H_COUNT, 0_i32).unwrap();
+        let extra = g.add_atom(atom_xyz(Element::C, 1.8, 0., 1.)).unwrap();
+        g.add_bond(b, extra, props! {}).unwrap();
+        assert_eq!(perceive_bond_stereo(&g)[&d], BondStereo::None);
     }
 
     #[test]

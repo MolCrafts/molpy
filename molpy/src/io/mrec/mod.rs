@@ -11,7 +11,7 @@ use crate::error::io_error_to_pyerr;
 
 use crate::core::block::{column_from_py, column_to_numpy};
 use crate::core::frame::{
-    PyFrame, PyMetaValue, infer_meta_value, json_map_to_plain_dict, meta_document_arg,
+    FrameArg, PyFrame, PyMetaValue, infer_meta_value, json_map_to_plain_dict, meta_document_arg,
     meta_value_from_dtype,
 };
 use crate::core::simbox::PyBox;
@@ -42,9 +42,9 @@ use section::PyForceFieldSection;
 ///     ``dict``, a :class:`~molpy.core.MetaDocument`, or any mapping
 ///     (``frame.meta`` included). Nested tuples and documents are JSON
 ///     arrays and objects.
-/// frame : Frame, optional
+/// frame : FrameLike, optional
 ///     The snapshot (``frame/``).
-/// system : Frame, optional
+/// system : FrameLike, optional
 ///     The system definition — topology and types (``system/``).
 /// trajectory : Trajectory, optional
 ///     The ordered frame sequence (``trajectory/``).
@@ -99,8 +99,8 @@ use section::PyForceFieldSection;
 pub fn write_mrec(
     sink: PySink<'_>,
     meta: Option<&Bound<'_, PyAny>>,
-    frame: Option<&Bound<'_, PyFrame>>,
-    system: Option<&Bound<'_, PyFrame>>,
+    frame: Option<FrameArg<'_>>,
+    system: Option<FrameArg<'_>>,
     trajectory: Option<PyRef<'_, PyTrajectory>>,
     forcefield: Option<&Bound<'_, PyAny>>,
     status: Option<&Bound<'_, PyAny>>,
@@ -112,8 +112,8 @@ pub fn write_mrec(
     if let Some(meta) = meta {
         record.meta = meta_document_arg(meta)?;
     }
-    record.frame = frame.map(|f| f.borrow().clone_core_frame()).transpose()?;
-    record.system = system.map(|s| s.borrow().clone_core_frame()).transpose()?;
+    record.frame = frame.map(|f| f.clone_core_frame()).transpose()?;
+    record.system = system.map(|s| s.clone_core_frame()).transpose()?;
     record.trajectory = trajectory.map(|t| t.to_core(t.py())).transpose()?;
     record.forcefield = forcefield.map(PyForceFieldSection::from_arg).transpose()?;
     if let Some(status) = status {

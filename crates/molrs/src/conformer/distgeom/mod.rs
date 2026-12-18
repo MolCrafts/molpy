@@ -54,6 +54,8 @@ pub(crate) use violation_energy::{ViolationEnergy, chiral_volume};
 
 /// The full ETKDGv3 constraint set consumed by the embedding stage (spec 04).
 pub struct DgConstraints {
+    /// Configurations which every accepted embedding has to preserve.
+    pub stereo: crate::perceive::StereoGeometry,
     /// Smoothed distance-bounds matrix.
     pub bounds: BoundsMatrix,
     /// Experimental (CrystalFF) torsion preferences (partial — see module docs).
@@ -92,6 +94,7 @@ impl DgConstraints {
             improper: p.improper_constraints(),
             bonds: p.bonds(),
             angles: p.angles(),
+            stereo: p.stereo,
         })
     }
 }

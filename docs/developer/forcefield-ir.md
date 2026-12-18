@@ -205,6 +205,42 @@ neighbour-driven door always prices that erfc over the neighbour table.
 The reciprocal sum still reads the box and takes no pair weight, so a 1-4
 scale changes only the real-space term.
 
+### Polarization
+
+| Style | Meaning | Parameters | LAMMPS |
+|---|---|---|---|
+| `polarization thole` | Thole-damped induced point dipoles on the atoms' fixed point charges. A declaration: the category prices no energy, so molrs compiles nothing for it (an engine, or molnex, prices it) | no type rows; style `scheme` (`"direct"`: μ = α·E of the charges; `"mutual"`, the default: self-consistent) and `group` (`"molecule"`, the only choice). Per atom, the `atoms` columns `charge` (e), `polarizability` (isotropic, Å³, positive for the LAMMPS deck), `thole` (dimensionless width; AMOEBA's is 0.39) and `mol_id` | the AMOEBA package, through `write_lammps_inputs` alone (the coefficient writer refuses it by name) |
+
+`write_lammps_inputs` writes such a force field, beside `pair lj/cut` and
+`coul/cut` or `coul/long/pme`, as `pair_style hybrid/overlay lj/cut <cutoff>
+amoeba include mpole polar` with `atom_style amoeba`, a `Tinker Types` data
+section and the files `<prefix>.prm` / `<prefix>.key`: an AMOEBA force field
+whose multipoles stop at the charge, one Tinker type per atom. The charges
+and the Coulomb constant are then AMOEBA's (`dielectric` = 332.063713 / C in
+the PRM file; the force field's Coulomb `special_bonds` weights as
+`mpole-12-scale` … `mpole-14-scale`), the force field's Lennard-Jones weights
+are the sub-style's (`pair_modify pair lj/cut special lj …`), and
+`special_bonds` is the `lj/coul 0.5 0.5 0.5 one/five yes` that `pair amoeba`
+runs under. The energy that deck is:
+
+- a pair is damped by λ₃ = 1 − exp(−a u³) (and λ₅ = 1 − (1 + a u³) exp(−a u³)
+  between dipoles), u = r/(αᵢαⱼ)^(1/6), a = min(aᵢ, aⱼ); the charge-charge
+  energy is never damped. Every polarizability is positive: `pair amoeba`
+  divides the energy by it, so a zero is refused;
+- the polarization group of an atom is its whole molecule (a bonded
+  component, which `mol_id` must name), and only atoms of *other* molecules
+  induce: μᵢ = αᵢ Eᵢ^inter (`direct`), or μᵢ = αᵢ (Eᵢ^inter + Σ_{j ∉ mol(i)}
+  T_ij μⱼ) (`mutual`);
+- E_pol = −½ C Σᵢ μᵢ · (Eᵢ^inter + Eᵢ^{intra, > 4 bonds}): AMOEBA takes the
+  energy in the field its connectivity scales leave, which the deck zeroes
+  for 1-2 … 1-5 pairs and LAMMPS fixes at 1 beyond. For molecules with no two
+  atoms more than four bonds apart this is induction between molecules only.
+
+Units other than `real`, a triclinic box or one periodic in some dimensions
+only, an explicit `pair_style`, any other pair style beside it, a missing
+column, a polarizability that is not positive or a negative `thole`, and a
+`mol_id` that is not one bonded component are refused by name.
+
 ## Improper atom order
 
 Every LAMMPS improper style that is a dihedral (`harmonic`, `cvff`) prices
@@ -1182,6 +1218,7 @@ A `StyleSpec` carries `lammps: LammpsForm`:
 | `pair coul/cut`, `coul/long/pme` | the Coulomb half of `lj/cut/coul/cut` / `lj/cut/coul/long`, or of `buck/coul/cut` / `buck/coul/long` when the force field states a `buck` row for every type pair (`buck` does not mix, so a missing pair keeps the two styles apart); otherwise of a `hybrid/overlay` with another style, the Coulomb on `* *`. `delta ≠ 0`, `dielectric ≠ 1` and stated Ewald parameters refused. The reader splits `buck/coul/*` back into `buck` + the Coulomb style |
 | `cmap charmm` | `fix cmap` and its grid file |
 | `drude harmonic` | the DRUDE package's core-shell spring: `bond_style harmonic` `K 0` (`K = k`, both unhalved, `r0 = 0`); the data writer writes the `drudes` rows as `Bonds` rows of the same labels. `alpha` and `thole` go to a comment of the include, for the input's `pair_style thole` / `fix drude` |
+| `polarization thole` | no coefficient line: refused by the coefficient writer, written by `write_lammps_inputs` as the AMOEBA overlay deck ([Polarization](#polarization)) |
 | `dihedral rb`, MMFF, UFF, `thole`, `coul/tt` | none |
 
 The reader resolves a LAMMPS style name through the registry

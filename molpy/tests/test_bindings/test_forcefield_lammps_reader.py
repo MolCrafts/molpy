@@ -591,3 +591,17 @@ def test_a_virtual_site_is_refused_by_the_data_writer():
     )
     with pytest.raises(ValueError, match="virtual_sites"):
         capture(mp.io.write_lammps_data, frame)
+
+
+@pytest.mark.parametrize("method", ["write", "write_data_coeffs"])
+def test_lammps_writer_refuses_an_effective_inline_bond_coefficient(method):
+    ff = mp.ff.forcefield.ForceField("stretch", units="real")
+    carbon = ff.def_style("atom", "full").def_type("C", mass=12.0)
+    ff.def_style("bond", "harmonic").def_type("C-C", carbon, carbon, k=300.0, r0=1.49)
+    frame = _frame(["C", "C"], bonds=["C-C"])
+    frame["bonds"]["k"] = [600.0]
+    sink = bytearray()
+    writer = mp.io.lammps.LammpsForcefieldWriter(frame)
+    with pytest.raises(ValueError, match=r"bonds\.k row 0.*C-C"):
+        getattr(writer, method)(sink, ff)
+    assert not sink

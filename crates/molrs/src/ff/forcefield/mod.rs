@@ -400,6 +400,36 @@ impl Style {
         }
     }
 
+    /// Registered formula with its instance expression, or the compile-time
+    /// fallback inferred from an unregistered formula carried by a record.
+    pub(crate) fn expression_spec(
+        &self,
+        reg: &Registry,
+        cat: &crate::ff::ir::CategorySpec,
+    ) -> Option<crate::ff::ir::StyleSpec> {
+        let instance = self.params().get("expression").and_then(|v| v.as_text());
+        if let Some((registered, _)) = reg.style(self.category(), self.name()) {
+            let expression = instance.or(registered.expression.as_deref())?;
+            let mut spec = registered.clone();
+            spec.expression = Some(expression.to_owned());
+            return Some(spec);
+        }
+        let expression = instance?;
+        let rows = self
+            .defs()
+            .types()
+            .iter()
+            .map(|row| (row.name.as_str(), &row.params))
+            .collect::<Vec<_>>();
+        Some(crate::ff::style_registry::fallback_spec(
+            cat,
+            self.name(),
+            self.params(),
+            &rows,
+            expression,
+        ))
+    }
+
     /// Every type this style holds as `(name, endpoints, params)`, in
     /// definition order, with endpoints in the form [`Style::def_type`]
     /// accepts (a pair row always has two). Replaying the rows through
@@ -1246,7 +1276,7 @@ impl ForceField {
     ///
     /// # Errors
     ///
-    /// A pair style the registry does not know, a `cutoff` that is no number,
+    /// A pair style without a registration or instance expression, a `cutoff` that is no number,
     /// or — when there is a cutoff to convert — undeclared units, a preset
     /// the registry has no length unit for, or a `length_unit` it cannot
     /// convert to.
@@ -1258,7 +1288,15 @@ impl ForceField {
             let name = style.name();
             let role = self
                 .registry()
-                .with(|r| r.style("pair", name).map(|(spec, _)| spec.pair_role()))
+                .with(|r| {
+                    r.style("pair", name)
+                        .map(|(spec, _)| spec.pair_role())
+                        .or_else(|| {
+                            style
+                                .expression_spec(r, r.category("pair")?)
+                                .map(|spec| spec.pair_role())
+                        })
+                })
                 .ok_or_else(|| format!("pair style '{name}' is not registered"))?;
             let cutoff = match style.params().get("cutoff") {
                 None => None,

@@ -120,11 +120,9 @@ pub fn assign_kekule_bond_orders(mol: &mut Atomistic) -> Result<bool, MolRsError
 
 /// Does every aromatic atom end this assignment with a satisfiable valence?
 ///
-/// The kekulizer minimises a valence-state penalty rather than failing, so a
-/// ring with no legal assignment still comes back with *an* answer. This is the
-/// check that tells "the best assignment" from "a legal one": an aromatic atom
-/// whose element demands a π bond, that got none, and whose penalty says the
-/// resulting valence is forbidden.
+/// The search ranks even unfilled valences. In particular, the APS row for
+/// carbon assigns a finite cost to a missing π bond. A closed-shell second-row
+/// atom must actually fill its valence before writing any part of a phase.
 fn valences_are_satisfiable(graph: &BondGraph, doubles: &[bool]) -> bool {
     // Same totals the search scored against: implicit hydrogens count toward
     // both, or this guard passes a structure the penalty would have rejected.
@@ -146,7 +144,12 @@ fn valences_are_satisfiable(graph: &BondGraph, doubles: &[bool]) -> bool {
         .iter()
         .enumerate()
         .filter(|(i, _)| graph.aromatic_atom[*i])
-        .all(|(i, _)| valence_penalty(graph.scored_as_z[i], degree[i], valence[i]) < FORBIDDEN)
+        .all(|(i, _)| match graph.scored_as_z[i] {
+            5 | 7 => valence[i] == 3,
+            6 | 14 => valence[i] == 4,
+            8 => valence[i] == 2,
+            z => valence_penalty(z, degree[i], valence[i]) < FORBIDDEN,
+        })
 }
 
 /// Does any bond already claim to be aromatic?
@@ -501,11 +504,17 @@ impl Kekule<'_> {
 /// thiophene's S from reaching valence 3 (64). `FORBIDDEN` stands in for the
 /// table's `*` — a valence the element does not have.
 ///
+/// Boron and silicon use the same closed-shell constraints as the
+/// acceptance check. A free tie can otherwise leave a boron unsaturated
+/// or give a silicon with an exocyclic double bond a fifth bond.
+///
 /// Only the generic rows are transcribed. The context-specific rows (`APSNO2`,
 /// `APSN3+`, …) re-rank valences for centres that are *already* decided by their
 /// substituents, and cannot change which Kekulé structure wins for any ring.
 fn valence_penalty(z: u8, degree: usize, valence: i32) -> u32 {
     let row: &[(i32, u32)] = match (z, degree) {
+        (5, _) => &[(3, 0)],
+        (14, _) => &[(4, 0)],
         (6, 1) => &[(3, 1), (4, 0), (5, 32)],
         (6, _) => &[(2, 64), (3, 32), (4, 0), (5, 32), (6, 64)],
         (7, 1) => &[(2, 3), (3, 0), (4, 32)],
@@ -565,6 +574,33 @@ mod tests {
             .collect();
         out.sort();
         out
+    }
+
+    #[test]
+    fn exocyclic_double_bonds_fill_the_valences_of_both_silicons() {
+        let mut mol = SmilesIr::parse("Cc1c(C)[si]2[si](cc1)=C(C)C=2C")
+            .unwrap()
+            .to_atomistic()
+            .unwrap();
+        assert!(assign_kekule_bond_orders(&mut mol).unwrap());
+        let phase = ring_doubles(&mol);
+        assert!(phase.contains(&((2, 4), false)));
+        assert!(phase.contains(&((4, 5), false)));
+        assert!(phase.contains(&((5, 6), false)));
+        assert!(phase.contains(&((5, 8), true)));
+        assert!(phase.contains(&((4, 10), true)));
+    }
+
+    #[test]
+    fn adjacent_borons_each_need_a_complete_valence() {
+        let mut mol = SmilesIr::parse("[b]1[b][nH]c(=O)[b]c1C")
+            .unwrap()
+            .to_atomistic()
+            .unwrap();
+        assert!(assign_kekule_bond_orders(&mut mol).unwrap());
+        let phase = ring_doubles(&mol);
+        assert!(phase.contains(&((0, 1), true)));
+        assert!(phase.contains(&((5, 6), true)));
     }
 
     #[test]

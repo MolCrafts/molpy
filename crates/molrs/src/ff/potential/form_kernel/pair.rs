@@ -225,7 +225,7 @@ impl<Fm: ?Sized> Clone for Strategy<Fm> {
 impl<Fm: ?Sized> Copy for Strategy<Fm> {}
 
 /// A style's per-type rows, and how they make a pair's values.
-struct PairRows<'a> {
+pub(crate) struct PairRows<'a> {
     spec: &'a StyleSpec,
     cols: Vec<StyleParamColumn>,
     /// Whether column `c` is a pair value the form reads, rather than read
@@ -240,7 +240,7 @@ struct PairRows<'a> {
 }
 
 impl<'a> PairRows<'a> {
-    fn new(
+    pub(crate) fn new(
         spec: &'a StyleSpec,
         reads: &[String],
         style: &Params,
@@ -280,7 +280,7 @@ impl<'a> PairRows<'a> {
     }
 
     /// The pair-valued columns' names.
-    fn pair_names(&self) -> Vec<String> {
+    pub(crate) fn pair_names(&self) -> Vec<String> {
         self.cols
             .iter()
             .zip(&self.paired)
@@ -317,7 +317,7 @@ impl<'a> PairRows<'a> {
 
     /// The pair values of the atom-type pair `{a, b}`, one per pair-valued
     /// column.
-    fn resolve(&self, a: &str, b: &str) -> Result<Vec<F>, IrError> {
+    pub(crate) fn resolve(&self, a: &str, b: &str) -> Result<Vec<F>, IrError> {
         let paired = (0..self.cols.len()).filter(|&c| self.paired[c]);
         if a == b {
             return paired.map(|c| self.own(a, c)).collect();

@@ -7,10 +7,10 @@ use molrs::core::TypeName;
 use molrs::core::keys;
 use molrs::core::schema::block_names::{ANGLES, BONDS, DIHEDRALS};
 use molrs::core::{Atomistic, Element};
-use molrs::core::{NodeId, PropValue, Relation};
+use molrs::core::{NodeId, Relation};
 
 use crate::ff::forcefield::ForceField;
-use crate::ff::typifier::{Annotation, TypeAssignment, Typifier, TypingError};
+use crate::ff::typifier::{Annotation, TypeAssignment, Typifier, TypingError, type_value};
 
 /// A typifier whose labels are the elements themselves; it defines no force
 /// field.
@@ -84,14 +84,6 @@ impl Default for ElementTypifier {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// One `type = label` annotation list.
-fn type_value(label: &str) -> Vec<(String, Annotation)> {
-    vec![(
-        "type".to_owned(),
-        Annotation::Value(PropValue::Str(label.to_owned())),
-    )]
 }
 
 /// The label of every row `terms` of relation block `kind`, in row order: the

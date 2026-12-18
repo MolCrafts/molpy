@@ -722,6 +722,24 @@ pub fn builtin_styles() -> Vec<StyleSpec> {
             p("w13", "1"),
             p("wcross", "1/L"),
         ]),
+        // ---- polarization: declared, never priced by molrs (no kernel, no
+        // expression: compiling it builds nothing). Thole-damped induced
+        // point dipoles on the atoms' fixed point charges, from the `atoms`
+        // columns `charge` (e), `polarizability` (isotropic, Å³), `thole`
+        // (the dimensionless width a of ρ = (3a/4π)·exp(−a·u³), u =
+        // r/(αᵢαⱼ)^⅙; AMOEBA's 0.39) and `mol_id`. `scheme` is `direct`
+        // (μ = α·E of the charges) or `mutual` (self-consistent); `group`
+        // names the polarization group, inside which neither the charges'
+        // field nor the dipoles' field induces: the whole `molecule`. The
+        // LAMMPS deck writer prices it through the AMOEBA package
+        // (`io::lammps::write_lammps_inputs`, which states the energy
+        // exactly); molnex prices it in its own kernels.
+        s("polarization", "thole").style_params(vec![
+            ParamSpec::text("scheme", &["direct", "mutual"])
+                .default_value(ParamValue::Text("mutual".into())),
+            ParamSpec::text("group", &["molecule"])
+                .default_value(ParamValue::Text("molecule".into())),
+        ]),
         // ---- drude: a spec, priced by its expression alone
         s("drude", "harmonic")
             .params(vec![p("k", "E/L^2"), p("alpha", "L^3"), p("thole", "1")])
@@ -979,6 +997,7 @@ pub fn builtin_styles() -> Vec<StyleSpec> {
             .role(PairRole::Damping),
         s("pair", "uff_lj")
             .params(vec![p("x1", "L"), p("D1", "E")])
+            .style_params(vec![p("cutoff_factor", "1").default_num(2.0)])
             .source(PerInstance)
             .special(Vdw),
         s("pair", "mmff_vdw")

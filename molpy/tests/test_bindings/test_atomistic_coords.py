@@ -58,3 +58,22 @@ def test_fill_masses_writes_the_mass_column() -> None:
     assert masses.dtype == np.float64
     oxygen = mp.Element.by_symbol("O").mass
     assert sorted(masses.tolist())[-1] == pytest.approx(oxygen)
+
+
+def test_count_heavy_atoms_by_atomic_number() -> None:
+    mol = mp.io.smiles.read_smiles("[2H]O[3H]").to_atomistic()
+    assert mol.n_atoms == 3
+    assert mol.n_heavy_atoms == 1
+    assert _atoms(2, 1, 17).n_heavy_atoms == 2
+    with pytest.raises(ValueError, match="row 1"):
+        _ = _atoms(8, 0).n_heavy_atoms
+
+
+def test_matches_formula_requires_all_elements_and_a_simple_formula() -> None:
+    salt = _atoms(11, 17)
+    assert salt.matches_formula("NaCl")
+    assert salt.matches_formula(salt.formula())
+    assert not salt.matches_formula("NaCl2")
+    assert not _water().matches_formula("H2OH2")
+    with pytest.raises(ValueError, match="row 1"):
+        _atoms(6, 0).matches_formula("C")

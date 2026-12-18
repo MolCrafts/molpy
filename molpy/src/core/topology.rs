@@ -6,7 +6,10 @@ use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyType;
 
-use crate::core::frame::PyFrame;
+use crate::core::block::PyBlock;
+use crate::core::frame::FrameArg;
+
+type NonbondedPairs<'py> = (Bound<'py, PyArray2<u64>>, Bound<'py, PyArray1<bool>>);
 
 /// Index-only bond graph: atoms are the indices ``0..n_atoms``, bonds index
 /// pairs. Angles, dihedrals and impropers are derived from the bonds.
@@ -24,7 +27,7 @@ use crate::core::frame::PyFrame;
     subclass
 )]
 pub struct PyTopology {
-    inner: Topology,
+    pub(crate) inner: Topology,
 }
 
 impl PyTopology {
@@ -78,11 +81,16 @@ impl PyTopology {
     ///     ``frame`` has no atoms, the bonds block lacks
     ///     ``atomi`` / ``atomj``, or a bond names a row outside the frame.
     #[classmethod]
-    fn from_frame(_cls: &Bound<'_, PyType>, frame: &PyFrame) -> PyResult<Self> {
+    fn from_frame(_cls: &Bound<'_, PyType>, frame: FrameArg<'_>) -> PyResult<Self> {
         let inner = frame
             .with_frame(Topology::from_frame)?
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(Self { inner })
+    }
+
+    /// The 1–2, 1–3 and 1–4 pairs, classified by shortest bond-graph distance.
+    fn pairs_block(&self) -> PyResult<PyBlock> {
+        PyBlock::from_core_block(self.inner.pairs_block())
     }
 
     /// Number of atoms (graph nodes).
@@ -119,6 +127,25 @@ impl PyTopology {
     /// array; row ``b`` is bond index ``b``.
     fn bonds<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<u64>> {
         index_rows(py, self.inner.bonds())
+    }
+
+    /// Return nonbonded pairs in lexicographic order with their 1–4 flags.
+    ///
+    /// Args:
+    ///     include_disconnected: Include pairs from separate connected components.
+    ///
+    /// Returns:
+    ///     An (N, 2) uint64 array with the smaller row first and an (N,)
+    ///     boolean array indicating a shortest path of exactly three bonds.
+    ///     One-bond and two-bond neighbors are excluded.
+    #[pyo3(signature=(*, include_disconnected=false))]
+    fn nonbonded_pairs<'py>(
+        &self,
+        py: Python<'py>,
+        include_disconnected: bool,
+    ) -> NonbondedPairs<'py> {
+        let (pairs, flags) = self.inner.nonbonded_pairs(include_disconnected);
+        (index_rows(py, pairs), flags.into_pyarray(py))
     }
 
     /// Every unique angle ``[i, j, k]`` (``i < k``), ``(n_angles, 3)`` ``uint64``.
@@ -161,6 +188,29 @@ impl PyTopology {
         Ok(self.inner.degree(idx))
     }
 
+    /// Count selected neighbors of every atom, or all neighbors by default.
+    ///
+    /// Args:
+    ///     selected: Boolean flags in atom order. Only neighbors are filtered.
+    ///
+    /// Returns:
+    ///     One integer count for each atom, including isolated atoms.
+    ///
+    /// Raises:
+    ///     ValueError: The flags do not cover exactly the atoms of this topology.
+    #[pyo3(signature=(selected=None))]
+    fn neighbor_counts<'py>(
+        &self,
+        py: Python<'py>,
+        selected: Option<Vec<bool>>,
+    ) -> PyResult<Bound<'py, PyArray1<usize>>> {
+        Ok(self
+            .inner
+            .neighbor_counts(selected.as_deref())
+            .map_err(crate::error::py_value_err)?
+            .into_pyarray(py))
+    }
+
     /// Whether atoms ``i`` and ``j`` are directly bonded.
     ///
     /// Raises
@@ -198,6 +248,43 @@ impl PyTopology {
     ) -> PyResult<Bound<'py, PyArray1<i64>>> {
         self.check_atom(source)?;
         Ok(self.inner.distances(source).into_pyarray(py))
+    }
+
+    /// Dense symmetric matrix of bond weights.
+    ///
+    /// Args:
+    ///     weights: One finite weight per bond in bond order. Defaults to one.
+    ///
+    /// Returns:
+    ///     A new square float64 array with zeros for unbonded pairs.
+    ///
+    /// Raises:
+    ///     ValueError: Incorrect number of weights or non-finite input.
+    #[pyo3(signature=(weights=None))]
+    fn adjacency_matrix<'py>(
+        &self,
+        py: Python<'py>,
+        weights: Option<Vec<f64>>,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let matrix = self
+            .inner
+            .adjacency_matrix(weights.as_deref())
+            .map_err(crate::error::py_value_err)?;
+        Ok(matrix.into_pyarray(py))
+    }
+
+    /// A square int64 array of shortest distances in bonds for all atom
+    /// pairs. Entries across connected components are −1. For large graphs
+    /// use pairs_block to obtain only the pairs within three bonds.
+    fn distance_matrix<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<i64>> {
+        self.inner.distance_matrix().into_pyarray(py)
+    }
+
+    /// Shortest bond path including endpoints, or None between components.
+    fn shortest_path(&self, source: usize, target: usize) -> PyResult<Option<Vec<usize>>> {
+        self.check_atom(source)?;
+        self.check_atom(target)?;
+        Ok(self.inner.shortest_path(source, target))
     }
 
     /// Append ``n`` unbonded atoms, indexed after the existing ones.

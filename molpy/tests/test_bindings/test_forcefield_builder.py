@@ -400,6 +400,36 @@ def test_potential_compiler_constructs_from_a_forcefield():
     assert isinstance(compiler, mp.ff.PotentialCompiler)
 
 
+def test_compiler_borrows_a_protocol_field_then_keeps_its_own_copy():
+    ff = _bond_ff()
+
+    class Provider:
+        def __molpy_forcefield__(self):
+            return ff
+
+    frame = _bonded_pair()
+    assert ff.__molpy_forcefield__() is ff
+    saved = ff.copy()
+    compiler = mp.ff.PotentialCompiler(Provider())
+    ff.get_style("bond", "harmonic").get_type_by_name("CT-CT").set(k=450.0)
+    assert compiler.compile(frame).evaluate(frame)[0] == pytest.approx(3.0)
+    assert mp.ff.PotentialCompiler(saved).compile(frame).evaluate(frame)[
+        0
+    ] == pytest.approx(3.0)
+    assert mp.ff.PotentialCompiler(Provider()).compile(frame).evaluate(frame)[
+        0
+    ] == pytest.approx(4.5)
+
+
+def test_invalid_forcefield_hook_is_rejected_at_the_protocol_boundary():
+    class Invalid:
+        def __molpy_forcefield__(self):
+            return object()
+
+    with pytest.raises(TypeError, match="__molpy_forcefield__"):
+        mp.ff.PotentialCompiler(Invalid())
+
+
 def test_compile_returns_potentials():
     pots = mp.ff.PotentialCompiler(_bond_ff()).compile(_bonded_pair())
     assert isinstance(pots, mp.ff.potential.Potentials)

@@ -8,6 +8,8 @@
 //! Three vocabularies are submodules, as in Rust: `molpy.core.keys`,
 //! `molpy.core.schema` and `molpy.core.constants`.
 
+pub mod atom_map;
+pub mod atom_partition;
 pub mod block;
 pub mod bond_order;
 pub mod element;
@@ -26,6 +28,25 @@ pub mod trajectory;
 pub mod units;
 
 use pyo3::prelude::*;
+use pyo3::types::PyBool;
+
+fn integers<T>(values: &Bound<'_, PyAny>, name: &str) -> PyResult<Vec<T>>
+where
+    for<'a, 'py> T: FromPyObject<'a, 'py, Error = PyErr>,
+{
+    values
+        .try_iter()?
+        .map(|value| {
+            let value = value?;
+            if value.is_instance_of::<PyBool>() {
+                return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                    "{name} must be integers, got a boolean"
+                )));
+            }
+            value.extract()
+        })
+        .collect()
+}
 
 /// Register `molpy.core`: its classes, `BlockDtypeError`, `SelectError`, `UnitsError`, and
 /// the `keys` / `schema` / `constants` submodules (each base class before
@@ -45,6 +66,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     m.add_class::<simbox::PyCell>()?;
     m.add_class::<simbox::PyBox>()?;
+    m.add_class::<simbox::PyCovalentViolation>()?;
     m.add_class::<neighborlist::PyNeighborList>()?;
     m.add_class::<neighborlist::PyNeighbors>()?;
     m.add_class::<neighborlist::PyNeighborQuery>()?;
@@ -70,6 +92,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<element::PyElement>()?;
     m.add_class::<bond_order::PyBondOrder>()?;
     m.add_class::<bond_order::PyBondNumber>()?;
+    m.add_class::<atom_map::PyAtomMap>()?;
+    m.add_class::<atom_partition::PyAtomPartition>()?;
     m.add_class::<topology::PyTopology>()?;
     m.add_class::<molgraph::PyMolGraph>()?;
     m.add_class::<molgraph::PyAtomistic>()?;

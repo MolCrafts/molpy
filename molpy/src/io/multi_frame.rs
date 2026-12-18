@@ -431,7 +431,34 @@ frame_writer_class!(
 );
 
 #[pymethods]
+impl PyXyzReader {
+    /// Preserve the title as ``meta["comment"]`` and require a label
+    /// followed by three finite coordinates on every atom row.
+    ///
+    /// Args:
+    ///     enabled: Use plain XYZ when true. False restores automatic
+    ///         detection of extended XYZ.
+    fn set_plain(&mut self, enabled: bool) -> PyResult<()> {
+        self.reader()?.set_plain(enabled);
+        Ok(())
+    }
+}
+
+#[pymethods]
 impl PyLammpsDumpWriter {
+    /// Set the floating point format of the following snapshots.
+    ///
+    /// Args:
+    ///     enabled: Use enough digits to round-trip every finite value. False
+    ///         restores the default of six decimal places.
+    ///
+    /// Raises:
+    ///     ValueError: If the writer is closed.
+    fn set_lossless(&mut self, enabled: bool) -> PyResult<()> {
+        self.open()?.writer.set_lossless(enabled);
+        Ok(())
+    }
+
     /// Set the ``dump custom`` column line of the snapshots written after
     /// this call, e.g. ``["id", "element", "x", "y", "z"]``, in the order
     /// given; a name a frame's ``atoms`` block cannot supply raises on

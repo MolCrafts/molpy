@@ -64,61 +64,86 @@ mod aromaticity;
 mod bcc_bond_class;
 mod bond_order;
 mod bonds;
+mod connectivity;
 mod coordination;
 mod equivalence;
+mod features;
 mod hybridization;
 mod hydrogens;
 mod kekule;
+mod lewis;
 // Runs ByteFF's two SMARTS on the matcher below, so it needs `smiles` too.
 #[cfg(feature = "smiles")]
 mod linear_dihedrals;
+mod mapping;
 #[cfg(feature = "ff")]
 pub(crate) mod mmff_aromaticity;
 mod ring_class;
 mod rings;
 mod rotatable;
+mod scaffold;
 mod secondary_structure;
 // SMARTS matching compiles from the `io::smiles` parser, so it needs `smiles`.
 #[cfg(feature = "smiles")]
 pub mod smarts;
 mod stereo;
+mod stereo_geometry;
 mod subgraph;
 mod symmetry_classes;
 mod valence;
 
-pub use aromaticity::assign_aromaticity;
+pub use aromaticity::{assign_aromaticity, reassign_aromaticity};
 pub use bcc_bond_class::{BondOrderSource, assign_bcc_bond_types};
 pub use bond_order::{assign_bond_orders, perceive_bond_orders};
 pub use bonds::{
     BondPerception, BondRule, BoundaryPartners, FrameBonding, IMAGE_KEYS, PairWindow,
     PerceivedBonds, boundary_partners, with_boundary_partners,
 };
+pub use connectivity::{perceive_connectivity, perceive_connectivity_by_count};
 pub use coordination::{Polyhedron, coordination_polyhedra};
 pub use equivalence::{
     EquivalenceClasses, EquivalenceLevel, EquivalenceOptions, assign_equivalence_classes,
     perceive_equivalence_classes,
 };
-pub use hybridization::{Hybridization, perceive_conjugated_atoms, perceive_hybridizations};
+pub use features::{RingBasis, perceive_atom_features, perceive_bond_features};
+pub use hybridization::{
+    Hybridization, perceive_conjugated_atoms, perceive_conjugated_bonds, perceive_hybridizations,
+};
+#[cfg(feature = "smiles")]
 pub(crate) use hydrogens::implicitize_hydrogens;
 pub use hydrogens::{add_hydrogens, remove_hydrogens};
 pub use kekule::assign_kekule_bond_orders;
+pub use lewis::assign_lewis_structure;
 #[cfg(feature = "smiles")]
 pub use linear_dihedrals::perceive_linear_dihedrals;
+#[cfg(feature = "smiles")]
+pub(crate) use mapping::interchangeable;
+pub use mapping::{perceive_atom_mappings, perceive_atom_orbits};
 pub use ring_class::{
     AntechamberRingMembership, AntechamberRingSummary, RingClasses, perceive_ring_classes,
 };
 pub use rings::{
-    RingSet, SMALL_RING_SIZE, assign_rings, assign_small_rings, perceive_rings, small_ring_closure,
+    RingSet, SMALL_RING_SIZE, assign_rings, assign_small_rings, perceive_relevant_rings,
+    perceive_rings, small_ring_closure,
 };
 pub use rotatable::{
     RotatableBond, UnknownBondPolicy, assign_rotatable_bonds, downstream_atoms,
     perceive_rotatable_bonds,
 };
+pub use scaffold::{ScaffoldSignature, perceive_scaffold, perceive_scaffold_signature};
 pub use secondary_structure::{Backbone, SecondaryStructure, dssp, zhang_skolnick};
 pub use stereo::{
     BondStereo, TetrahedralStereo, assign_stereo, chiral_volume, perceive_bond_stereo,
     perceive_chiral_centers, perceive_tetrahedral_stereo,
 };
+#[cfg(feature = "conformer")]
+pub(crate) use stereo_geometry::StereoGeometry;
+pub use stereo_geometry::{validate_stereo, validate_stereo_positions};
 pub use subgraph::SubgraphMatcher;
-pub use symmetry_classes::{assign_symmetry_classes, perceive_symmetry_classes};
-pub use valence::{n_hydrogens, n_implicit_hydrogens};
+pub use symmetry_classes::{
+    assign_symmetry_classes, perceive_chemical_classes, perceive_symmetry_classes,
+    perceive_symmetry_ranks,
+};
+pub use valence::{
+    n_hydrogens, n_implicit_hydrogens, perceive_explicit_valences, perceive_valence_deficits,
+};

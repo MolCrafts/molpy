@@ -1,19 +1,13 @@
 # Packing Systems into a Box
 
-Fill a simulation cell with hundreds of molecules under geometric restraints —
-from Python, through **[molpack](https://docs.molcrafts.org/molpack/)**
-(`pip install molcrafts-molpack`).
+For a periodic orthorhombic liquid with a common atom separation, use
+[`mp.builder.RigidPacker`](../api/pack.md#periodic-rigid-molecules).
+A frame supplies the box, coordinates and molecule identities. Each molecule
+moves as a rigid body and the returned coordinates preserve atom order.
 
-!!! note "Prerequisites"
-    Packing uses **molpack**, not an external Packmol binary. Install the
-    wheel and import it:
-
-    ```bash
-    pip install molcrafts-molpack
-    ```
-
-    molpack speaks the same `Frame` as molpy, so packed systems drop
-    straight into typify / export / engine workflows.
+The examples below use [molpack](https://docs.molcrafts.org/molpack/)
+for additional geometric restraints. Install it with
+`pip install molcrafts-molpack`. It shares the same `Frame` type.
 
 ## What packing solves
 

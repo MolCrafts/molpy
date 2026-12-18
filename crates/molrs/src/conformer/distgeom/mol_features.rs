@@ -39,6 +39,8 @@ pub struct PerceivedAtom {
 /// DgFeatures view of a molecule: index-aligned atoms, neighbour lists, bond
 /// orders, ring info, and aromatic bond flags.
 pub struct DgFeatures {
+    /// Explicit stereochemical references in the same atom row space.
+    pub stereo: crate::perceive::StereoGeometry,
     pub atom_ids: Vec<NodeId>,
     pub atoms: Vec<PerceivedAtom>,
     /// `adj[i]` = sorted neighbour indices of atom `i`.
@@ -201,6 +203,7 @@ pub fn perceive_dg_features(mol: &Atomistic) -> Result<DgFeatures, MolRsError> {
     }
 
     Ok(DgFeatures {
+        stereo: crate::perceive::StereoGeometry::from_graph(mol)?,
         atom_ids,
         atoms,
         adj,

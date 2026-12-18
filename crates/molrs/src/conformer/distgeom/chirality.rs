@@ -8,12 +8,9 @@
 //!     `getExperimentalTorsions`
 //!     (`$RDBASE/Code/GraphMol/ForceFieldHelpers/CrystalFF/TorsionPreferences.cpp`).
 //!
-//! `molrs::core::MolGraph` does not carry an RDKit-style `ChiralTag`. For a
-//! stereocentre we therefore take the **sign of the signed tetrahedral volume
-//! of the supplied 3D coordinates** as the chirality reference: this is what
-//! actually distinguishes R from S, and is the quantity the downstream
-//! embedder constrains. When the molecule has no coordinates the sign is left
-//! `Unknown` and only the volume magnitude bounds are emitted.
+//! Explicit CW or CCW describes the bond-neighbor order, including a
+//! possible implicit hydrogen. For an unlabelled centre an existing 3D
+//! geometry can still provide the sign in sorted row order.
 
 use crate::op::vec3::{cross, dot, sub};
 use molrs::core::Atomistic;
@@ -45,8 +42,20 @@ pub struct ChiralConstraint {
     pub volume_lower: f64,
     /// Upper volume bound (signed).
     pub volume_upper: f64,
-    /// Sign derived from 3D coordinates (or `Unknown`).
+    /// Signed reference from a descriptor or the input geometry.
     pub sign: ChiralSign,
+}
+
+impl ChiralConstraint {
+    /// An unlabelled tetrahedron can satisfy either hand. Choose the nearer
+    /// interval for the current iterate so atom numbering cannot select one.
+    pub(in crate::conformer) fn signed_bounds(&self, volume: f64) -> (f64, f64) {
+        if self.sign == ChiralSign::Unknown && volume < 0.0 {
+            (-self.volume_upper, -self.volume_lower)
+        } else {
+            (self.volume_lower, self.volume_upper)
+        }
+    }
 }
 
 /// An improper (out-of-plane) constraint for a planar sp2 centre with three
@@ -72,8 +81,7 @@ fn signed_volume(p0: [f64; 3], p1: [f64; 3], p2: [f64; 3], p3: [f64; 3]) -> f64 
 }
 
 impl DgFeatures {
-    /// Chiral constraints (RDKit `findChiralSets`, restricted to tetrahedral
-    /// C/N centres), using the input 3D coordinates to fix the volume sign.
+    /// Tetrahedral volume constraints from descriptors and starting positions.
     pub fn chiral_constraints(&self, mol: &Atomistic) -> Vec<ChiralConstraint> {
         chiral_constraints(mol, self)
     }
@@ -88,6 +96,24 @@ impl DgFeatures {
 fn chiral_constraints(mol: &Atomistic, p: &DgFeatures) -> Vec<ChiralConstraint> {
     let mut out = Vec::new();
     for (i, atom) in p.atoms.iter().enumerate() {
+        if let Some((neighbors, clockwise)) = p.stereo.tetrahedron(i) {
+            // A virtual first site (H or lone pair) lies on the same side of
+            // the other three sites as the centre. Its proxy encloses less volume.
+            let minimum = if neighbors.contains(&i) { 2.0 } else { 5.0 };
+            let (volume_lower, volume_upper, sign) = if clockwise {
+                (-100.0, -minimum, ChiralSign::Negative)
+            } else {
+                (minimum, 100.0, ChiralSign::Positive)
+            };
+            out.push(ChiralConstraint {
+                center: i,
+                neighbors,
+                volume_lower,
+                volume_upper,
+                sign,
+            });
+            continue;
+        }
         let z = atom.z;
         if z == 1 {
             continue;

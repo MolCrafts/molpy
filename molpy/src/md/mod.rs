@@ -2,7 +2,7 @@
 //! it mounts. Potentials stay in `molpy.ff.potential`; a Python one is mounted
 //! as a [`BoundPotential`] through [`PythonPotential`].
 
-use crate::array::ArrayArg2;
+use crate::array::{ArrayArg1, ArrayArg2};
 use crate::core::frame::PyFrame;
 use crate::core::neighborlist::PyNeighborList;
 use crate::error::{ffi_error_to_pyerr, units_error};
@@ -394,6 +394,32 @@ impl PyMaxwellBoltzmann {
     #[getter]
     fn units(&self) -> &'static str {
         self.inner.units().name()
+    }
+
+    /// Sample rigid-body velocities at the configured temperature.
+    ///
+    /// Args:
+    ///     pos: Whole, unwrapped positions with shape (N, 3).
+    ///     mass: Positive per-atom masses in the selected units.
+    ///     mol_id: Unsigned 64-bit molecule label for each atom.
+    ///
+    /// Returns:
+    ///     A float64 (N, 3) array in the selected velocity units.
+    ///
+    /// Raises:
+    ///     ValueError: Invalid inputs or a body of coincident atoms.
+    fn rigid_velocities<'py>(
+        &self,
+        py: Python<'py>,
+        pos: ArrayArg2<'_, f64>,
+        mass: Bound<'_, PyAny>,
+        mol_id: ArrayArg1<'_, u64>,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let vel = self
+            .inner
+            .rigid_velocities(pos.as_array(), mass_from(&mass)?.view(), mol_id.as_array())
+            .map_err(md_err)?;
+        Ok(vel.into_pyarray(py))
     }
 
     fn velocities<'py>(

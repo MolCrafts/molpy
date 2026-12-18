@@ -25,6 +25,48 @@ impl Rigid {
         rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
         translation: [0.0, 0.0, 0.0],
     };
+
+    /// Apply this rigid motion to each point, in input order.
+    ///
+    /// The batched transform uses fused multiply-adds in x, y, z order
+    /// and adds the translation last for reproducible Cartesian records.
+    ///
+    /// # Errors
+    ///
+    /// Rejects reflections, non-orthogonal rotations (tolerance 1e-10 on
+    /// row inner products and determinant), non-finite shifts or coordinates.
+    pub fn transform_points(&self, points: &[Vec3]) -> Result<Vec<Vec3>, &'static str> {
+        let r = &self.rotation;
+        let tol = 1e-10;
+        if !r.iter().flatten().all(|x| x.is_finite())
+            || (crate::op::det3(r) - 1.).abs() > tol
+            || (0..3).any(|i| {
+                (0..=i).any(|j| {
+                    let expected = if i == j { 1. } else { 0. };
+                    (dot(r[i], r[j]) - expected).abs() > tol
+                })
+            })
+        {
+            return Err("expected a finite proper rotation");
+        }
+        if !self.translation.iter().all(|x| x.is_finite()) {
+            return Err("translation must be finite");
+        }
+        points
+            .iter()
+            .map(|&[x, y, z]| {
+                let q: Vec3 = std::array::from_fn(|i| {
+                    let [a, b, c] = r[i];
+                    c.mul_add(z, b.mul_add(y, a * x)) + self.translation[i]
+                });
+                if q.iter().all(|x| x.is_finite()) {
+                    Ok(q)
+                } else {
+                    Err("transformed coordinates must be finite")
+                }
+            })
+            .collect()
+    }
 }
 
 /// `m · v`.
@@ -39,25 +81,76 @@ pub fn transform_point(rigid: &Rigid, point: Vec3) -> Vec3 {
     add(mat_vec(&rigid.rotation, point), rigid.translation)
 }
 
+/// Reflect points across the plane through `origin` perpendicular to `normal`.
+///
+/// The normal can have any finite, nonzero length. Its sign does not change
+/// the reflection. Coordinates stay in input order. Reflection reverses
+/// handedness while preserving distances within the reflected set.
+///
+/// ```
+/// use molrs::op::reflect_points;
+/// let points = [[2., 4., 1.], [-1., 3., 2.]];
+/// let image = reflect_points(&points, [0., 2., 0.], [0., 3., 0.]).unwrap();
+/// assert_eq!(image, [[2., 2., 1.], [-1., 3., 2.]]);
+/// ```
+///
+/// # Errors
+///
+/// Rejects a zero or non-finite normal, a non-finite origin or coordinates,
+/// and reflections with a non-finite projection or result.
+pub fn reflect_points(
+    points: &[Vec3],
+    normal: Vec3,
+    origin: Vec3,
+) -> Result<Vec<Vec3>, &'static str> {
+    let n = direction(normal).ok_or("plane normal must be finite and nonzero")?;
+    if !origin.iter().all(|v| v.is_finite()) {
+        return Err("plane origin must be finite");
+    }
+    points
+        .iter()
+        .map(|&p| {
+            let height = dot(sub(p, origin), n);
+            let image: Vec3 = std::array::from_fn(|i| (-2. * n[i]).mul_add(height, p[i]));
+            if image.iter().all(|x| x.is_finite()) {
+                Ok(image)
+            } else {
+                Err("reflection requires finite coordinates and result")
+            }
+        })
+        .collect()
+}
+
+// Directions carry no length scale. Squaring small or large components
+// can erase a direction or overflow. Rescale only outside the normal range
+// so the common path keeps its rounding and costs one square root.
+pub(crate) fn direction<const N: usize>(v: [F; N]) -> Option<[F; N]> {
+    let squared: F = v.iter().map(|x| x * x).sum();
+    if squared.is_normal() {
+        let length = squared.sqrt();
+        return Some(v.map(|x| x / length));
+    }
+    let max = v.iter().map(|x| x.abs()).fold(0.0, F::max);
+    if max == 0.0 || !max.is_finite() || squared.is_nan() {
+        return None;
+    }
+    let scaled = v.map(|x| x / max);
+    let length = scaled.iter().map(|x| x * x).sum::<F>().sqrt();
+    Some(scaled.map(|x| x / length))
+}
+
 /// The rotation by `angle` radians (right-handed) about `axis`, by Rodrigues'
 /// formula `R = cos θ I + sin θ [k]ₓ + (1 − cos θ) k kᵀ` with `θ = angle`,
 /// `k` the unit axis and `[k]ₓ` the cross-product matrix of `k`
 /// (`[k]ₓ v = k × v`).
 ///
-/// Only the direction of `axis` matters, never its length, so any finite
-/// nonzero axis is accepted however short it is: it is divided by its own
-/// norm, and [`MIN_DIRECTION_LENGTH`](crate::op::vec3::MIN_DIRECTION_LENGTH)
-/// (a bound on *displacements*) does not apply. `None` only when `axis` is
-/// zero, has a non-finite component, or its squared length overflows or
-/// underflows to zero.
+/// Any finite nonzero axis is accepted regardless of its length. Returns
+/// `None` for a zero axis or a non-finite component or angle.
 pub fn axis_angle(axis: Vec3, angle: F) -> Option<Mat3> {
-    let norm_sq = dot(axis, axis);
-    // NaN fails the comparison, so a NaN component is rejected too.
-    if !(norm_sq.is_finite() && norm_sq > 0.0) {
+    if !angle.is_finite() {
         return None;
     }
-    let len = norm_sq.sqrt();
-    let k = [axis[0] / len, axis[1] / len, axis[2] / len];
+    let k = direction(axis)?;
     let (s, c) = angle.sin_cos();
     let t = 1.0 - c;
     Some([
@@ -77,6 +170,17 @@ pub fn axis_angle(axis: Vec3, angle: F) -> Option<Mat3> {
             c + t * k[2] * k[2],
         ],
     ])
+}
+
+/// Proper rotation whose axis is the direction of `vector` and whose
+/// right-handed angle is its length in radians. The zero vector represents
+/// the identity. Returns `None` if the angle is not finite.
+pub fn rotvec_to_matrix(vector: Vec3) -> Option<Mat3> {
+    if vector == [0.; 3] {
+        return Some(Rigid::IDENTITY.rotation);
+    }
+    let [x, y, z] = vector;
+    axis_angle(vector, x.hypot(y).hypot(z))
 }
 
 /// The motion that rotates by `rotation` about the fixed point `center`:
@@ -184,6 +288,71 @@ pub fn orthonormal_frame(primary: Vec3, secondary: Vec3) -> Option<Mat3> {
     ])
 }
 
+/// All radial frames of points relative to an origin, in input order.
+/// Each longest vector defines a z axis. Each longest projection onto its
+/// normal plane defines an x axis. Include both signs of y, right-handed
+/// first, with axes as columns. For a line use the projection of the
+/// least aligned Cartesian axis, breaking ties in x, y, z order.
+///
+/// Lengths within `atol + rtol * maximum` of a maximum tie. A maximum
+/// at or below `atol` has no direction. `atol` is in the coordinate unit.
+///
+/// # Errors
+///
+/// Non-finite vectors or lengths, no radial direction, an unresolved
+/// transverse direction, a negative or non-finite absolute tolerance,
+/// or a relative tolerance outside [0, 1).
+pub fn radial_frames(points: &[Vec3], atol: F, rtol: F) -> Result<Vec<Mat3>, &'static str> {
+    if !atol.is_finite() || atol < 0. || !(0.0..1.).contains(&rtol) {
+        return Err("invalid radial frame tolerance");
+    }
+    let longest = |vectors: &[Vec3]| -> Result<Vec<Vec3>, &'static str> {
+        let mut peak: F = 0.;
+        for &v in vectors {
+            let r = norm(v);
+            if !r.is_finite() {
+                return Err("expected finite radial lengths");
+            }
+            peak = peak.max(r);
+        }
+        let mut axes = Vec::new();
+        if peak > atol {
+            for &v in vectors {
+                let r = norm(v);
+                if r > 0. && peak - r <= atol + rtol * peak {
+                    axes.push(v.map(|x| x / r));
+                }
+            }
+        }
+        Ok(axes)
+    };
+    let mut frames = Vec::new();
+    for z in longest(points)? {
+        let projected: Vec<_> = points
+            .iter()
+            .map(|&p| sub(p, scale(z, dot(p, z))))
+            .collect();
+        let transverse = longest(&projected)?;
+        let mut pair = |y: Vec3| {
+            let x = cross(y, z);
+            for sign in [1., -1.] {
+                frames.push(std::array::from_fn(|i| [x[i], sign * y[i], z[i]]));
+            }
+        };
+        if transverse.is_empty() {
+            pair(perpendicular(z).ok_or("invalid radial axis")?);
+        } else {
+            for x in transverse {
+                pair(direction(cross(z, x)).ok_or("unresolved transverse axis")?);
+            }
+        }
+    }
+    if frames.is_empty() {
+        return Err("reference geometry has no axis");
+    }
+    Ok(frames)
+}
+
 /// The motion `outer ∘ inner`: apply `inner`, then `outer`.
 ///
 /// `R = R_o R_i`, `t = R_o t_i + t_o`, so `transform_point(compose_rigid(o, i), p)` equals
@@ -288,11 +457,12 @@ pub fn rotate_by_quat(q: Quat, v: Vec3) -> Vec3 {
 }
 
 /// The proper rotation matrix of `q`, which is normalised first (so any
-/// non-zero multiple of a unit quaternion gives the same matrix; a zero `q`
-/// gives NaN entries).
+/// finite non-zero multiple of a unit quaternion gives the same matrix).
+/// A zero or non-finite quaternion gives NaN entries.
 pub fn quat_to_matrix(q: Quat) -> Mat3 {
-    let n = quat_norm(q);
-    let (w, x, y, z) = (q[0] / n, q[1] / n, q[2] / n, q[3] / n);
+    let Some([w, x, y, z]) = direction(q) else {
+        return [[F::NAN; 3]; 3];
+    };
     [
         [
             1.0 - 2.0 * (y * y + z * z),
@@ -319,6 +489,81 @@ mod tests {
     use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
     const TOL: F = 1e-12;
+
+    #[test]
+    fn radial_anchors_cover_ties_mirrors_and_linear_axes() {
+        let x = [[0., 0., 3.], [1., 1., 0.], [-1., -1., 0.]];
+        let frames = radial_frames(&x, 1e-10, 1e-10).unwrap();
+        assert_eq!(frames.len(), 4);
+        for (i, m) in frames.iter().enumerate() {
+            let a = m.map(|r| r[0]);
+            let b = m.map(|r| r[1]);
+            let z = m.map(|r| r[2]);
+            assert_eq!(z, [0., 0., 1.]);
+            assert!((dot(cross(a, b), z) - if i % 2 == 0 { 1. } else { -1. }).abs() < 1e-14);
+            assert_eq!(a[0].is_sign_positive(), i < 2);
+        }
+        let line = radial_frames(&x[..1], 0., 0.).unwrap();
+        assert_eq!(line.len(), 2);
+        assert_eq!(line[0], [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
+        assert!(radial_frames(&[], 0., 0.).is_err());
+        for bad in [F::MAX, F::NAN, F::INFINITY, 0.] {
+            assert!(radial_frames(&[[bad; 3]], 1e-10, 1e-10).is_err());
+        }
+        assert!(radial_frames(&x, 0., -1.).is_err());
+        assert!(radial_frames(&x, F::NAN, 0.).is_err());
+    }
+
+    #[test]
+    fn reflection_is_an_involution_through_an_offset_plane() {
+        // Plane x + y = 4. Points in that plane stay fixed.
+        let p = [[1., 0., -1.], [2., 2., 9.], [2., 4., 3.]];
+        let origin = [1., 3., -5.];
+        for k in [1., -1e-250, 1e250] {
+            let n = [k, k, 0.];
+            let q = reflect_points(&p, n, origin).unwrap();
+            assert_vec_close(q[0], [4., 3., -1.]);
+            assert_vec_close(q[1], p[1]);
+            assert_vec_close(q[2], [0., 2., 3.]);
+            let back = reflect_points(&q, n, origin).unwrap();
+            for (a, b) in back.into_iter().zip(p) {
+                assert_vec_close(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn reflection_rejects_undefined_planes_and_invalid_coordinates() {
+        let x = [1., 0., 0.];
+        for bad in [0., F::NAN, F::INFINITY] {
+            assert!(reflect_points(&[], [bad, 0., 0.], x).is_err());
+        }
+        assert!(reflect_points(&[], x, [F::NAN; 3]).is_err());
+        assert!(reflect_points(&[[0., 0., F::NAN]], x, x).is_err());
+        assert!(reflect_points(&[[0.; 3]], x, [F::MAX; 3]).is_err());
+        assert_eq!(
+            reflect_points(&[[F::MAX, 0., 0.]], x, [0.; 3]).unwrap()[0],
+            [-F::MAX, 0., 0.]
+        );
+    }
+
+    #[test]
+    fn point_rows_use_fused_products_before_the_final_translation() {
+        let motion = Rigid {
+            rotation: [[0.6, -0.8, 0.], [0.8, 0.6, 0.], [0., 0., 1.]],
+            translation: [0., 0., 0.5],
+        };
+        // Binary64 stores 4 * 0.6 - 3 * 0.8 exactly one epsilon below zero.
+        // Rounding both products before adding would double that residual.
+        let q = motion.transform_points(&[[4., 3., 0.]]).unwrap();
+        assert_eq!(q[0], [-F::EPSILON, 5., 0.5]);
+        assert!(motion.transform_points(&[[F::NAN, 0., 0.]]).is_err());
+        let bad = Rigid {
+            translation: [F::INFINITY; 3],
+            ..motion
+        };
+        assert!(bad.transform_points(&[]).is_err());
+    }
 
     /// Quarter turn about +z: x̂ → ŷ, ŷ → −x̂.
     const RZ90: Mat3 = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
@@ -552,6 +797,49 @@ mod tests {
     fn quat_to_matrix_half_turn_about_y() {
         let r = quat_to_matrix([0.0, 0.0, 1.0, 0.0]);
         assert_mat_close(r, [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]);
+    }
+
+    #[test]
+    fn rotation_vector_length_is_the_angle() {
+        assert_eq!(rotvec_to_matrix([0.; 3]), Some(Rigid::IDENTITY.rotation));
+        assert_mat_close(rotvec_to_matrix([0., 0., FRAC_PI_2]).unwrap(), RZ90);
+        assert_mat_close(
+            rotvec_to_matrix([1., -2., -2.]).unwrap(),
+            axis_angle([1., -2., -2.], 3.).unwrap(),
+        );
+        assert!(rotvec_to_matrix([F::NAN, 0., 0.]).is_none());
+        assert!(rotvec_to_matrix([F::MAX, F::MAX, 0.]).is_none());
+    }
+
+    #[test]
+    fn rotation_is_independent_of_extreme_finite_scales() {
+        for t in [F::from_bits(1), 1e-200, -1e200, -F::MAX] {
+            assert_mat_close(quat_to_matrix([t, 0., 0., t]), RZ90);
+            assert_mat_close(
+                axis_angle([0., 0., t], FRAC_PI_2.copysign(t)).unwrap(),
+                RZ90,
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_quaternions_and_axes_have_no_rotation() {
+        for t in [0., F::INFINITY, F::NAN] {
+            assert!(
+                quat_to_matrix([t, 0., 0., 0.])
+                    .iter()
+                    .flatten()
+                    .all(|x| x.is_nan())
+            );
+            assert!(axis_angle([0., t, 0.], 1.).is_none());
+        }
+    }
+
+    #[test]
+    fn axis_angle_rejects_nonfinite_angle() {
+        for angle in [F::NAN, F::INFINITY] {
+            assert!(axis_angle([0., 1., 0.], angle).is_none());
+        }
     }
 
     #[test]

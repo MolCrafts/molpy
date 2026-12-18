@@ -298,8 +298,24 @@ impl PyConformer {
     }
 }
 
+/// Rigidly rotate the k side about bond j → k by an angle in radians.
+/// Indices are zero-based atom rows. Ring bonds cannot be rotated.
+#[pyfunction]
+fn rotate_bond(mol: &mut PyAtomistic, j: usize, k: usize, angle: f64) -> PyResult<()> {
+    molrs::conformer::rotate_bond(mol.core_mut(), j, k, angle).map_err(molrs_error_to_pyerr)
+}
+
+/// Set the signed dihedral of four consecutive atom rows in radians,
+/// rotating the component on the third atom's side in place.
+#[pyfunction]
+fn set_dihedral(mol: &mut PyAtomistic, rows: [usize; 4], angle: f64) -> PyResult<()> {
+    molrs::conformer::set_dihedral(mol.core_mut(), rows, angle).map_err(molrs_error_to_pyerr)
+}
+
 /// Register `molpy.conformer`.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    crate::add_function(m, "molpy.conformer", wrap_pyfunction!(rotate_bond, m)?)?;
+    crate::add_function(m, "molpy.conformer", wrap_pyfunction!(set_dihedral, m)?)?;
     m.add_class::<PyConformer>()?;
     m.add_class::<PyConformerReport>()?;
     m.add_class::<PyConformerStageReport>()?;

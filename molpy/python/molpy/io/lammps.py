@@ -11,6 +11,11 @@ snapshot (:func:`~molpy.io.read_lammps_dump`,
 :func:`~molpy.io.write_lammps_bond_react_system`) and logs
 (:func:`~molpy.io.read_lammps_log`).
 
+The Tinker classes write electrostatic parameter files and edit local
+moments for LAMMPS's AMOEBA package. A :class:`TinkerPrm` uses one type per
+class and one :class:`TinkerMultipole` per type. :class:`TinkerMultipoles`
+edits only the five-line records in an existing file.
+
 This module holds the family's classes: :class:`LammpsDumpReader` /
 :class:`LammpsDumpWriter`, every snapshot of a dump;
 :class:`LammpsForcefieldReader` / :class:`LammpsForcefieldWriter`, the
@@ -38,6 +43,8 @@ from __future__ import annotations
 
 from molpy._core import (
     BondReactTemplate,
+    LammpsAtomSet,
+    LammpsChargeEditor,
     LammpsCpuUse,
     LammpsDumpReader,
     LammpsDumpWriter,
@@ -51,12 +58,17 @@ from molpy._core import (
     LammpsMemoryUsage,
     LammpsMinimization,
     LammpsNeighborStatistics,
+    LammpsPairTable,
+    LammpsPairTables,
     LammpsPerformance,
     LammpsRun,
     LammpsThermo,
     LammpsTimingBreakdown,
     LammpsTimingRow,
     LammpsWarning,
+    TinkerMultipole,
+    TinkerMultipoles,
+    TinkerPrm,
     infer_lammps_atom_style,
     is_lammps_log,
 )
@@ -158,6 +170,8 @@ def _thermo_records(parsed: LammpsLog, source: str) -> Iterator[dict[str, Any]]:
 
 __all__ = [
     "BondReactTemplate",
+    "LammpsAtomSet",
+    "LammpsChargeEditor",
     "LammpsCpuUse",
     "LammpsDumpReader",
     "LammpsDumpWriter",
@@ -171,12 +185,17 @@ __all__ = [
     "LammpsMemoryUsage",
     "LammpsMinimization",
     "LammpsNeighborStatistics",
+    "LammpsPairTable",
+    "LammpsPairTables",
     "LammpsPerformance",
     "LammpsRun",
     "LammpsThermo",
     "LammpsTimingBreakdown",
     "LammpsTimingRow",
     "LammpsWarning",
+    "TinkerMultipole",
+    "TinkerMultipoles",
+    "TinkerPrm",
     "infer_lammps_atom_style",
     "is_lammps_log",
     "LammpsLogMetricReader",

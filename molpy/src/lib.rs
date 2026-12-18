@@ -44,6 +44,7 @@ use pyo3::prelude::*;
 mod array;
 mod error;
 mod pickle;
+mod protocol;
 
 mod builder;
 mod compute;

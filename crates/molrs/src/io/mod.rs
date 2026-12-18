@@ -151,10 +151,13 @@ pub use lammps::molecule::{
     read_lammps_molecule, read_lammps_molecule_json, write_lammps_molecule,
     write_lammps_molecule_json,
 };
+#[cfg(feature = "ff")]
+pub use lammps::write_lammps_inputs;
 pub use mol2::codec::{read_mol2, write_mol2};
 pub use openmm_state_data::read_openmm_state_data;
 pub use pdb::codec::{read_pdb, write_pdb};
 pub use sdf::codec::read_sdf;
+pub use sdf::write::write_sdf;
 pub use stl::read_stl;
 pub use trr::codec::{read_trr, write_trr};
 pub use vasp::chgcar::read_chgcar;

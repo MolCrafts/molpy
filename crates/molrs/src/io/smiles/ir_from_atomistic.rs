@@ -33,12 +33,37 @@ fn ir_from_atomistic(mol: &Atomistic, opts: &SmilesEmitOptions) -> Result<Smiles
         return Err(emit_err("empty molecule"));
     }
 
-    let skip_h = matches!(
-        opts.hydrogens,
-        HydrogenEmit::OrganicSubset | HydrogenEmit::AsStored
-    ) && opts.hydrogens != HydrogenEmit::ExplicitAll;
-
-    let include_h_atoms = matches!(opts.hydrogens, HydrogenEmit::ExplicitAll);
+    let include_h_atoms = opts.hydrogens == HydrogenEmit::ExplicitAll;
+    // Compute one traversal order for the entire emission, including
+    // component ties, branch order, ring digits and alkene directions.
+    let order = if opts.canonical {
+        crate::core::graph_hash::labeled_order(mol, opts.aromatic == AromaticEmit::AsMarked, |id| {
+            let a = mol.get_atom(id).expect("a live atom");
+            [
+                a.get_int(molrs::core::keys::ATOM_MAP).unwrap_or(0) as u64,
+                a.get_int(ISOTOPE).unwrap_or(0) as u64,
+                // Forced brackets turn a missing count into the valence
+                // model's count, including zero. Rank by the value we
+                // actually emit so reading it back preserves the order.
+                if include_h_atoms
+                    || !opts.organic_subset
+                    || a.get_int(molrs::core::keys::ATOM_MAP)
+                        .is_some_and(|n| n != 0)
+                {
+                    u64::from(crate::perceive::n_implicit_hydrogens(mol, id).unwrap_or(0)) + 1
+                } else {
+                    a.get_int(H_COUNT).map_or(0, |n| n as u64 + 1)
+                },
+            ]
+        })
+    } else {
+        mol.atom_ids().collect()
+    };
+    let rank: HashMap<NodeId, usize> = order
+        .into_iter()
+        .enumerate()
+        .map(|(i, id)| (id, i))
+        .collect();
 
     let mut components = connected_components(mol, include_h_atoms);
     if components.is_empty() {
@@ -59,7 +84,8 @@ fn ir_from_atomistic(mol: &Atomistic, opts: &SmilesEmitOptions) -> Result<Smiles
                     })
                     .collect::<Result<Vec<_>, SmilesError>>()?;
                 labels.sort_unstable();
-                Ok(((comp.len(), labels), comp))
+                let first = comp.iter().map(|id| rank[id]).min();
+                Ok(((comp.len(), labels, first), comp))
             })
             .collect::<Result<Vec<_>, SmilesError>>()?;
         keyed.sort_by(|a, b| a.0.cmp(&b.0));
@@ -86,11 +112,12 @@ fn ir_from_atomistic(mol: &Atomistic, opts: &SmilesEmitOptions) -> Result<Smiles
         MultiComponentEmit::JoinDot | MultiComponentEmit::ErrorIfMultiple => {}
     }
 
+    let plan = slash_forward(mol, opts, &rank)?;
     let mut chains = Vec::with_capacity(components.len());
     for comp in &components {
-        let root = choose_root(mol, comp, opts)?;
-        let chain = emit_component(mol, comp, root, opts, include_h_atoms, skip_h)?;
-        chains.push(chain);
+        let root = choose_root(mol, comp, opts, &rank)?;
+        let tree = build_tree(mol, comp, root, opts, &rank, &plan)?;
+        chains.push(build_chain_from(mol, root, &tree, opts, &plan)?);
     }
 
     Ok(SmilesIr {
@@ -151,7 +178,31 @@ fn is_bare_protium(mol: &Atomistic, id: NodeId) -> bool {
     let Ok(atom) = mol.get_atom(id) else {
         return false;
     };
-    atom.atomic_number() == Some(Element::H.z())
+    if atom.atomic_number() != Some(Element::H.z()) {
+        return false;
+    }
+    let mut adjacent = mol.neighbors(id, NeighborKinds::BONDS);
+    let Some((parent, bond)) = adjacent.next() else {
+        return false;
+    };
+    // An imine hydrogen can be the only site available for writing the
+    // geometry of its double bond. Folding it into [NH] loses that mark.
+    if mol
+        .get_bond(bond)
+        .is_ok_and(|b| matches!(b.props.get_str(STEREO), Some("up" | "down")))
+        || mol
+            .neighbors(parent, NeighborKinds::BONDS)
+            .any(|(partner, bid)| {
+                mol.get_bond(bid)
+                    .is_ok_and(|b| matches!(b.props.get_str(STEREO), Some("E" | "Z")))
+                    && priority_substituent(mol, &other_neighbors(mol, parent, partner)) == Some(id)
+            })
+    {
+        return false;
+    }
+    adjacent.next().is_none()
+        && !is_hydrogen(mol, parent)
+        && mol.bond_type(bond).ok() == Some(BondOrder::Single)
         && atom.formal_charge() == 0
         && atom.get_int(ISOTOPE).is_none_or(|n| n == 0)
         && atom
@@ -204,6 +255,7 @@ fn choose_root(
     mol: &Atomistic,
     comp: &[NodeId],
     opts: &SmilesEmitOptions,
+    rank: &HashMap<NodeId, usize>,
 ) -> Result<NodeId, SmilesError> {
     if let Some(r) = opts.root {
         if comp.contains(&r) {
@@ -211,20 +263,9 @@ fn choose_root(
         }
         return Err(emit_err("root atom not in component"));
     }
-    if opts.canonical {
-        let order = mol.canonical_order();
-        for id in order {
-            if comp.contains(&id) && !is_hydrogen(mol, id) {
-                return Ok(id);
-            }
-        }
-    }
-    // Prefer non-H, lowest handle order in component.
-    let mut ids = comp.to_vec();
-    ids.sort_by_key(|id| u64::from(*id));
-    ids.into_iter()
-        .find(|&id| !is_hydrogen(mol, id))
-        .or_else(|| comp.first().copied())
+    comp.iter()
+        .copied()
+        .min_by_key(|id| (is_hydrogen(mol, *id), rank[id]))
         .ok_or_else(|| emit_err("empty component"))
 }
 
@@ -237,28 +278,15 @@ struct Tree {
     rings: HashMap<NodeId, Vec<(u16, Option<BondKind>)>>,
 }
 
-fn emit_component(
-    mol: &Atomistic,
-    comp: &[NodeId],
-    root: NodeId,
-    opts: &SmilesEmitOptions,
-    include_h: bool,
-    _skip_h_implicit: bool,
-) -> Result<Chain, SmilesError> {
-    let comp_set: HashSet<NodeId> = comp.iter().copied().collect();
-    let plan = slash_forward(mol, opts);
-    let tree = build_tree(mol, &comp_set, root, opts, include_h, &plan)?;
-    build_chain_from(mol, root, &tree, opts, &plan)
-}
-
 fn build_tree(
     mol: &Atomistic,
-    comp: &HashSet<NodeId>,
+    component: &[NodeId],
     root: NodeId,
     opts: &SmilesEmitOptions,
-    include_h: bool,
+    rank: &HashMap<NodeId, usize>,
     plan: &HashMap<RelationId, bool>,
 ) -> Result<Tree, SmilesError> {
+    let comp: HashSet<_> = component.iter().copied().collect();
     let mut tree = Tree::default();
     let mut parent_edge: HashMap<NodeId, NodeId> = HashMap::new();
     let mut stack = vec![root];
@@ -274,17 +302,8 @@ fn build_tree(
             .neighbors(cur, NeighborKinds::BONDS)
             .map(|(nb, _)| nb)
             .filter(|nb| comp.contains(nb))
-            .filter(|nb| include_h || !is_bare_protium(mol, *nb))
             .collect();
-
-        if opts.canonical {
-            let order = mol.canonical_order();
-            let rank: HashMap<NodeId, usize> =
-                order.iter().enumerate().map(|(i, id)| (*id, i)).collect();
-            nbs.sort_by_key(|id| rank.get(id).copied().unwrap_or(usize::MAX));
-        } else {
-            nbs.sort_by_key(|id| u64::from(*id));
-        }
+        nbs.sort_unstable_by_key(|id| rank[id]);
 
         for nb in nbs {
             if visited.insert(nb) {
@@ -297,47 +316,31 @@ fn build_tree(
         }
     }
 
-    // Non-tree edges → ring digits
-    let mut next_rnum: u16 = 1;
-    let mut assigned_edges: HashSet<(NodeId, NodeId)> = HashSet::new();
-    for &a in comp {
-        if !include_h && is_hydrogen(mol, a) {
-            continue;
-        }
+    // Order the ends by emission rank. A hash set or a neighbour table
+    // would make the choice of ring digits depend on input insertion order.
+    let mut closures = Vec::new();
+    for &a in component {
         for (b, bid) in mol.neighbors(a, NeighborKinds::BONDS) {
-            if !comp.contains(&b) {
-                continue;
+            if comp.contains(&b)
+                && rank[&a] < rank[&b]
+                && parent_edge.get(&b) != Some(&a)
+                && parent_edge.get(&a) != Some(&b)
+            {
+                closures.push((a, b, bid));
             }
-            if !include_h && is_hydrogen(mol, b) {
-                continue;
-            }
-            let edge = if u64::from(a) < u64::from(b) {
-                (a, b)
-            } else {
-                (b, a)
-            };
-            if !assigned_edges.insert(edge) {
-                continue;
-            }
-            // tree edge?
-            let is_tree = parent_edge.get(&b) == Some(&a) || parent_edge.get(&a) == Some(&b);
-            if is_tree {
-                continue;
-            }
-            let rnum = next_rnum;
-            next_rnum += 1;
-            if next_rnum > 99 {
-                return Err(emit_err("too many ring closures (>99)"));
-            }
-            // Each digit carries the character in that atom's outgoing direction,
-            // so the two ends of a directional ring bond are opposite characters.
-            let forward = bond_kind_for(mol, bid, opts, a, b, plan)?;
-            let backward = bond_kind_for(mol, bid, opts, b, a, plan)?;
-            tree.rings.entry(a).or_default().push((rnum, forward));
-            tree.rings.entry(b).or_default().push((rnum, backward));
         }
     }
-
+    if closures.len() > 99 {
+        return Err(emit_err("too many ring closures (>99)"));
+    }
+    closures.sort_unstable_by_key(|(a, b, _)| (rank[a], rank[b]));
+    for (i, (a, b, bid)) in closures.into_iter().enumerate() {
+        let rnum = (i + 1) as u16;
+        let forward = bond_kind_for(mol, bid, opts, a, b, plan)?;
+        let backward = bond_kind_for(mol, bid, opts, b, a, plan)?;
+        tree.rings.entry(a).or_default().push((rnum, forward));
+        tree.rings.entry(b).or_default().push((rnum, backward));
+    }
     Ok(tree)
 }
 
@@ -356,7 +359,7 @@ fn bond_kind_for(
         AromaticEmit::KekuleOnly if bt.is_aromatic() => {
             // Prefer bond_number if set
             match number {
-                BondNumber::Single => Some(BondKind::Single),
+                BondNumber::Single => None,
                 BondNumber::Double => Some(BondKind::Double),
                 BondNumber::Triple => Some(BondKind::Triple),
                 BondNumber::Quadruple => Some(BondKind::Quadruple),
@@ -368,7 +371,20 @@ fn bond_kind_for(
             }
         }
         _ => match bt {
-            BondOrder::Single => None, // default single omitted
+            BondOrder::Single
+                if matches!(opts.aromatic, AromaticEmit::AsMarked)
+                    && atom_keys::is_aromatic(
+                        &mol.get_atom(from).map_err(|e| emit_err(e.to_string()))?,
+                    )
+                    && atom_keys::is_aromatic(
+                        &mol.get_atom(to).map_err(|e| emit_err(e.to_string()))?,
+                    ) =>
+            {
+                // A bare link between two lowercase atoms denotes an aromatic
+                // bond, including on a ring closure. Preserve an explicit dash.
+                Some(BondKind::Single)
+            }
+            BondOrder::Single => None,
             BondOrder::Double => Some(BondKind::Double),
             BondOrder::Triple => Some(BondKind::Triple),
             BondOrder::Aromatic => Some(BondKind::Aromatic),
@@ -380,11 +396,12 @@ fn bond_kind_for(
             },
         },
     };
-    // A double, triple or aromatic bond is the chemical class. `/` and `\`
-    // are a direction on a single bond. The plan carries a stored `"up"` /
-    // `"down"` and, where the double bond stores `E` / `Z`, the slash derived
-    // for its priority substituent.
-    if chemical.is_some() || !opts.include_stereo {
+    // An exocyclic double bond may need a mark on the adjacent ring
+    // bond. Between aromatic atoms a slash states the direction and the
+    // aromatic class together, just as the parser reads it.
+    if !opts.include_stereo
+        || !matches!(chemical, None | Some(BondKind::Aromatic | BondKind::Single))
+    {
         return Ok(chemical);
     }
     let Some(&forward_up) = plan.get(&bid) else {
@@ -491,148 +508,140 @@ fn int_prop<T: TryFrom<i32>>(
         })
 }
 
-/// `/` while traversing endpoint 0 toward endpoint 1, for every single bond
-/// this string should draw as a slash.
-///
-/// A stored `"up"` / `"down"` is that bit. A simple alkene's `E` / `Z` assigns
-/// the bit of each priority substituent: the earlier double-bond end is `/`
-/// outward when its bond is still free, and the other end matches for `Z` and
-/// disagrees for `E`. A substituent bond already claimed by an earlier alkene
-/// keeps its bit, and the free end follows. Cumulene ends stay on the stored
-/// slash and are not reassigned.
-fn slash_forward(mol: &Atomistic, opts: &SmilesEmitOptions) -> HashMap<RelationId, bool> {
-    let mut forward = HashMap::new();
-    if !opts.include_stereo {
-        return forward;
+/// A marked bond at one end of a double bond. `flip` converts its
+/// endpoint-order direction to the outward direction of the priority site.
+#[derive(Clone, Copy)]
+struct Mark {
+    bond: RelationId,
+    reversed: bool,
+    flip: bool,
+}
+
+fn alkene_mark(
+    mol: &Atomistic,
+    end: NodeId,
+    partner: NodeId,
+    rank: &HashMap<NodeId, usize>,
+) -> Option<Mark> {
+    let sites = other_neighbors(mol, end, partner);
+    let reference = priority_substituent(mol, &sites)?;
+    let selected = sites.into_iter().max_by_key(|&id| {
+        let z = mol.get_atom(id).expect("a live atom").atomic_number();
+        (z, std::cmp::Reverse(rank[&id]))
+    })?;
+    let bond = find_bond(mol, end, selected)?;
+    let reversed = mol.get_bond(bond).expect("a live bond").nodes[0] != end;
+    Some(Mark {
+        bond,
+        reversed,
+        flip: reversed ^ (reference != selected),
+    })
+}
+
+/// A connected set of slash marks has one free direction. E/Z bonds
+/// constrain the relative direction at opposite ends. Two marks incident
+/// on the same end must point in opposite directions. Solve the complete
+/// set before writing so a later alkene cannot contradict an earlier one.
+#[derive(Default)]
+struct Directions {
+    links: HashMap<RelationId, Vec<(RelationId, bool)>>,
+    fixed: HashMap<RelationId, bool>,
+    roots: Vec<Mark>,
+}
+
+impl Directions {
+    fn relate(&mut self, a: RelationId, b: RelationId, invert: bool) {
+        self.links.entry(a).or_default().push((b, invert));
+        self.links.entry(b).or_default().push((a, invert));
     }
-    for (bid, rel) in mol.bonds() {
-        match rel.props.get_str(STEREO) {
-            Some("up") => {
-                forward.insert(bid, true);
+
+    fn solve(self) -> Result<HashMap<RelationId, bool>, SmilesError> {
+        let mut assigned = self.fixed;
+        let mut queue: Vec<_> = assigned.keys().copied().collect();
+        let mut free = self.roots.into_iter();
+        loop {
+            if let Some(current) = queue.pop() {
+                let up = assigned[&current];
+                for &(next, invert) in self.links.get(&current).into_iter().flatten() {
+                    let direction = up ^ invert;
+                    if let Some(&other) = assigned.get(&next) {
+                        if direction != other {
+                            return Err(emit_err("incompatible double-bond directions"));
+                        }
+                    } else {
+                        assigned.insert(next, direction);
+                        queue.push(next);
+                    }
+                }
+            } else if let Some(root) = free.find(|s| !assigned.contains_key(&s.bond)) {
+                // In a free component the first mark points outward. Its
+                // direction is independent of the atom and bond row order.
+                assigned.insert(root.bond, !root.reversed);
+                queue.push(root.bond);
+            } else {
+                break;
             }
-            Some("down") => {
-                forward.insert(bid, false);
-            }
-            _ => {}
         }
+        Ok(assigned)
     }
+}
+
+fn slash_forward(
+    mol: &Atomistic,
+    opts: &SmilesEmitOptions,
+    rank: &HashMap<NodeId, usize>,
+) -> Result<HashMap<RelationId, bool>, SmilesError> {
+    if !opts.include_stereo {
+        return Ok(HashMap::new());
+    }
+    let mut plan = Directions::default();
     let mut alkenes = Vec::new();
     for (bid, rel) in mol.bonds() {
-        if mol.bond_type(bid).ok() != Some(BondOrder::Double) {
-            continue;
-        }
-        let same_side = match rel.props.get_str(STEREO) {
-            Some("Z") => true,
-            Some("E") => false,
+        let opposite = match rel.props.get_str(STEREO) {
+            Some(s @ ("up" | "down")) => {
+                plan.fixed.insert(bid, s == "up");
+                continue;
+            }
+            Some("E") => true,
+            Some("Z") => false,
             _ => continue,
         };
         let (a, b) = (rel.nodes[0], rel.nodes[1]);
-        if other_double(mol, a, b) || other_double(mol, b, a) {
+        if mol.bond_type(bid).ok() != Some(BondOrder::Double)
+            || other_double(mol, a, b)
+            || other_double(mol, b, a)
+        {
             continue;
         }
-        let rank = atom_index(mol, a).min(atom_index(mol, b));
-        alkenes.push((rank, a, b, same_side));
+        let (early, late) = if rank[&a] < rank[&b] { (a, b) } else { (b, a) };
+        alkenes.push((rank[&early], early, late, opposite));
     }
     alkenes.sort_by_key(|row| row.0);
-    for (_, a, b, same_side) in alkenes {
-        assign_alkene_slashes(mol, &mut forward, a, b, same_side);
+    for &(_, a, b, opposite) in &alkenes {
+        let (Some(left), Some(right)) =
+            (alkene_mark(mol, a, b, rank), alkene_mark(mol, b, a, rank))
+        else {
+            return Err(emit_err(
+                "a double-bond geometry has no explicit substituent",
+            ));
+        };
+        plan.relate(left.bond, right.bond, left.flip ^ right.flip ^ opposite);
+        plan.roots.push(left);
     }
-    forward
-}
-
-fn assign_alkene_slashes(
-    mol: &Atomistic,
-    forward: &mut HashMap<RelationId, bool>,
-    a: NodeId,
-    b: NodeId,
-    same_side: bool,
-) {
-    let (earlier, later) = if atom_index(mol, a) <= atom_index(mol, b) {
-        (a, b)
-    } else {
-        (b, a)
-    };
-    let Some(rep_earlier) = priority_substituent(mol, &other_neighbors(mol, earlier, later)) else {
-        return;
-    };
-    let Some(rep_later) = priority_substituent(mol, &other_neighbors(mol, later, earlier)) else {
-        return;
-    };
-    let Some(bond_earlier) = find_bond(mol, earlier, rep_earlier) else {
-        return;
-    };
-    let Some(bond_later) = find_bond(mol, later, rep_later) else {
-        return;
-    };
-    if bond_earlier == bond_later {
-        return;
-    }
-    let up_earlier = up_from_plan(mol, forward, earlier, rep_earlier, bond_earlier);
-    let up_later = up_from_plan(mol, forward, later, rep_later, bond_later);
-    match (up_earlier, up_later) {
-        (None, None) => {
-            set_up_from(mol, forward, earlier, rep_earlier, bond_earlier, true);
-            set_up_from(mol, forward, later, rep_later, bond_later, same_side);
+    for (_, a, b, _) in alkenes {
+        for (end, partner) in [(a, b), (b, a)] {
+            let mut marks = mol
+                .neighbors(end, NeighborKinds::BONDS)
+                .filter(|&(n, id)| {
+                    n != partner && (plan.links.contains_key(&id) || plan.fixed.contains_key(&id))
+                })
+                .map(|(_, id)| (id, mol.get_bond(id).expect("a live bond").nodes[0] != end));
+            if let (Some((i, p)), Some((j, q))) = (marks.next(), marks.next()) {
+                plan.relate(i, j, !(p ^ q));
+            }
         }
-        (Some(up), None) => {
-            set_up_from(
-                mol,
-                forward,
-                later,
-                rep_later,
-                bond_later,
-                if same_side { up } else { !up },
-            );
-        }
-        (None, Some(up)) => {
-            set_up_from(
-                mol,
-                forward,
-                earlier,
-                rep_earlier,
-                bond_earlier,
-                if same_side { up } else { !up },
-            );
-        }
-        (Some(_), Some(_)) => {}
     }
-}
-
-fn up_from_plan(
-    mol: &Atomistic,
-    forward: &HashMap<RelationId, bool>,
-    carbon: NodeId,
-    substituent: NodeId,
-    bid: RelationId,
-) -> Option<bool> {
-    let forward_up = *forward.get(&bid)?;
-    let rel = mol.get_bond(bid).ok()?;
-    if rel.nodes[0] == carbon && rel.nodes[1] == substituent {
-        Some(forward_up)
-    } else if rel.nodes[1] == carbon && rel.nodes[0] == substituent {
-        Some(!forward_up)
-    } else {
-        None
-    }
-}
-
-fn set_up_from(
-    mol: &Atomistic,
-    forward: &mut HashMap<RelationId, bool>,
-    carbon: NodeId,
-    substituent: NodeId,
-    bid: RelationId,
-    up: bool,
-) {
-    let Ok(rel) = mol.get_bond(bid) else {
-        return;
-    };
-    let forward_up = if rel.nodes[0] == carbon && rel.nodes[1] == substituent {
-        up
-    } else {
-        !up
-    };
-    forward.insert(bid, forward_up);
+    plan.solve()
 }
 
 fn other_double(mol: &Atomistic, atom: NodeId, partner: NodeId) -> bool {
@@ -647,12 +656,6 @@ fn other_neighbors(mol: &Atomistic, atom: NodeId, partner: NodeId) -> Vec<NodeId
         .map(|(neighbor, _)| neighbor)
         .filter(|neighbor| *neighbor != partner)
         .collect()
-}
-
-fn atom_index(mol: &Atomistic, id: NodeId) -> usize {
-    mol.atoms()
-        .position(|(atom, _)| atom == id)
-        .unwrap_or(usize::MAX)
 }
 
 fn organic_subset_ok(sym: &str) -> bool {
@@ -729,7 +732,7 @@ fn emitted_stereo(
     let Some(reference) = tetrahedral_reference(mol, id) else {
         return Ok((None, false));
     };
-    let Some(emission) = emission_order(mol, id, parent, ring_partners, children) else {
+    let Some(emission) = emission_order(reference[0], parent, ring_partners, children) else {
         return Ok((None, false));
     };
     Ok((chirality_in(stored, &reference, &emission), false))
@@ -797,7 +800,7 @@ fn folded_lone_hydrogen(
     }
     heavy.extend_from_slice(ring_partners);
     heavy.extend_from_slice(children);
-    let emission = opensmiles_order(parent.is_some(), &heavy, 1)?;
+    let emission = opensmiles_order(parent.is_some(), &heavy, TetrahedralSite::Hydrogen)?;
     chirality_in(stored, &reference, &emission)
 }
 
@@ -830,17 +833,33 @@ fn atom_node(
         ))
     })?;
     let charge = (charge != 0).then_some(charge);
-    let isotope = int_prop::<u16>(&atom, id, ISOTOPE)?;
+    let isotope = int_prop::<u16>(&atom, id, ISOTOPE)?.filter(|&n| n != 0);
+    let atom_class = int_prop::<u16>(&atom, id, molrs::core::keys::ATOM_MAP)?.filter(|&n| n != 0);
     // The reader fills no count for a bare atom and reads an omitted bracket
     // count as zero, so a stored count means the atom was stated in brackets
     // and goes back into them. `OrganicSubset` omits the count only on an
     // atom that states none, and spells a stored zero as the bare bracket.
     let stored_h = int_prop::<u8>(&atom, id, H_COUNT)?;
     let omitted = omitted_protium_count(mol, id, opts);
+    // Adding a map to a formerly bare atom forces brackets. In brackets an
+    // omitted count is exactly zero, so preserve the undrawn hydrogens too.
+    let stored_h = if stored_h.is_none()
+        && (atom_class.is_some()
+            || omitted > 0
+            || !opts.organic_subset
+            || opts.hydrogens == HydrogenEmit::ExplicitAll)
+    {
+        crate::perceive::n_implicit_hydrogens(mol, id)
+            .map(u8::try_from)
+            .transpose()
+            .map_err(|_| emit_err(format!("atom {id:?}: hydrogen count exceeds 255")))?
+    } else {
+        stored_h
+    };
     let (hcount, states_h) = match opts.hydrogens {
         // An atom that states no count has no hydrogen *atoms* to fold in
         // either: `ExplicitAll` writes every H as its own atom.
-        HydrogenEmit::ExplicitAll => (Some(stored_h.unwrap_or(0)), true),
+        HydrogenEmit::ExplicitAll => (stored_h.filter(|&h| h != 0), true),
         HydrogenEmit::OrganicSubset | HydrogenEmit::AsStored => {
             let total = stored_h.unwrap_or(0).saturating_add(omitted);
             let stated = stored_h.is_some() || omitted > 0;
@@ -864,6 +883,7 @@ fn atom_node(
 
     let need_bracket = !opts.organic_subset
         || !organic_subset_ok(&sym)
+        || atom_class.is_some()
         || charge.is_some()
         || isotope.is_some()
         || states_h
@@ -880,7 +900,7 @@ fn atom_node(
             chirality: stereo,
             hcount,
             charge,
-            atom_class: None,
+            atom_class,
         }
     } else {
         AtomSpec::Organic {
@@ -904,6 +924,94 @@ mod tests {
     /// The molecule as SMILES text: its IR, written.
     fn smiles(mol: &Atomistic, opts: &SmilesEmitOptions) -> Result<String, SmilesError> {
         SmilesIr::from_atomistic(mol, opts).map(|ir| ir.to_string())
+    }
+
+    #[test]
+    fn canonical_mapped_atoms_and_closures_are_permutation_invariant() {
+        let encode = |s: &str| {
+            let m = SmilesIr::parse(s).unwrap().to_atomistic().unwrap();
+            smiles(&m, &SmilesEmitOptions::default()).unwrap()
+        };
+        assert_eq!(
+            encode("[C:1]([H:2])([H:3])([H:4])[H:5]"),
+            encode("[H:4][C:1]([H:2])([H:3])[H:5]")
+        );
+        assert_eq!(encode("[13CH3]CC"), encode("CC[13CH3]"));
+        let cage = encode("CC12CC3CC(C1)CC(C2)C3");
+        for _ in 0..12 {
+            assert_eq!(encode(&cage), cage);
+        }
+    }
+
+    #[test]
+    fn canonical_explicit_all_is_stable_when_absent_counts_become_zero() {
+        let opts = SmilesEmitOptions {
+            hydrogens: HydrogenEmit::ExplicitAll,
+            ..Default::default()
+        };
+        for input in ["CP", "CCCO", "COCC=C(Cl)Cl", "Cc1ccccc1", "CC(=O)N"] {
+            let bare = SmilesIr::parse(input).unwrap().to_atomistic().unwrap();
+            let explicit = crate::perceive::add_hydrogens(&bare).unwrap();
+            for mol in [&bare, &explicit] {
+                let text = smiles(mol, &opts).unwrap();
+                let again = SmilesIr::parse(&text).unwrap().to_atomistic().unwrap();
+                assert_eq!(smiles(&again, &opts).unwrap(), text, "{input}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_hydrogen_bonded_to_a_heavy_atom_can_fold() {
+        for input in ["[H]", "[H][H]", "[H][2H]"] {
+            let mol = SmilesIr::parse(input).unwrap().to_atomistic().unwrap();
+            let text = smiles(&mol, &SmilesEmitOptions::default()).unwrap();
+            let again = SmilesIr::parse(&text).unwrap().to_atomistic().unwrap();
+            assert_eq!(again.n_atoms(), mol.n_atoms());
+            assert_eq!(again.n_bonds(), mol.n_bonds());
+        }
+    }
+
+    #[test]
+    fn mapped_hydrogens_keep_their_identities() {
+        let mol = SmilesIr::parse("[H:3][O:2][H:1]")
+            .unwrap()
+            .to_atomistic()
+            .unwrap();
+        for hydrogens in [HydrogenEmit::OrganicSubset, HydrogenEmit::ExplicitAll] {
+            let opts = SmilesEmitOptions {
+                hydrogens,
+                ..Default::default()
+            };
+            let text = smiles(&mol, &opts).unwrap();
+            let copy = SmilesIr::parse(&text).unwrap().to_atomistic().unwrap();
+            let mut labels: Vec<_> = copy
+                .atoms()
+                .map(|(_, a)| (a.get_int(crate::core::keys::ATOM_MAP), a.atomic_number()))
+                .collect();
+            labels.sort();
+            assert_eq!(
+                labels,
+                [(Some(1), Some(1)), (Some(2), Some(8)), (Some(3), Some(1))],
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_atom_map_requires_brackets_and_preserves_valence() {
+        let mut mol = SmilesIr::parse("CO").unwrap().to_atomistic().unwrap();
+        let first = mol.atom_ids().next().unwrap();
+        mol.set_atom(first, crate::core::keys::ATOM_MAP, 42_i32)
+            .unwrap();
+        let text = smiles(&mol, &SmilesEmitOptions::default()).unwrap();
+        assert!(text.contains("[CH3:42]"), "{text}");
+        assert!(
+            mol.set_atom(first, crate::core::keys::ATOM_MAP, -1_i32)
+                .is_err()
+        );
+        mol.set_atom(first, crate::core::keys::ATOM_MAP, 65536_i32)
+            .unwrap();
+        assert!(smiles(&mol, &SmilesEmitOptions::default()).is_err());
     }
 
     /// A bracket atom states its hydrogen count exactly and the reader fills
@@ -1211,6 +1319,105 @@ mod tests {
             found = Some(up);
         }
         found
+    }
+
+    #[test]
+    fn conjugated_directions_stay_consistent_under_every_root() {
+        for s in [r"C/C=C(C)\C=N\O", r"[H]/N=C(N)\N=C(\C)N"] {
+            let original = parse(s);
+            for (root, _) in original.atoms() {
+                let text = write_at(&original, root);
+                let decoded = parse(&text);
+                assert!(
+                    !crate::perceive::perceive_atom_mappings(&original, &decoded, true, 1)
+                        .is_empty(),
+                    "{s} -> {text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_link_between_aromatic_atoms_stays_single() {
+        for s in ["c1ccccc1-c2ccccc2", "c1ccc2c(c1)-c1ccccc1-2"] {
+            let original = parse(s);
+            for (root, _) in original.atoms() {
+                let text = write_at(&original, root);
+                assert!(
+                    !crate::perceive::perceive_atom_mappings(&original, &parse(&text), true, 1)
+                        .is_empty(),
+                    "{s} -> {text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn aromatic_substituents_keep_exocyclic_alkene_directions() {
+        for s in [r"[H]/N=C1/SC=CN1CC", r"N/N=C1\ONC(C)=N1"] {
+            let mut original = parse(s);
+            crate::perceive::reassign_aromaticity(&mut original).unwrap();
+            assert!(
+                original
+                    .bonds()
+                    .any(|(_, b)| matches!(b.props.get_str(STEREO), Some("E" | "Z")))
+            );
+            for (root, _) in original.atoms() {
+                let text = write_at(&original, root);
+                let mut decoded = parse(&text);
+                crate::perceive::reassign_aromaticity(&mut decoded)
+                    .unwrap_or_else(|e| panic!("{s} -> {text}: {e}"));
+                assert!(
+                    !crate::perceive::perceive_atom_mappings(&original, &decoded, true, 1)
+                        .is_empty(),
+                    "{s} -> {text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn alkene_mark_on_the_other_substituent_reverses_the_reference() {
+        let a = parse(r"F/C(Cl)=C/F");
+        let b = parse(r"FC(/Cl)=C/F");
+        let c = parse(r"FC(\Cl)=C/F");
+        assert!(!is_trans(&a));
+        assert_eq!(alkene_bits(&a), alkene_bits(&b));
+        assert_ne!(alkene_bits(&a), alkene_bits(&c));
+    }
+
+    #[test]
+    fn equal_element_alkene_references_follow_a_row_permutation() {
+        let original = parse(r"C/C(C(=O)O)=C\CN");
+        let mut ids = original.atom_ids().collect::<Vec<_>>();
+        ids.reverse();
+        let (reordered, _) = original.induced_subgraph(&ids).unwrap();
+        assert_ne!(is_trans(&original), is_trans(&reordered));
+        assert!(
+            !crate::perceive::perceive_atom_mappings(&original, &reordered, true, 1).is_empty()
+        );
+        let opts = SmilesEmitOptions {
+            canonical: true,
+            include_stereo: true,
+            ..SmilesEmitOptions::default()
+        };
+        let text = smiles(&original, &opts).unwrap();
+        assert_eq!(text, smiles(&reordered, &opts).unwrap());
+        assert!(
+            !crate::perceive::perceive_atom_mappings(&original, &parse(&text), true, 1).is_empty()
+        );
+    }
+
+    #[test]
+    fn cutting_a_stereo_reference_does_not_leave_an_invalid_label() {
+        let original = parse("F/C=C/F");
+        let ids = original.atom_ids().collect::<Vec<_>>();
+        let (cut, _) = original.induced_subgraph(&ids[1..]).unwrap();
+        assert!(cut.bonds().all(|(_, b)| b.props.get_str(STEREO).is_none()));
+        let chiral = parse("F[C@@](Cl)(Br)I");
+        let ids = chiral.atom_ids().collect::<Vec<_>>();
+        let (cut, _) = chiral.induced_subgraph(&ids[1..]).unwrap();
+        assert!(cut.atoms().all(|(_, a)| a.get_str(STEREO).is_none()));
     }
 
     #[test]

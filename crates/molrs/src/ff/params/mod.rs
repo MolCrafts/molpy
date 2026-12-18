@@ -62,6 +62,7 @@ mod gaff;
 mod gaff2;
 mod gaff_empirical;
 mod gasparm;
+pub mod joung_cheatham;
 pub mod mmff;
 mod oplsaa;
 mod oplsaa_typing;

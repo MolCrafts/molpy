@@ -48,6 +48,7 @@ pub struct CategorySpec {
 | `drude` | 2 | `drudes` | `r` | ordered | yes, `drude harmonic` by its expression |
 | `constraint` | 2 | `constraints` | none | reversible | no |
 | `virtual_site` | 0 | `virtual_sites` | none | – | no |
+| `polarization` | 0 | `atoms` (per-atom columns) | none | – | no: a declaration an engine prices (`polarization thole`) |
 
 A **custom category** has 2 to 5 atoms, its block is exactly `<name>s` (so
 a record alone locates it), and its coordinate is `Compound` — a function of
