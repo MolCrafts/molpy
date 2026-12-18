@@ -1,6 +1,8 @@
 //! UFF van der Waals (RDKit `vdWContrib`).
 
-use crate::ff::potential::form_kernel::{ParamColumns, ScalarForm, StyleRefusal, eval_by_term};
+use crate::ff::potential::form_kernel::{
+    Coefficients, ParamColumns, Prepare, ScalarForm, StyleRefusal, eval_by_term,
+};
 use molrs::op::F;
 
 /// UFF van der Waals energy `D_ij [(x_ij/r)^12 − 2 (x_ij/r)^6]`.
@@ -19,12 +21,28 @@ impl ScalarForm for UffLj {
         eval_by_term(self, r, p, e, de);
     }
 
-    fn pointwise(&self, p: &ParamColumns<'_>) -> Option<impl Fn(F, &[F]) -> (F, F) + '_> {
+    /// The pair's `x_ij = √(xᵢxⱼ)`, `D_ij = √(DᵢDⱼ)`, `12·D_ij/x_ij` and its
+    /// cutoff, `cutoff_factor · x_ij` (unbounded when the factor is zero).
+    fn coefficients(&self, p: &ParamColumns<'_>) -> Option<Coefficients<impl Prepare + '_>> {
         let factor = p.style_input("cutoff_factor");
-        Some(move |r: F, x: &[F]| {
+        Some(Coefficients::new(4, move |x: &[F], out: &mut [F]| {
             let xij = (x[0] * x[1]).sqrt();
             let dij = (x[2] * x[3]).sqrt();
-            if factor > 0.0 && r > factor * xij {
+            let reach = if factor > 0.0 {
+                factor * xij
+            } else {
+                F::INFINITY
+            };
+            (out[0], out[1]) = (xij, dij);
+            (out[2], out[3]) = (12.0 * dij / xij, reach);
+        }))
+    }
+
+    fn pointwise(&self, p: &ParamColumns<'_>) -> Option<impl Fn(F, &[F]) -> (F, F) + '_> {
+        let _ = p;
+        Some(|r: F, c: &[F]| {
+            let (xij, dij, force_scale, reach) = (c[0], c[1], c[2], c[3]);
+            if r > reach {
                 return (0.0, 0.0);
             }
             let inv_r = 1.0 / r;
@@ -35,7 +53,7 @@ impl ScalarForm for UffLj {
             // RDKit: preFactor = 12·D/x · ((x/r)⁷ − (x/r)¹³) = dE/dr.
             let r7 = r6 * rr;
             let r13 = r12 * rr;
-            (dij * (r12 - 2.0 * r6), 12.0 * dij / xij * (r7 - r13))
+            (dij * (r12 - 2.0 * r6), force_scale * (r7 - r13))
         })
     }
 
