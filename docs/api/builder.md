@@ -14,6 +14,9 @@ are implementation modules, outside `mp.builder.__all__`.
 
 | Symbol | Summary | Preferred for |
 |--------|---------|---------------|
+| `mp.builder.SurfaceGrid` | Sample exposed atom-centered shells with supplied or Fibonacci directions | [Surface points](pack.md#surface-points) |
+| `mp.builder.ContactScan` | `first_contact` tests a single offset ray and `approach` returns `ContactPoses` with translations and distance ratios for a fixed target and a rotating probe | [Rigid molecular contacts](pack.md#first-contact-along-a-ray) |
+| `mp.builder.RigidPacker` | `RigidPacker(min_distance, seed=0, max_steps=2000).pack(frame)` gives coordinates in Å with rigid `mol_id` groups | [Periodic packing](pack.md) |
 | `mp.builder.Assembler` | `Assembler(library, placer, orienter=None).assemble(sites)`: one copy of `library[bead_type]` per site of an `mp.CoarseGrain`, each site bond joining one accepting port of each end; returns the world as the library's graph type (`mp.MolGraph`, `mp.Atomistic` or `mp.CoarseGrain`) | Every site-graph build: chains, blocks, rings, stars, combs, backmapping |
 | `mp.builder.GrowthPlacer` | Grows each molecule breadth-first onto its parent's ports; needs no site positions | Topologies from CGsmiles notation |
 | `mp.builder.SitePlacer` | Puts each copy's centroid on its site | Sites with positions (a coarsened CG model) |

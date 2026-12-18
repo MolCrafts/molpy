@@ -60,9 +60,8 @@ const MAX_ROUNDS: usize = 10;
 /// Run the ETKDGv3 embedding pipeline and return the molecule with 3D
 /// coordinates plus a stage report.
 ///
-/// `mol` is treated as a connectivity graph; any pre-existing 3D coordinates
-/// are used only to seed chiral-volume signs (so a stereochemically-defined
-/// input keeps its handedness) and are otherwise overwritten.
+/// Explicit stereochemical descriptors constrain the embedding. Existing
+/// coordinates provide a volume sign at unlabelled tetrahedral sites.
 pub(crate) fn generate_3d_impl(
     mol: &Atomistic,
     conf: &Conformer,
@@ -400,12 +399,20 @@ fn try_embed<R: rand::Rng + ?Sized>(
         return (None, s1, e2, s2, c2, false);
     }
 
+    // A stereoisomer other than the one requested cannot be a fallback.
+    if constraints
+        .stereo
+        .check(|i| [coords3d[3 * i], coords3d[3 * i + 1], coords3d[3 * i + 2]])
+        .is_err()
+    {
+        return (None, s1, e2, s2, c2, false);
+    }
+
     // Chiral check.
     let mut chiral_pass = true;
     for c in &constraints.chiral {
         let vol = distgeom::chiral_volume(&coords3d, c.neighbors, 3);
-        let lb = c.volume_lower;
-        let ub = c.volume_upper;
+        let (lb, ub) = c.signed_bounds(vol);
         if (lb > 0.0 && vol < lb && (vol / lb < CHIRAL_RATIO_TOL || have_opposite_sign(vol, lb)))
             || (ub < 0.0
                 && vol > ub

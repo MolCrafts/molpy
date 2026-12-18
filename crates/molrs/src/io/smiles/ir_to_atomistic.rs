@@ -4,7 +4,9 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::core::NeighborKinds;
-use crate::core::stereo::{priority_substituent, tetrahedral_reference};
+use crate::core::stereo::{
+    alkene_sites, other_double, priority_substituent, tetrahedral_reference,
+};
 use crate::io::smiles::bond_stereo;
 use crate::io::smiles::chirality::{chirality_in, implicit_hydrogens, opensmiles_order};
 use crate::io::smiles::{Notation, SmilesError, SmilesErrorKind};
@@ -17,7 +19,6 @@ use molrs::core::Element;
 use molrs::core::MolRsError;
 use molrs::core::NodeId;
 use molrs::core::Props;
-use molrs::core::RelationId;
 use molrs::core::keys;
 use molrs::op::I;
 
@@ -62,17 +63,19 @@ impl SmilesIr {
     ///
     /// # Directional bonds
     ///
-    /// A `/` or `\` on a bond that is not the priority substituent of a simple
-    /// alkene is stored as `"up"` or `"down"`: the symbol in the direction from
+    /// A `/` or `\` outside a fully specified simple alkene is stored
+    /// as `"up"` or `"down"`: the symbol in the direction from
     /// the bond's first endpoint toward its second. The two digits of a ring
     /// bond are one direction. Opposite characters agree (`C/1…\1` is `/` from
     /// the opener toward the closer), and the same character on both digits
     /// conflicts. Two directional substituents of one double-bond atom that
     /// lie on the same side also conflict, when that double bond can carry a
-    /// geometry (its partner has a substituent; a carbonyl cannot). A simple alkene — one double bond,
-    /// neither end between two double bonds, both priority substituents marked
-    /// — stores `"E"` or `"Z"` on the double bond and drops the slashes.
-    /// Cumulene ends keep `"up"` / `"down"`.
+    /// geometry. Marks shared with two flanking alkenes can coexist at a
+    /// centre with equivalent arms if both flanking geometries consume
+    /// those marks. Each end of a simple alkene has one double bond,
+    /// at most two substituents and at least one marked substituent.
+    /// It stores `"E"` or `"Z"` on the double bond and drops the slashes.
+    /// Other ends keep `"up"` / `"down"` unless a neighbouring alkene uses them.
     ///
     /// # Errors
     ///
@@ -102,8 +105,8 @@ impl SmilesIr {
         }
 
         builder.close_rings()?;
-        builder.settle_bond_stereo()?;
         builder.commit_chirality()?;
+        builder.settle_bond_stereo()?;
 
         Ok(builder.mol)
     }
@@ -212,8 +215,8 @@ fn fragment_to_atomistic(
     }
 
     builder.close_rings()?;
-    builder.settle_bond_stereo()?;
     builder.commit_chirality()?;
+    builder.settle_bond_stereo()?;
 
     let Builder {
         mol, descriptors, ..
@@ -305,18 +308,12 @@ fn up_from_carbon(mol: &Atomistic, carbon: NodeId, substituent: NodeId) -> Optio
     }
 }
 
-fn other_double(mol: &Atomistic, atom: NodeId, partner: NodeId) -> bool {
-    mol.neighbors(atom, NeighborKinds::BONDS)
-        .any(|(neighbor, bid)| {
-            neighbor != partner && mol.bond_type(bid).ok() == Some(BondOrder::Double)
-        })
-}
-
-fn other_neighbors(mol: &Atomistic, atom: NodeId, partner: NodeId) -> Vec<NodeId> {
-    mol.neighbors(atom, NeighborKinds::BONDS)
-        .map(|(neighbor, _)| neighbor)
-        .filter(|neighbor| *neighbor != partner)
-        .collect()
+/// Restate either slash at this end against the stored priority site.
+fn reference_up(mol: &Atomistic, end: NodeId, sites: &[NodeId]) -> Option<bool> {
+    let priority = priority_substituent(mol, sites)?;
+    sites
+        .iter()
+        .find_map(|&site| up_from_carbon(mol, end, site).map(|up| up ^ (site != priority)))
 }
 
 /// Reduce a SMARTS-style [`BondQuery`] back to a single [`BondKind`]. The
@@ -790,9 +787,8 @@ impl<'a> Builder<'a> {
                 HeavySlot::Ring(_) | HeavySlot::Descriptor(_) | HeavySlot::Hydrogen => return None,
             }
         }
-        let h = implicit_hydrogens(&self.mol, id);
-        let written_order = opensmiles_order(site.has_from, &heavy, h)?;
         let reference = tetrahedral_reference(&self.mol, id)?;
+        let written_order = opensmiles_order(site.has_from, &heavy, reference[0])?;
         chirality_in(site.written, &written_order, &reference)
     }
 
@@ -800,87 +796,56 @@ impl<'a> Builder<'a> {
     /// label is rewritten. A simple alkene then stores `E` / `Z` on the double
     /// bond and clears the slashes those ends carried.
     fn settle_bond_stereo(&mut self) -> Result<(), SmilesError> {
-        self.refuse_same_side_marks()?;
-        self.store_alkene_geometry()?;
-        Ok(())
-    }
-
-    fn refuse_same_side_marks(&self) -> Result<(), SmilesError> {
-        let atoms: Vec<NodeId> = self.mol.atoms().map(|(id, _)| id).collect();
-        for id in atoms {
-            // Only a double bond whose geometry the string specifies — its
-            // partner marks a substituent too (OpenSMILES; RDKit's rule) — puts
-            // this atom's marks in conflict. At a carbonyl carbon between two
-            // alkenes (`C(\C(=O)/N=C)`), or at the inner carbon of a terminal
-            // `=CH2`, the marks on its single bonds belong to the alkenes on
-            // either side; the unspecified double bond has no geometry for them
-            // to contradict.
-            let stereo_double =
-                self.mol
-                    .neighbors(id, NeighborKinds::BONDS)
-                    .any(|(partner, bid)| {
-                        self.mol.bond_type(bid).ok() == Some(BondOrder::Double)
-                            && other_neighbors(&self.mol, partner, id)
-                                .into_iter()
-                                .any(|n| up_from_carbon(&self.mol, partner, n).is_some())
-                    });
-            if !stereo_double {
-                continue;
-            }
-            let mut seen_up = false;
-            let mut seen_down = false;
-            for (neighbor, bid) in self.mol.neighbors(id, NeighborKinds::BONDS) {
-                if self.mol.bond_type(bid).ok() == Some(BondOrder::Double) {
-                    continue;
-                }
-                let Some(up) = up_from_carbon(&self.mol, id, neighbor) else {
-                    continue;
-                };
-                if up && seen_up || !up && seen_down {
-                    return Err(SmilesError::new(
-                        SmilesErrorKind::BondStereoConflict,
-                        self.ir.span,
-                        "",
-                        Notation::Smiles,
-                    ));
-                }
-                if up {
-                    seen_up = true;
-                } else {
-                    seen_down = true;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn store_alkene_geometry(&mut self) -> Result<(), SmilesError> {
-        let doubles: Vec<(RelationId, NodeId, NodeId)> = self
-            .mol
-            .bonds()
-            .filter(|(bid, _)| self.mol.bond_type(*bid).ok() == Some(BondOrder::Double))
-            .map(|(bid, rel)| (bid, rel.nodes[0], rel.nodes[1]))
-            .collect();
+        // A mark may belong to an alkene on either side. Delay a same-side
+        // conflict until those neighbouring geometries have been resolved.
         let mut writes = Vec::new();
         let mut clears = Vec::new();
-        for (bid, a, b) in doubles {
-            if other_double(&self.mol, a, b) || other_double(&self.mol, b, a) {
+        let mut shared = Vec::new();
+        let span = self.ir.span;
+        let conflict = || {
+            SmilesError::new(
+                SmilesErrorKind::BondStereoConflict,
+                span,
+                "",
+                Notation::Smiles,
+            )
+        };
+        for (bid, bond) in self.mol.bonds() {
+            if self.mol.bond_type(bid).expect("a live bond") != BondOrder::Double {
                 continue;
             }
-            let Some(sa) = priority_substituent(&self.mol, &other_neighbors(&self.mol, a, b))
-            else {
+            let [a, b] = [bond.nodes[0], bond.nodes[1]];
+            let Some(left) = alkene_sites(&self.mol, a, b) else {
                 continue;
             };
-            let Some(sb) = priority_substituent(&self.mol, &other_neighbors(&self.mol, b, a))
-            else {
+            let Some(right) = alkene_sites(&self.mol, b, a) else {
                 continue;
             };
-            let Some(up_a) = up_from_carbon(&self.mol, a, sa) else {
+            let Some(up_a) = reference_up(&self.mol, a, &left) else {
                 continue;
             };
-            let Some(up_b) = up_from_carbon(&self.mol, b, sb) else {
+            let Some(up_b) = reference_up(&self.mol, b, &right) else {
                 continue;
             };
+            let mut disputed = false;
+            for (end, sites) in [(a, left), (b, right)] {
+                let mut seen = [None; 2];
+                for x in sites {
+                    let Some(up) = up_from_carbon(&self.mol, end, x) else {
+                        continue;
+                    };
+                    if let Some(y) = seen[usize::from(up)].replace(x) {
+                        if !other_double(&self.mol, x, end) || !other_double(&self.mol, y, end) {
+                            return Err(conflict());
+                        }
+                        disputed = true;
+                        shared.push((end, x, y));
+                    }
+                }
+            }
+            if disputed {
+                continue;
+            }
             writes.push((bid, if up_a == up_b { "Z" } else { "E" }));
             for end in [a, b] {
                 let partner = if end == a { b } else { a };
@@ -903,6 +868,14 @@ impl<'a> Builder<'a> {
             self.mol
                 .set_bond(bid, STEREO, label)
                 .map_err(|e| self.build_error(&e, self.ir.span))?;
+        }
+        for (end, x, y) in shared {
+            if up_from_carbon(&self.mol, end, x).is_some()
+                || up_from_carbon(&self.mol, end, y).is_some()
+                || !crate::perceive::interchangeable(&self.mol, end, x, y)
+            {
+                return Err(conflict());
+            }
         }
         Ok(())
     }
@@ -1314,6 +1287,64 @@ mod tests {
         assert_eq!(double_bond_geometry(&smiles_to_mol("C(\\F)=C/F")), "E");
         assert_eq!(double_bond_geometry(&smiles_to_mol("C(/F)=C/F")), "Z");
         assert_eq!(double_bond_geometry(&smiles_to_mol("F/C=C\\F")), "Z");
+    }
+
+    #[test]
+    fn flanking_directions_do_not_label_a_four_coordinate_end() {
+        // The N=N and C=C consume the slashes. P has three other
+        // neighbours, so those marks cannot also specify N=P geometry.
+        for (s, expected) in [
+            (r"C/N=N\N=P(/C=C\Cl)(N)N", ["Z", "Z"]),
+            ("F/C=C/P(=N/N=C/F)(N)O", ["E", "E"]),
+        ] {
+            let mol = smiles_to_mol(s);
+            let labels = mol
+                .bonds()
+                .filter_map(|(_, b)| b.props.get_str(STEREO).map(str::to_owned))
+                .collect::<Vec<_>>();
+            assert_eq!(labels, expected, "{s}");
+            let expanded = crate::perceive::add_hydrogens(&mol).unwrap();
+            let labels = expanded
+                .bonds()
+                .filter_map(|(_, b)| b.props.get_str(STEREO).map(str::to_owned))
+                .collect::<Vec<_>>();
+            assert_eq!(labels, expected, "{s}");
+        }
+    }
+
+    #[test]
+    fn directions_beside_a_nonplanar_end_stay_available() {
+        for s in ["C/N=P(/C)(N)O", "C/N=[PH](/C)O", "C/N=[SH]/C"] {
+            let mol = smiles_to_mol(s);
+            assert_eq!(directional_label(&mol, 0, 1), "up");
+            assert_eq!(directional_label(&mol, 2, 3), "up");
+        }
+        // The two alkenyl arms need not be interchangeable at P.
+        let mol = smiles_to_mol(r"C/N=N\N=P(/C=C\Cl)(/C=C\Br)F");
+        let labels = mol
+            .bonds()
+            .filter_map(|(_, b)| b.props.get_str(STEREO).map(str::to_owned))
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["Z", "Z", "Z"]);
+    }
+
+    #[test]
+    fn directional_marks_shared_by_equivalent_alkenyl_arms() {
+        // Both alkenes are Z. Their shared imine carbon bears equivalent
+        // branches, so the central C=N has no geometry of its own.
+        let s = r"C/C=C\C(/C=C\C)=N/N=C/F";
+        let mol = smiles_to_mol(s);
+        let labels = mol
+            .bonds()
+            .filter_map(|(_, b)| b.props.get_str(STEREO).map(str::to_owned))
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["Z", "Z", "E"]);
+        // A different configuration, isotope or constitution prevents the swap.
+        for arm in [r"/C=C/C", r"/C=C\[13CH3]", r"/C=C\F"] {
+            let s = format!(r"C/C=C\C({arm})=N/N=C/F");
+            let err = SmilesIr::parse(&s).unwrap().to_atomistic().unwrap_err();
+            assert!(matches!(err.kind, SmilesErrorKind::BondStereoConflict));
+        }
     }
 
     #[test]

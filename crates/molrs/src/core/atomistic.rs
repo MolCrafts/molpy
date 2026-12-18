@@ -12,7 +12,7 @@ use crate::core::molgraph::NodeGuard;
 use crate::core::schema::block_names::PAIRS;
 use crate::core::schema::{self, RowKind};
 use crate::core::{BondNumber, BondOrder};
-use crate::core::{CenterError, EntityTable, LinkError, Port, PortKind};
+use crate::core::{CenterError, EntityCell, EntityColumn, EntityTable, LinkError, Port, PortKind};
 use crate::core::{GraphAccess, KindId, MolGraph, NodeId, PropValue, Props, Relation, RelationId};
 use crate::op::I;
 use crate::op::{Fnx3, Fnx3View};
@@ -202,6 +202,22 @@ impl Atomistic {
         self.graph.clear_node(id, key)
     }
 
+    /// Clear one optional property on all atoms. Unset values are left unset.
+    ///
+    /// # Errors
+    /// The required atomic number cannot be cleared.
+    pub fn clear_atom_property(&mut self, key: &str) -> Result<(), MolRsError> {
+        if key == keys::ATOMIC_NUMBER {
+            return Err(MolRsError::validation("atomic_number cannot be cleared"));
+        }
+        if self.atom_table().entity_column(key).is_some() {
+            for id in self.atom_ids().collect::<Vec<_>>() {
+                self.clear_atom(id, key)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Live atom handles, in row order (the order [`to_frame`](Self::to_frame)
     /// writes).
     pub fn atom_ids(&self) -> impl Iterator<Item = NodeId> + '_ {
@@ -216,6 +232,70 @@ impl Atomistic {
     /// Number of atoms.
     pub fn n_atoms(&self) -> usize {
         self.graph.n_nodes()
+    }
+
+    /// Nuclear charges Z in the current atom table order. The wildcard is zero.
+    pub fn atomic_numbers(&self) -> Vec<u8> {
+        match self.atom_table().entity_column(keys::ATOMIC_NUMBER) {
+            Some(EntityColumn::I32(values, _)) => values.iter().map(|&v| v as u8).collect(),
+            None if self.n_atoms() == 0 => Vec::new(),
+            _ => unreachable!("every atom has a valid atomic number"),
+        }
+    }
+
+    /// Elemental covalent radii in ångströms in current atom-table order.
+    ///
+    /// # Errors
+    /// A wildcard or an element without a positive tabulated radius.
+    ///
+    /// ```
+    /// use molrs::{core::{Atomistic, Element, keys}, props};
+    /// let mut mol = Atomistic::new();
+    /// mol.add_atom(props! {keys::ATOMIC_NUMBER => Element::C}).unwrap();
+    /// assert!((mol.covalent_radii().unwrap()[0] - 0.76).abs() < 1e-6);
+    /// ```
+    pub fn covalent_radii(&self) -> Result<Vec<crate::op::F>, MolRsError> {
+        self.atomic_numbers()
+            .into_iter()
+            .enumerate()
+            .map(|(i, z)| {
+                crate::core::Element::by_number(z)
+                    .map(|e| f64::from(e.covalent_radius()))
+                    .filter(|r| r.is_finite() && *r > 0.)
+                    .ok_or_else(|| {
+                        MolRsError::validation(format!(
+                            "no covalent radius for atomic number {z} at row {i}"
+                        ))
+                    })
+            })
+            .collect()
+    }
+
+    /// Integer formal charges in atom table order. An absent charge means
+    /// zero. Partial charges are a separate quantity and never contribute.
+    ///
+    /// # Errors
+    ///
+    /// A specified formal charge is not a finite integer representable as i32.
+    pub fn formal_charges(&self) -> Result<Vec<i32>, MolRsError> {
+        let table = self.atom_table();
+        self.atom_ids()
+            .map(|id| match table.value(id, keys::FORMAL_CHARGE) {
+                None => Ok(0),
+                Some(EntityCell::I32(q)) => Ok(q),
+                Some(EntityCell::F64(q)) if f64::from(q as i32) == q => Ok(q as i32),
+                _ => Err(MolRsError::validation("expected an integral formal charge")),
+            })
+            .collect()
+    }
+
+    /// Sum the drawn formal charges in units of the elementary charge.
+    ///
+    /// # Errors
+    ///
+    /// Invalid charge as in [`Self::formal_charges`].
+    pub fn net_formal_charge(&self) -> Result<i64, MolRsError> {
+        Ok(self.formal_charges()?.into_iter().map(i64::from).sum())
     }
 
     /// The atoms' property columns, read-only and aligned to
@@ -246,6 +326,51 @@ impl Atomistic {
             self.set_bond_type(bid, BondOrder::Single)?;
         }
         Ok(bid)
+    }
+
+    /// Attach the edges of a row-indexed topology to an unbonded molecule.
+    ///
+    /// Each edge becomes a single bond in the given order. Atom handles,
+    /// properties and coordinates stay intact. The topology is independent
+    /// of the molecule after the assignment.
+    ///
+    /// # Errors
+    /// A different atom count, a self-bond or a molecule with existing
+    /// bonds. The molecule stays unchanged on error.
+    ///
+    /// ```
+    /// use molrs::{core::{Atomistic, Element, Topology, keys}, props};
+    /// let mut mol = Atomistic::new();
+    /// for z in [Element::H, Element::O, Element::H] {
+    ///     mol.add_atom(props! {keys::ATOMIC_NUMBER => z}).unwrap();
+    /// }
+    /// let mut top = Topology::with_atoms(3);
+    /// top.add_bonds(&[[1, 2], [1, 0]]);
+    /// mol.assign_connectivity(&top).unwrap();
+    /// assert_eq!(mol.topology().bonds(), [[1, 2], [1, 0]]);
+    /// ```
+    pub fn assign_connectivity(
+        &mut self,
+        topology: &crate::core::Topology,
+    ) -> Result<(), MolRsError> {
+        if self.n_bonds() != 0 {
+            return Err(MolRsError::validation("molecule already has bonds"));
+        }
+        if topology.n_atoms() != self.n_atoms() {
+            return Err(MolRsError::validation(
+                "connectivity and molecule have different atom counts",
+            ));
+        }
+        let atoms: Vec<_> = self.atom_ids().collect();
+        let mut bonded = self.clone();
+        for [i, j] in topology.bonds() {
+            if i == j {
+                return Err(MolRsError::validation(format!("self-bond at atom row {i}")));
+            }
+            bonded.add_bond(atoms[i], atoms[j], Props::new())?;
+        }
+        *self = bonded;
+        Ok(())
     }
 
     /// Delete one bond (its atoms stay); returns the bond as stored.
@@ -1201,6 +1326,83 @@ impl Atomistic {
 
     // ---- composition ----
 
+    fn elements(&self) -> impl Iterator<Item = Result<crate::core::Element, MolRsError>> + '_ {
+        self.atoms().enumerate().map(|(row, (_, props))| {
+            props
+                .atomic_number()
+                .and_then(crate::core::Element::by_number)
+                .ok_or_else(|| {
+                    MolRsError::validation(format!(
+                        "atom row {row} is the wildcard and names no element"
+                    ))
+                })
+        })
+    }
+
+    /// Number of atoms with atomic number greater than one.
+    /// Hydrogen isotopes and implicit hydrogens do not contribute.
+    ///
+    /// # Errors
+    ///
+    /// A wildcard has no element and cannot be classified.
+    pub fn n_heavy_atoms(&self) -> Result<usize, MolRsError> {
+        self.elements().try_fold(0, |count, elem| {
+            Ok(count + usize::from(elem? != crate::core::Element::H))
+        })
+    }
+
+    fn element_counts(
+        &self,
+    ) -> Result<std::collections::BTreeMap<&'static str, usize>, MolRsError> {
+        let mut counts = std::collections::BTreeMap::new();
+        for element in self.elements() {
+            *counts.entry(element?.symbol()).or_default() += 1;
+        }
+        Ok(counts)
+    }
+
+    /// Compare the atoms present in this graph to a simple molecular formula.
+    ///
+    /// Element order is immaterial. Each symbol may occur once, optionally
+    /// followed by a positive decimal count. Isotopes count toward their
+    /// element and implicit hydrogens are not drawn. Charges, groups, leading
+    /// zeros and malformed strings do not match. Only an empty graph matches
+    /// the empty string.
+    ///
+    /// # Errors
+    ///
+    /// [`MolRsError::Validation`] for a wildcard atom, as in [`Self::formula`].
+    pub fn matches_formula(&self, formula: &str) -> Result<bool, MolRsError> {
+        let mut remaining = self.element_counts()?;
+        let bytes = formula.as_bytes();
+        let mut pos = 0;
+        while pos < bytes.len() {
+            let first = pos;
+            if !bytes[pos].is_ascii_uppercase() {
+                return Ok(false);
+            }
+            pos += 1;
+            if bytes.get(pos).is_some_and(u8::is_ascii_lowercase) {
+                pos += 1;
+            }
+            let Some(count) = remaining.remove(&formula[first..pos]) else {
+                return Ok(false);
+            };
+            let start = pos;
+            while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
+                pos += 1;
+            }
+            if start == pos {
+                if count != 1 {
+                    return Ok(false);
+                }
+            } else if bytes[start] == b'0' || formula[start..pos].parse::<usize>() != Ok(count) {
+                return Ok(false);
+            }
+        }
+        Ok(remaining.is_empty())
+    }
+
     /// The molecular formula in Hill order: carbon first, then hydrogen,
     /// then every other element alphabetically by symbol; with no carbon,
     /// every element alphabetically, hydrogen included. A count of one is
@@ -1211,19 +1413,7 @@ impl Atomistic {
     /// [`MolRsError::Validation`] when an atom is the wildcard (atomic
     /// number 0), which names no element; the message gives its row.
     pub fn formula(&self) -> Result<String, MolRsError> {
-        let mut counts: std::collections::BTreeMap<&'static str, usize> =
-            std::collections::BTreeMap::new();
-        for (row, (_, props)) in self.atoms().enumerate() {
-            let element = props
-                .atomic_number()
-                .and_then(crate::core::Element::by_number)
-                .ok_or_else(|| {
-                    MolRsError::validation(format!(
-                        "atom row {row} is the wildcard and names no element"
-                    ))
-                })?;
-            *counts.entry(element.symbol()).or_default() += 1;
-        }
+        let counts = self.element_counts()?;
         let hill_first: &[&str] = if counts.contains_key("C") {
             &["C", "H"]
         } else {
@@ -1260,13 +1450,13 @@ impl Atomistic {
     ///
     /// # Model defaults
     ///
-    /// Two atom keys have one exact meaning when an atom does not carry them:
-    /// no [`keys::FORMAL_CHARGE`] is a formal charge of 0 (what
-    /// [`Props::formal_charge`] reads) and no [`keys::IS_AROMATIC`] is not
-    /// aromatic. A line notation states them only on the atoms that need them
-    /// (`[N+]`, `c`), so where some atoms carry the key the column is written
-    /// dense with that value rather than null on the rest. Keys whose absence
-    /// says "not stated" ([`keys::H_COUNT`], a declared count) stay nullable.
+    /// A missing [formal charge](keys::FORMAL_CHARGE) is neutral. An unmarked
+    /// atom is not [aromatic](keys::IS_AROMATIC). An unspecified
+    /// [map number](keys::ATOM_MAP) or [isotope](keys::ISOTOPE) is zero, as
+    /// in a connection table. For these keys an existing column is dense,
+    /// including after individual annotations have been cleared. A declared
+    /// [hydrogen count](keys::H_COUNT) stays nullable because omitting it
+    /// and stating zero have distinct chemical meanings.
     ///
     /// # Errors
     ///
@@ -1280,6 +1470,8 @@ impl Atomistic {
         if let Some(atoms) = frame.get_mut("atoms") {
             fill_null_cells(atoms, keys::FORMAL_CHARGE, 0_i64)?;
             fill_null_cells(atoms, keys::IS_AROMATIC, false)?;
+            fill_null_cells(atoms, keys::ATOM_MAP, 0_u64)?;
+            fill_null_cells(atoms, keys::ISOTOPE, 0_u64)?;
             crate::core::Element::fill_symbols(&mut frame)?;
         }
         Ok(frame)
@@ -1409,7 +1601,8 @@ impl Atomistic {
         atoms: &[NodeId],
     ) -> Result<(Atomistic, HashMap<NodeId, NodeId>), MolRsError> {
         let induced = self.graph.induced_subgraph(atoms)?;
-        let atomistic = Atomistic::promote(induced.graph)?;
+        let mut atomistic = Atomistic::promote(induced.graph)?;
+        crate::core::stereo::rebase_subgraph(self, &mut atomistic, &induced.node_map)?;
         Ok((atomistic, induced.node_map))
     }
 
@@ -1436,6 +1629,7 @@ impl Atomistic {
             whole_groups,
         )?;
         let mut atomistic = Atomistic::promote(ball.graph)?;
+        crate::core::stereo::rebase_subgraph(self, &mut atomistic, &ball.node_map)?;
         if regenerate_topology {
             atomistic.generate_topology(true, true, false, true, false)?;
         }
@@ -1475,6 +1669,15 @@ impl Atomistic {
     /// [`MolGraph::canonical_order`]).
     pub fn canonical_order(&self) -> Vec<NodeId> {
         self.graph.canonical_order()
+    }
+
+    /// Canonical order of the drawn graph, ignoring the localized single
+    /// or double phase on aromatic bonds. Uses the same atom labels as
+    /// [`Self::canonical_order`], including element, charge and aromaticity.
+    /// Atom maps, implicit hydrogen counts, isotope and stereo are excluded.
+    /// Makes no change to stored bond numbers or [`Self::structural_hash`].
+    pub fn delocalized_order(&self) -> Vec<NodeId> {
+        super::graph_hash::labeled_order(self, true, |_| [0; 3])
     }
 
     /// Whether `self` and `other` are isomorphic as labeled molecular graphs.
@@ -1687,6 +1890,71 @@ mod tests {
     use crate::props;
     use ndarray::Array1;
     use std::collections::HashSet;
+
+    #[test]
+    fn assign_connectivity_is_atomic_and_uses_current_rows() {
+        use crate::core::Topology;
+        let mut mol = Atomistic::new();
+        let discarded = mol
+            .add_atom(props! {keys::ATOMIC_NUMBER => Element::C})
+            .unwrap();
+        for z in [Element::H, Element::H, Element::O] {
+            mol.add_atom(props! {keys::ATOMIC_NUMBER => z}).unwrap();
+        }
+        mol.del_atom(discarded).unwrap();
+        let rows: Vec<_> = mol.atom_ids().collect();
+        let mut bad = Topology::with_atoms(3);
+        bad.add_bonds(&[[0, 1], [2, 2]]);
+        assert!(mol.assign_connectivity(&bad).is_err());
+        assert!(mol.assign_connectivity(&Topology::with_atoms(2)).is_err());
+        assert_eq!(mol.n_bonds(), 0);
+        let mut top = Topology::with_atoms(3);
+        top.add_bonds(&[[2, 0], [0, 1]]);
+        mol.assign_connectivity(&top).unwrap();
+        assert_eq!(mol.atom_ids().collect::<Vec<_>>(), rows);
+        assert_eq!(mol.topology().bonds(), top.bonds());
+        for bond in mol.bond_ids() {
+            assert_eq!(mol.bond_type(bond).unwrap(), BondOrder::Single);
+            assert_eq!(mol.bond_number(bond).unwrap(), BondNumber::Single);
+        }
+        assert!(mol.assign_connectivity(&Topology::with_atoms(3)).is_err());
+        assert_eq!(mol.topology().bonds(), top.bonds());
+    }
+
+    #[test]
+    fn covalent_radii_are_positive_and_wildcards_are_unknown() {
+        let mut m = Atomistic::new();
+        assert!(m.covalent_radii().unwrap().is_empty());
+        let star = m.add_atom(props! {keys::ATOMIC_NUMBER => 0_i32}).unwrap();
+        m.add_atom(props! {keys::ATOMIC_NUMBER => Element::Cl})
+            .unwrap();
+        assert!(m.covalent_radii().is_err());
+        m.del_atom(star).unwrap();
+        let r = m.covalent_radii().unwrap();
+        assert_eq!(r.len(), 1);
+        assert!((r[0] - 1.02).abs() < 1e-6);
+    }
+
+    #[test]
+    fn atomic_columns_follow_edits_and_distinguish_formal_charge() {
+        let mut m = Atomistic::new();
+        assert!(m.atomic_numbers().is_empty());
+        let h = m
+            .add_atom(props! { keys::ATOMIC_NUMBER => Element::H, keys::CHARGE => 0.25 })
+            .unwrap();
+        m.add_atom(props! { keys::ATOMIC_NUMBER => Element::O, keys::FORMAL_CHARGE => -1. })
+            .unwrap();
+        assert_eq!(m.atomic_numbers(), [1, 8]);
+        assert_eq!(m.formal_charges().unwrap(), [0, -1]);
+        assert_eq!(m.net_formal_charge().unwrap(), -1);
+        m.set_atom(h, keys::FORMAL_CHARGE, 1.).unwrap();
+        assert_eq!(m.net_formal_charge().unwrap(), 0);
+        assert!(m.set_atom(h, keys::FORMAL_CHARGE, 0.5).is_err());
+        assert_eq!(m.formal_charges().unwrap(), [1, -1]);
+        m.del_atom(h).unwrap();
+        assert_eq!(m.atomic_numbers(), [8]);
+        assert_eq!(m.formal_charges().unwrap(), [-1]);
+    }
 
     #[test]
     fn merge_returns_complete_node_map() {
@@ -2434,6 +2702,33 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(symbols, ["O", "H"]);
+    }
+
+    #[test]
+    fn a_missing_map_or_isotope_has_a_dense_zero_but_h_count_is_nullable() {
+        let mut mol = Atomistic::new();
+        let first = mol
+            .add_atom(props! {
+                keys::ATOMIC_NUMBER => Element::C, keys::ATOM_MAP => 7,
+                keys::ISOTOPE => 13, keys::H_COUNT => 3
+            })
+            .unwrap();
+        mol.add_atom(props! { keys::ATOMIC_NUMBER => Element::O })
+            .unwrap();
+        for expected_map in [7, 0] {
+            let frame = mol.to_frame().unwrap();
+            let atoms = &frame["atoms"];
+            for (key, value) in [(keys::ATOM_MAP, expected_map), (keys::ISOTOPE, 13)] {
+                assert_eq!(atoms.validity(key), None);
+                let values = atoms.get(key).unwrap().get::<u64>().unwrap();
+                assert_eq!([values[[0]], values[[1]]], [value, 0]);
+            }
+            assert_eq!(
+                atoms.validity(keys::H_COUNT),
+                Some([true, false].as_slice())
+            );
+            mol.clear_atom(first, keys::ATOM_MAP).unwrap();
+        }
     }
 
     /// An ion read from SMILES states its charge on one atom only; the frame
@@ -3607,6 +3902,23 @@ mod tests {
     }
 
     #[test]
+    fn heavy_count_excludes_hydrogen_isotopes_and_rejects_a_wildcard() {
+        let mut mol = atoms_of(&[Element::C, Element::H, Element::He, Element::Cl]);
+        mol.add_atom(props! { keys::ATOMIC_NUMBER => Element::H, keys::ISOTOPE => 2 })
+            .unwrap();
+        assert_eq!(mol.n_heavy_atoms().unwrap(), 3);
+        assert_eq!(atoms_of(&[]).n_heavy_atoms().unwrap(), 0);
+        mol.add_atom(props! { keys::ATOMIC_NUMBER => 0_u8 })
+            .unwrap();
+        assert!(
+            mol.n_heavy_atoms()
+                .unwrap_err()
+                .to_string()
+                .contains("row 5")
+        );
+    }
+
+    #[test]
     fn formula_is_in_hill_order() {
         use Element::{C, Cl, H, Na, O};
         assert_eq!(
@@ -3618,6 +3930,56 @@ mod tests {
         assert_eq!(atoms_of(&[O, H, H]).formula().unwrap(), "H2O");
         assert_eq!(atoms_of(&[Na, Cl]).formula().unwrap(), "ClNa");
         assert_eq!(atoms_of(&[]).formula().unwrap(), "");
+    }
+
+    #[test]
+    fn matches_formula_compares_element_counts_in_any_order() {
+        use Element::{C, Cl, H, Na, O};
+        let g = atoms_of(&[C, H, O, H, C, H, H, H, H]);
+        for s in ["C2H6O", "H6C2O", "O1H6C2"] {
+            assert!(g.matches_formula(s).unwrap(), "{s}");
+        }
+        let salt = atoms_of(&[Na, Cl]);
+        assert!(salt.matches_formula("NaCl").unwrap());
+        assert!(salt.matches_formula("ClNa").unwrap());
+        assert!(!salt.matches_formula("Nacl").unwrap());
+        assert!(atoms_of(&[]).matches_formula("").unwrap());
+        assert!(!atoms_of(&[]).matches_formula("H0").unwrap());
+    }
+
+    #[test]
+    fn matches_formula_rejects_invalid_symbols_counts_and_partial_matches() {
+        let g = atoms_of(&[Element::O, Element::H, Element::H]);
+        for s in [
+            "",
+            "H2O2",
+            "O",
+            " H2O",
+            "H2O\n",
+            "H2O0",
+            "H02O",
+            "H2O1+",
+            "H2OH2",
+            "H2Xx",
+            "D2O",
+            "H2Ö",
+            "h2o",
+            "H2(O)",
+            "H999999999999999999999999O",
+        ] {
+            assert!(!g.matches_formula(s).unwrap(), "{s:?}");
+        }
+        let mut wildcard = atoms_of(&[Element::C]);
+        wildcard
+            .add_atom(props! { keys::ATOMIC_NUMBER => 0_u8 })
+            .unwrap();
+        assert!(
+            wildcard
+                .matches_formula("C")
+                .unwrap_err()
+                .to_string()
+                .contains("row 1")
+        );
     }
 
     #[test]

@@ -5,6 +5,28 @@ use crate::io::invalid_data;
 use molrs::op::{F, I};
 use std::collections::HashMap;
 
+// General-format decimals with the exponent chosen after rounding. Use the
+// same significant digits for both fixed and exponential presentation.
+pub(super) fn number(value: F) -> std::io::Result<String> {
+    if !value.is_finite() {
+        return Err(invalid_data("expected a finite LAMMPS value"));
+    }
+    let decimal = format!("{value:.16e}");
+    let (mantissa, exponent) = decimal.split_once('e').expect("exponential format");
+    let exponent = exponent.parse::<i32>().expect("integer exponent");
+    if !(-4..17).contains(&exponent) {
+        let short = mantissa.trim_end_matches('0').trim_end_matches('.');
+        return Ok(format!("{short}e{exponent:+03}"));
+    }
+    let precision = (16 - exponent) as usize;
+    let fixed = format!("{value:.precision$}");
+    if precision == 0 {
+        Ok(fixed)
+    } else {
+        Ok(fixed.trim_end_matches('0').trim_end_matches('.').to_owned())
+    }
+}
+
 /// Split a line on whitespace. Token count is small (≤ ~20); float parsing
 /// dominates cost on large files, not the token `Vec`.
 ///

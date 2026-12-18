@@ -556,6 +556,10 @@ fn a_system_with_no_legal_assignment_is_left_untouched() {
     // the molecule must not come back half-assigned.
     let before = parse(UNKEKULIZABLE);
     let after = standardize(UNKEKULIZABLE);
+    assert_eq!(signature(&before), signature(&after));
+    let mut standalone = before.clone();
+    assert!(!assign_kekule_bond_orders(&mut standalone).unwrap());
+    assert_eq!(signature(&before), signature(&standalone));
 
     let half_assigned = after.bonds().any(|(bid, _)| {
         bond_type(&after, bid) == TYPE_AROMATIC && bond_number(&after, bid) == NUMBER_UNKNOWN
@@ -678,4 +682,23 @@ fn a_protonated_ring_nitrogen_never_ends_up_four_valent() {
             );
         }
     }
+}
+
+#[test]
+fn reassigning_mixed_notation_checks_the_other_ring_and_preserves_the_phase() {
+    use crate::perceive::reassign_aromaticity;
+    let mut mol = standardize("c1ccccc1-C2=CC=CC=C2");
+    assert_eq!(aromatic_bonds(&mol).len(), 6);
+    let before = signature(&mol);
+    reassign_aromaticity(&mut mol).unwrap();
+    assert_eq!(aromatic_bonds(&mol).len(), 12);
+    let after = signature(&mol);
+    assert!(before.iter().all(|(edge, (_, n))| after[edge].1 == *n));
+    assert_eq!(after[&(5, 6)], (TYPE_SINGLE, NUMBER_SINGLE));
+    reassign_aromaticity(&mut mol).unwrap();
+    assert_eq!(signature(&mol), after);
+    let mut impossible = parse(UNKEKULIZABLE);
+    let before = signature(&impossible);
+    assert!(reassign_aromaticity(&mut impossible).is_err());
+    assert_eq!(signature(&impossible), before);
 }

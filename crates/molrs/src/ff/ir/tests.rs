@@ -144,6 +144,7 @@ fn every_builtin_kernel_has_its_spec() {
         ("dihedral", "rb"),
         ("drude", "harmonic"),
         ("improper", "class2"), // LAMMPS coefficient codec, no molrs kernel
+        ("polarization", "thole"),
         ("virtual_site", "average2"),
         ("virtual_site", "average3"),
         ("virtual_site", "outofplane3"),
@@ -577,6 +578,46 @@ fn one_bond(name: &str) -> (ForceField, Frame) {
     frame.insert("atoms", atoms);
     frame.insert("bonds", bonds);
     (ff, frame)
+}
+
+/// `polarization thole` is a declaration: its style parameters say which
+/// induction an engine runs, and no kernel or expression prices it, so a
+/// compile builds nothing for it and the energy is the rest of the field's.
+#[test]
+fn polarization_thole_is_declared_and_prices_no_energy() {
+    let r = Registry::builtin();
+    let category = r.category("polarization").unwrap();
+    assert!(!category.prices_energy());
+    assert_eq!(
+        (category.arity, &*category.block),
+        (Arity::Exact(0), "atoms")
+    );
+    let (spec, kernel) = r.style("polarization", "thole").unwrap();
+    assert!(kernel.is_none() && spec.expression.is_none() && spec.params.is_empty());
+    let defaults: Vec<(&str, Option<&str>)> = spec
+        .style_params
+        .iter()
+        .map(|p| (&*p.name, p.default.as_ref().and_then(|v| v.as_text())))
+        .collect();
+    assert_eq!(
+        defaults,
+        [("scheme", Some("mutual")), ("group", Some("molecule"))]
+    );
+
+    let (mut ff, frame) = one_bond("harmonic");
+    let coordinates = [0.0, 0.0, 0.0, 1.6, 0.0, 0.0];
+    let plain = PotentialCompiler::new(&ff)
+        .compile(&frame)
+        .unwrap()
+        .energy_at(&coordinates);
+    let mut params = Params::new();
+    params.set("scheme", "direct");
+    ff.def_style("polarization", "thole", params).unwrap();
+    let declared = PotentialCompiler::new(&ff)
+        .compile(&frame)
+        .unwrap()
+        .energy_at(&coordinates);
+    assert_eq!(declared, plain);
 }
 
 /// Without samples the check runs at the first compile, on real terms, and

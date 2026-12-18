@@ -129,6 +129,7 @@ from molpy._core import (
     write_lammps_data,
     write_lammps_dump,
     write_lammps_dump_local,
+    write_lammps_inputs,
     write_lammps_molecule,
     write_lammps_molecule_json,
     write_mol2,
@@ -139,6 +140,7 @@ from molpy._core import (
     write_wire_frame,
     write_xsf,
     write_xtc,
+    write_sdf,
     write_xyz,
 )
 
@@ -225,6 +227,7 @@ __all__ = [
     "write_lammps_data",
     "write_lammps_dump",
     "write_lammps_dump_local",
+    "write_lammps_inputs",
     "write_lammps_molecule",
     "write_lammps_molecule_json",
     "write_mol2",
@@ -235,6 +238,7 @@ __all__ = [
     "write_wire_frame",
     "write_xsf",
     "write_xtc",
+    "write_sdf",
     "write_xyz",
     "xml",
     "xtc",

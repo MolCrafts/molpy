@@ -206,6 +206,7 @@ columns! {
     SRC_PORT: "src_port", Uint, Scalar, NotAQuantity, "Zero-based template port row of a CG assembly bond's first endpoint; paired with dst_port.";
     STEREO: "stereo", Str, Scalar, NotAQuantity, "Stereo marker. On an atom: tetrahedral chirality `\"CW\"` / `\"CCW\"`, clockwise or anticlockwise seen from the first substituent of the reference order (bond neighbors in bond order; one implicit hydrogen, `h_count` 1 with three neighbors, is placed first). `\"unspecified\"` is perception's empty label. On a bond: `\"E\"` / `\"Z\"` / `\"either\"` is the double-bond geometry of the highest-Z substituent on each end (opposite sides are E). `\"up\"` / `\"down\"` is a slash that is not that geometry — a ring digit, or a cumulene end — and is `/` / `\\` from the bond's first endpoint toward its second. They are not two spellings of one fact.";
     STYLE: "style", Str, Scalar, NotAQuantity, "Force-field style of a relation row, picking among styles of one category that hold the row's `type` (hybrid styles).";
+    TINKER_TYPE: "tinker_type", Uint, Scalar, NotAQuantity, "Positive per-atom type in the LAMMPS Tinker Types section, distinct from the atom type.";
     TYPE: "type", Str, Scalar, NotAQuantity, "Force-field type label. Always a String: a label is what survives a round trip through a force field. Numeric ordinals live in `type_id`.";
     TYPE_ID: "type_id", Uint, Scalar, NotAQuantity, "Numeric type ordinal as used by formats that number their types (LAMMPS). Format-local; the force field reads `type`.";
     VX: "vx", Float, Scalar, Of(Velocity), "x-velocity. Unit follows the force field's `units` setting; molrs stores raw numbers.";
@@ -282,7 +283,7 @@ blocks! {
     RowKind::Node,
     None,
     &[],
-    &[consts::X, consts::Y, consts::Z, consts::VX, consts::VY, consts::VZ, consts::FX, consts::FY, consts::FZ, consts::IX, consts::IY, consts::IZ, consts::ID, consts::ATOMIC_NUMBER, consts::ELEMENT, consts::TYPE, consts::TYPE_ID, consts::NAME, consts::CHARGE, consts::FORMAL_CHARGE, consts::ATOM_MAP, consts::IS_AROMATIC, consts::H_COUNT, consts::ISOTOPE, consts::STEREO, consts::MASS, consts::MOL_ID, consts::REACT_ID, consts::RES_ID, consts::RES_NAME, consts::CHAIN, consts::ICODE, consts::ALTLOC, consts::HETERO, consts::OCCUPANCY, consts::B_FACTOR, consts::BEAD_TYPE, consts::FREE, consts::QUATW, consts::QUATI, consts::QUATJ, consts::QUATK, consts::MUX, consts::MUY, consts::MUZ, consts::AXIS_X, consts::AXIS_Y, consts::AXIS_Z],
+    &[consts::X, consts::Y, consts::Z, consts::VX, consts::VY, consts::VZ, consts::FX, consts::FY, consts::FZ, consts::IX, consts::IY, consts::IZ, consts::ID, consts::ATOMIC_NUMBER, consts::ELEMENT, consts::TYPE, consts::TYPE_ID, consts::TINKER_TYPE, consts::NAME, consts::CHARGE, consts::FORMAL_CHARGE, consts::ATOM_MAP, consts::IS_AROMATIC, consts::H_COUNT, consts::ISOTOPE, consts::STEREO, consts::MASS, consts::MOL_ID, consts::REACT_ID, consts::RES_ID, consts::RES_NAME, consts::CHAIN, consts::ICODE, consts::ALTLOC, consts::HETERO, consts::OCCUPANCY, consts::B_FACTOR, consts::BEAD_TYPE, consts::FREE, consts::QUATW, consts::QUATI, consts::QUATJ, consts::QUATK, consts::MUX, consts::MUY, consts::MUZ, consts::AXIS_X, consts::AXIS_Y, consts::AXIS_Z],
     "Per-atom properties. The node table relation blocks index into.";
     BONDS = "bonds",
     RowKind::Relation { arity: 2 },

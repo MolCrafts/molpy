@@ -35,6 +35,8 @@
 
 mod distgeom;
 mod report;
+mod torsion;
+pub use torsion::{rotate_bond, set_dihedral};
 
 /// ETKDGv3 conformer-embedding pipeline (the active [`Conformer`] backend);
 /// reached only through [`Conformer::generate`].
@@ -345,6 +347,38 @@ mod tests {
         }
     }
 
+    /// Unspecified tetrahedra in a cage cannot all have the same signed
+    /// volume in atom-table order. Opposite bridges must stay apart.
+    #[cfg(feature = "smiles")]
+    #[test]
+    fn bridged_carbons_stay_separated_without_stereo_tags() {
+        use molrs::io::smiles::SmilesIr;
+        for text in ["C1CC2CCC1C2", "C1C2CCC1CC2", "C12C3C4C1C5C2C3C45"] {
+            let m = SmilesIr::parse(text).unwrap().to_atomistic().unwrap();
+            for seed in [0, 140] {
+                let (mol, _) = Conformer::new(true, 0, Some(seed), false, true, true)
+                    .generate(&m)
+                    .expect("a bridged hydrocarbon embeds");
+                let x = coords(&mol);
+                let bounds = super::distgeom::DgConstraints::from_graph(&mol)
+                    .unwrap()
+                    .bounds;
+                for i in 1..m.n_atoms() {
+                    for j in 0..i {
+                        let d = (0..3)
+                            .map(|k| (x[i][k] - x[j][k]).powi(2))
+                            .sum::<f64>()
+                            .sqrt();
+                        assert!(
+                            d > bounds.lower(i, j) * 0.8 && d < bounds.upper(i, j) * 1.2,
+                            "{text} seed {seed}: {i}-{j} distance {d}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// A PEO heptamer's 3D refinement can relieve its torsion strain by
     /// straightening a C–O–C to 180° (seed 7 does), where the torsions through
     /// it are undefined; that attempt is rejected and the embedding keeps every
@@ -382,6 +416,76 @@ mod tests {
         ] {
             let (out, _report) = embedder.generate(&frag).expect("ethane embeds");
             assert_eq!(out.n_atoms(), 8);
+        }
+    }
+}
+
+#[cfg(all(test, feature = "smiles"))]
+mod stereo_tests {
+    use super::Conformer;
+    use crate::core::keys::STEREO;
+    use crate::io::smiles::SmilesIr;
+    use crate::perceive::{add_hydrogens, assign_stereo};
+
+    fn check_labels(text: &str, seed: u64) {
+        let graph = SmilesIr::parse(text).unwrap().to_atomistic().unwrap();
+        let original = add_hydrogens(&graph).unwrap();
+        let (mut result, _) = Conformer::new(true, 0, Some(seed), false, true, true)
+            .generate(&graph)
+            .unwrap();
+        let mut declared = 0;
+        for id in result.atom_ids().collect::<Vec<_>>() {
+            if result.get_atom(id).unwrap().get_str(STEREO).is_some() {
+                result.clear_atom(id, STEREO).unwrap();
+            }
+        }
+        for id in result.bonds().map(|(id, _)| id).collect::<Vec<_>>() {
+            if result.get_bond(id).unwrap().props.get_str(STEREO).is_some() {
+                result.clear_bond(id, STEREO).unwrap();
+            }
+        }
+        assign_stereo(&mut result).unwrap();
+        for ((_, a), (_, b)) in original.atoms().zip(result.atoms()) {
+            if let Some(label) = a.get_str(STEREO) {
+                assert_eq!(Some(label), b.get_str(STEREO), "{text}, seed {seed}");
+                declared += 1;
+            }
+        }
+        for ((_, a), (_, b)) in original.bonds().zip(result.bonds()) {
+            if let Some(label) = a.props.get_str(STEREO) {
+                assert_eq!(Some(label), b.props.get_str(STEREO), "{text}, seed {seed}");
+                declared += 1;
+            }
+        }
+        assert!(declared > 0, "missing input descriptors for {text}");
+    }
+
+    #[test]
+    fn embedded_tetrahedra_follow_the_declared_bond_order() {
+        for text in [
+            "F[C@](Cl)(Br)I",
+            "F[C@@](Cl)(Br)I",
+            "N[C@@H](C)C(=O)O",
+            "C[C@H](F)[C@@H](Cl)Br",
+            "F[Si@@](Cl)(Br)I",
+        ] {
+            check_labels(text, 140);
+        }
+    }
+
+    #[test]
+    fn double_bond_geometry_survives_embedding_and_refinement() {
+        for text in [
+            "F/C=C/F",
+            r"F/C=C\F",
+            "C/C=N/O",
+            r"C/C=N\O",
+            r"C/C=C(/F)Cl",
+            r"F/C=C/C=C\Br",
+        ] {
+            for seed in [0, 140] {
+                check_labels(text, seed);
+            }
         }
     }
 }

@@ -114,15 +114,6 @@ impl DistanceViolations {
     }
 }
 
-/// One chiral-volume violation term (RDKit `ChiralViolationContribs`).
-#[derive(Clone, Copy)]
-struct ChiralVolume {
-    idx: [usize; 4],
-    vol_lower: f64,
-    vol_upper: f64,
-    weight: f64,
-}
-
 /// The first-stage error function of an ETKDG embedding: distance-bound
 /// violations, chiral-volume violations and the fourth-dimension penalty
 /// (RDKit `DistGeom::constructForceField` with `weightChiral`,
@@ -131,7 +122,8 @@ pub(crate) struct ViolationEnergy {
     n: usize,
     dim: usize,
     distances: DistanceViolations,
-    chiral: Vec<ChiralVolume>,
+    chiral: Vec<ChiralConstraint>,
+    chiral_weight: f64,
     fourth_weight: f64,
 }
 
@@ -149,22 +141,16 @@ impl ViolationEnergy {
         weight_chiral: f64,
         weight_fourth: f64,
     ) -> Self {
-        let mut volumes = Vec::new();
-        if weight_chiral > 1e-8 {
-            for c in chiral {
-                volumes.push(ChiralVolume {
-                    idx: c.neighbors,
-                    vol_lower: c.volume_lower,
-                    vol_upper: c.volume_upper,
-                    weight: weight_chiral,
-                });
-            }
-        }
         Self {
             n: bounds.len(),
             dim,
             distances: DistanceViolations::new(bounds, dim, basin),
-            chiral: volumes,
+            chiral: if weight_chiral > 1e-8 {
+                chiral.to_vec()
+            } else {
+                Vec::new()
+            },
+            chiral_weight: weight_chiral,
             fourth_weight: if dim == 4 { weight_fourth } else { 0.0 },
         }
     }
@@ -180,7 +166,7 @@ impl ViolationEnergy {
 
         // Chiral-volume violations (computed using only the first 3 dims).
         for c in &self.chiral {
-            energy += chiral_violation(p, dim, c, grad);
+            energy += chiral_violation(p, dim, c, self.chiral_weight, grad);
         }
 
         // Fourth-dimension penalty.
@@ -188,7 +174,7 @@ impl ViolationEnergy {
             for i in 0..self.n {
                 let pid = i * dim + 3;
                 energy += self.fourth_weight * p[pid] * p[pid];
-                grad[pid] += self.fourth_weight * p[pid];
+                grad[pid] += 2.0 * self.fourth_weight * p[pid];
             }
         }
         energy
@@ -209,52 +195,34 @@ fn edges(p: &[f64], idx: [usize; 4], dim: usize) -> [[f64; 3]; 3] {
     [edge(i1), edge(i2), edge(i3)]
 }
 
-/// One chiral term's violation energy at `p`; its gradient is added into
-/// `grad` (RDKit `ChiralViolationContribs::getGrad`, 12 components).
-fn chiral_violation(p: &[f64], dim: usize, c: &ChiralVolume, grad: &mut [f64]) -> f64 {
-    let [i1, i2, i3, i4] = c.idx;
-    let [v1, v2, v3] = edges(p, c.idx, dim);
-    let vol = dot(v1, cross(v2, v3));
-
-    let (energy, pre) = if vol < c.vol_lower {
-        (
-            c.weight * (vol - c.vol_lower) * (vol - c.vol_lower),
-            c.weight * (vol - c.vol_lower),
-        )
-    } else if vol > c.vol_upper {
-        (
-            c.weight * (vol - c.vol_upper) * (vol - c.vol_upper),
-            c.weight * (vol - c.vol_upper),
-        )
-    } else {
+/// The penalty is w (V − V_bound)². The derivative of the triple product
+/// with respect to each edge is the cross product of the other two. The
+/// fourth vertex enters all three edges with a minus sign.
+fn chiral_violation(
+    p: &[f64],
+    dim: usize,
+    c: &ChiralConstraint,
+    weight: f64,
+    grad: &mut [f64],
+) -> f64 {
+    let [i, j, k, origin] = c.neighbors;
+    let [a, b, d] = edges(p, c.neighbors, dim);
+    let da = cross(b, d);
+    let vol = dot(a, da);
+    let (lower, upper) = c.signed_bounds(vol);
+    let error = vol - vol.clamp(lower, upper);
+    if error == 0.0 {
         return 0.0;
-    };
-
-    grad[dim * i1] += pre * (v2[1] * v3[2] - v3[1] * v2[2]);
-    grad[dim * i1 + 1] += pre * (v3[0] * v2[2] - v2[0] * v3[2]);
-    grad[dim * i1 + 2] += pre * (v2[0] * v3[1] - v3[0] * v2[1]);
-
-    grad[dim * i2] += pre * (v3[1] * v1[2] - v3[2] * v1[1]);
-    grad[dim * i2 + 1] += pre * (v3[2] * v1[0] - v3[0] * v1[2]);
-    grad[dim * i2 + 2] += pre * (v3[0] * v1[1] - v3[1] * v1[0]);
-
-    grad[dim * i3] += pre * (v2[2] * v1[1] - v2[1] * v1[2]);
-    grad[dim * i3 + 1] += pre * (v2[0] * v1[2] - v2[2] * v1[0]);
-    grad[dim * i3 + 2] += pre * (v2[1] * v1[0] - v2[0] * v1[1]);
-
-    grad[dim * i4] += pre
-        * (p[i1 * dim + 2] * (p[i2 * dim + 1] - p[i3 * dim + 1])
-            + p[i2 * dim + 2] * (p[i3 * dim + 1] - p[i1 * dim + 1])
-            + p[i3 * dim + 2] * (p[i1 * dim + 1] - p[i2 * dim + 1]));
-    grad[dim * i4 + 1] += pre
-        * (p[i1 * dim] * (p[i2 * dim + 2] - p[i3 * dim + 2])
-            + p[i2 * dim] * (p[i3 * dim + 2] - p[i1 * dim + 2])
-            + p[i3 * dim] * (p[i1 * dim + 2] - p[i2 * dim + 2]));
-    grad[dim * i4 + 2] += pre
-        * (p[i1 * dim + 1] * (p[i2 * dim] - p[i3 * dim])
-            + p[i2 * dim + 1] * (p[i3 * dim] - p[i1 * dim])
-            + p[i3 * dim + 1] * (p[i1 * dim] - p[i2 * dim]));
-    energy
+    }
+    let factor = 2.0 * weight * error;
+    for (row, derivative) in [(i, da), (j, cross(d, a)), (k, cross(a, b))] {
+        for (axis, value) in derivative.into_iter().enumerate() {
+            let delta = factor * value;
+            grad[dim * row + axis] += delta;
+            grad[dim * origin + axis] -= delta;
+        }
+    }
+    weight * error * error
 }
 
 /// Signed chiral volume `v₁ · (v₂ × v₃)`, `v_a = p_a − p₄`, of four points in
@@ -268,6 +236,7 @@ pub(crate) fn chiral_volume(p: &[f64], idx: [usize; 4], dim: usize) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conformer::distgeom::ChiralSign;
 
     /// A right-handed tetrahedron: apex above the origin, base on the axes.
     fn tetrahedron(dim: usize) -> Vec<f64> {
@@ -299,6 +268,88 @@ mod tests {
             p[a * 4 + 3] = 9.0 * a as f64; // anything in dimension 4 is ignored
         }
         assert_eq!(chiral_volume(&p, [0, 1, 2, 3], 4), 1.0);
+    }
+
+    fn objective(sign: ChiralSign, dim: usize) -> ViolationEnergy {
+        let (lo, hi) = match sign {
+            ChiralSign::Negative => (-8., -2.),
+            _ => (2., 8.),
+        };
+        let centre = ChiralConstraint {
+            center: 0,
+            neighbors: [0, 1, 2, 3],
+            volume_lower: lo,
+            volume_upper: hi,
+            sign,
+        };
+        let mut bounds = BoundsMatrix::new(4, 0.);
+        for i in 1..4 {
+            for j in 0..i {
+                bounds.set_raw(j, i, 10.);
+            }
+        }
+        ViolationEnergy::new(&bounds, &[centre], dim, 20., 0.75, 0.5)
+    }
+
+    #[test]
+    fn unspecified_centres_penalize_flatness_without_imposing_handedness() {
+        use ChiralSign::*;
+        let mut p = tetrahedron(3);
+        let mut g = [0.; 12];
+        for scale in [0.5_f64, 3., 9.] {
+            let expected = 0.75 * (scale - scale.clamp(2., 8.)).powi(2);
+            for sign in [-1., 1.] {
+                p[0] = sign * scale;
+                assert_eq!(objective(Unknown, 3).energy_grad(&p, &mut g), expected);
+                for (hand, direction) in [(Positive, 1.), (Negative, -1.)] {
+                    let signed = direction * p[0];
+                    let error = signed - signed.clamp(2., 8.);
+                    assert_eq!(
+                        objective(hand, 3).energy_grad(&p, &mut g),
+                        0.75 * error * error
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn chiral_and_fourth_dimension_gradients_match_energy_differences() {
+        use ChiralSign::*;
+        for dim in [3, 4] {
+            let mut p = tetrahedron(dim);
+            p[dim] = 0.31;
+            p[2 * dim + 1] = -0.43;
+            p[3 * dim] = 0.15;
+            if dim == 4 {
+                p[3] = 0.57;
+                p[7] = -0.16;
+            }
+            let mut g = vec![0.; p.len()];
+            let mut tmp = g.clone();
+            for sign in [Positive, Negative, Unknown] {
+                let obj = objective(sign, dim);
+                for x in [-1., 1.] {
+                    p[0] = x;
+                    obj.energy_grad(&p, &mut g);
+                    for k in 0..p.len() {
+                        let h = 1e-6;
+                        let saved = p[k];
+                        p[k] = saved + h;
+                        let ep = obj.energy_grad(&p, &mut tmp);
+                        p[k] = saved - h;
+                        let em = obj.energy_grad(&p, &mut tmp);
+                        p[k] = saved;
+                        let numeric = (ep - em) / (2. * h);
+                        assert!(
+                            (numeric - g[k]).abs() < 1e-7,
+                            "{dim}D {sign:?} {k}: {numeric} vs {}",
+                            g[k]
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

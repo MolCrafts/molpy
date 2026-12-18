@@ -78,6 +78,62 @@ pub fn n_implicit_hydrogens(mol: &Atomistic, atom_id: NodeId) -> Option<u32> {
     n_implicit_hydrogens_reserving(mol, atom_id, |_| None)
 }
 
+fn explicit_valence(mol: &Atomistic, id: NodeId) -> Option<i32> {
+    mol.neighbors(id, NeighborKinds::BONDS)
+        .try_fold(0i32, |sum, (_, bond)| {
+            let n = mol.bond_number(bond).expect("a live incident bond").count();
+            if n == 0 {
+                return None;
+            }
+            sum.checked_add(n as i32)
+        })
+}
+
+/// Sum localized bond numbers at each atom in row order. Undrawn hydrogens
+/// and formal charges do not contribute. An isolated atom has valence zero.
+/// An unlocalized incident bond leaves the sum unknown.
+///
+/// ```
+/// # #[cfg(feature = "smiles")] {
+/// use molrs::{io::smiles::SmilesIr, perceive::perceive_explicit_valences};
+/// let mol = SmilesIr::parse("C=O").unwrap().to_atomistic().unwrap();
+/// assert_eq!(perceive_explicit_valences(&mol), [Some(2), Some(2)]);
+/// # }
+/// ```
+pub fn perceive_explicit_valences(mol: &Atomistic) -> Vec<Option<i32>> {
+    mol.atom_ids().map(|id| explicit_valence(mol, id)).collect()
+}
+
+/// Missing valence of each atom in an explicit graph, in atom-table order.
+///
+/// The sum counts drawn bonds only, using their localized bond numbers.
+/// A positive value is the gap to the next allowed valence of the
+/// charge-adjusted element. A negative value measures excess above its
+/// highest allowed valence. Zero means that the drawn bonds alone fill an
+/// allowed valence. A missing valence model or unlocalized bond gives
+/// `None`. Unlike [`n_implicit_hydrogens`], a bracket hydrogen count cannot
+/// conceal an unsatisfied valence. This is not a spin assignment.
+pub fn perceive_valence_deficits(mol: &Atomistic) -> Vec<Option<i32>> {
+    mol.atoms()
+        .map(|(id, atom)| {
+            let el = Element::by_number(atomic_number(&atom))?
+                .effective_atomic_number(atom.formal_charge())?;
+            let allowed = el.default_valences();
+            let drawn = explicit_valence(mol, id)?;
+            if matches!(el.z(), 2 | 10 | 18 | 36 | 54 | 86 | 118) {
+                // A closed-shell monatomic ion (e.g. chloride) is
+                // isoelectronic with a noble gas and has zero open valence.
+                return Some(-drawn);
+            }
+            let target = allowed
+                .iter()
+                .find(|&&v| i32::from(v) >= drawn)
+                .or_else(|| allowed.last())?;
+            Some(i32::from(*target) - drawn)
+        })
+        .collect()
+}
+
 /// [`n_implicit_hydrogens`] with the order a port's future bond will have
 /// counted in place of a bond's stored number: `reserved(bond)` names that
 /// order, or `None` to count the bond as stored. Reserving changes only the
@@ -185,6 +241,49 @@ pub fn n_hydrogens(mol: &Atomistic, atom_id: NodeId) -> u32 {
         })
         .count() as u32;
     explicit + n_implicit_hydrogens(mol, atom_id).unwrap_or(0)
+}
+
+#[cfg(all(test, feature = "smiles"))]
+mod explicit_tests {
+    use super::*;
+    use crate::io::smiles::SmilesIr;
+
+    #[test]
+    fn explicit_valences_count_drawn_bonds_including_hydrogen() {
+        use crate::core::BondNumber;
+        let mut mol = SmilesIr::parse("[H]OC=O").unwrap().to_atomistic().unwrap();
+        assert_eq!(
+            perceive_explicit_valences(&mol),
+            [Some(1), Some(2), Some(3), Some(2)]
+        );
+        let b = mol.bond_ids().nth(1).unwrap();
+        mol.set_bond_class(b, BondOrder::Aromatic, BondNumber::Unknown)
+            .unwrap();
+        assert_eq!(
+            perceive_explicit_valences(&mol),
+            [Some(1), None, None, Some(2)]
+        );
+        assert_eq!(
+            perceive_valence_deficits(&mol),
+            [Some(0), None, None, Some(0)]
+        );
+    }
+
+    #[test]
+    fn valence_checks_drawn_bonds_even_when_a_bracket_states_zero_hydrogens() {
+        for (s, expected) in [
+            ("[C]", 4),
+            ("[H]O[H]", 0),
+            ("C(F)(F)(F)(F)F", -1),
+            ("[NH4+]", 4),
+        ] {
+            let mol = SmilesIr::parse(s).unwrap().to_atomistic().unwrap();
+            assert_eq!(perceive_valence_deficits(&mol)[0], Some(expected), "{s}");
+        }
+        let mol = SmilesIr::parse("[NH4+]").unwrap().to_atomistic().unwrap();
+        let drawn = crate::perceive::add_hydrogens(&mol).unwrap();
+        assert_eq!(perceive_valence_deficits(&drawn), [Some(0); 5]);
+    }
 }
 
 /// Explicit valence of `atom_id` — the demand its existing bonds already place

@@ -13,7 +13,8 @@ the output force field — ``forcefield()``, of which ``typify`` is the only
 writer. A subclass must not define ``typify``.
 
 The built-in typifiers accept and return ``Atomistic``. :class:`ElementTypifier`
-labels by element symbol alone and defines no force field. A typed
+labels by element symbol alone. :class:`SmartsTypifier` labels atoms by
+ordered SMARTS rules. Both leave the parameter library empty. A typed
 molecule's CMAP crossterms are its force field's:
 ``ForceField.assign_cmaps(mol)``.
 
@@ -32,11 +33,14 @@ from molpy._core import (
     AtdTypifier,
     ElementTypifier,
     GaffTypifier,
+    JoungCheathamTypifier,
     TypeAssignment,
     Mmff94sTypifier,
     Mmff94Typifier,
     OplsAaTypifier,
+    SmartsTypifier,
     Typifier,
+    UffTypifier,
 )
 
 from molpy.ff.ambertools import AntechamberTypifier, TleapTypifier
@@ -45,11 +49,14 @@ __all__ = [
     "AtdTypifier",
     "ElementTypifier",
     "GaffTypifier",
+    "JoungCheathamTypifier",
     "Mmff94sTypifier",
     "Mmff94Typifier",
     "TypeAssignment",
     "OplsAaTypifier",
+    "SmartsTypifier",
     "Typifier",
+    "UffTypifier",
     "AntechamberTypifier",
     "TleapTypifier",
 ]

@@ -1,5 +1,10 @@
 //! LAMMPS data file format reader and writer.
 
+mod atom_sections;
+mod charge_editor;
+use atom_sections::AtomSections;
+pub use charge_editor::LammpsChargeEditor;
+
 use crate::core::Points;
 use crate::io::frame_columns::insert_column_of_length;
 use crate::io::frame_index::{FrameIndexBuilder, FrameOffset};
@@ -656,6 +661,7 @@ fn parse_header_with_first_section<R: BufRead>(
 const SECTION_NAMES: &[&str] = &[
     "Atoms",
     "Velocities",
+    "Tinker Types",
     "Masses",
     "Ellipsoids",
     "Lines",
@@ -761,17 +767,28 @@ fn parse_type_labels<R: BufRead>(
     skipped: &HashSet<String>,
 ) -> std::io::Result<(HashMap<String, String>, Option<SectionHeader>)> {
     let mut labels = HashMap::new();
+    let mut names = HashSet::new();
     let next = for_each_row(reader, skipped, |_, row| {
         let tokens = tokenize(row);
         if tokens.first().is_none_or(|t| t.parse::<I>().is_err()) {
             return Err(not_a_row(section, row));
         }
-        if tokens.len() < 2 {
+        if tokens.len() != 2 {
             return Err(invalid_data(format!(
                 "Invalid {section} line `{row}`: expected `type-id label`"
             )));
         }
-        labels.insert(tokens[0].to_string(), tokens[1].to_string());
+        let id = parse_i(tokens[0])?;
+        if id <= 0
+            || !names.insert(tokens[1].to_owned())
+            || labels
+                .insert(id.to_string(), tokens[1].to_owned())
+                .is_some()
+        {
+            return Err(invalid_data(format!(
+                "Invalid or duplicate {section} entry: {row}"
+            )));
+        }
         Ok(())
     })?;
     Ok((labels, next))
@@ -788,7 +805,7 @@ fn parse_masses<R: BufRead>(
     let mut masses = HashMap::new();
     let next = for_each_row(reader, skipped, |_, row| {
         let tokens = tokenize(row);
-        if tokens.len() < 2 {
+        if tokens.len() != 2 {
             return Err(invalid_data(format!(
                 "Invalid Masses line `{row}`: expected `type mass`"
             )));
@@ -806,7 +823,11 @@ fn parse_masses<R: BufRead>(
         let mass = tokens[1]
             .parse::<F>()
             .map_err(|e| invalid_data(format!("Invalid Masses line `{row}`: {e}")))?;
-        masses.insert(type_id, mass);
+        if type_id <= 0 || !mass.is_finite() || masses.insert(type_id, mass).is_some() {
+            return Err(invalid_data(format!(
+                "Invalid or duplicate Masses entry: {row}"
+            )));
+        }
         Ok(())
     })?;
     Ok((masses, next))
@@ -874,6 +895,7 @@ fn parse_topology_section<R: BufRead>(
 ) -> std::io::Result<Vec<TopologyTerm>> {
     let min_cols = 2 + n_members;
     let mut terms = Vec::with_capacity(count);
+    let mut seen = HashSet::with_capacity(count);
     let mut line = String::new();
     while terms.len() < count {
         line.clear();
@@ -885,10 +907,16 @@ fn parse_topology_section<R: BufRead>(
             continue;
         }
         let tokens = tokenize(trimmed);
-        if tokens.len() < min_cols {
+        if tokens.len() != min_cols {
             return Err(invalid_data(format!(
                 "Invalid {section} line: expected {min_cols} columns, got {}",
                 tokens.len()
+            )));
+        }
+        let id = parse_i(tokens[0])?;
+        if id <= 0 || !seen.insert(id) {
+            return Err(invalid_data(format!(
+                "Invalid or duplicate {section} ID {id}"
             )));
         }
         let mut members = [0 as I; 5];
@@ -910,29 +938,36 @@ fn parse_topology_section<R: BufRead>(
     Ok(terms)
 }
 
-/// Rows of a per-atom section (`Velocities`, `Charges`): `id v1 … vK` once for
-/// every atom, in any order. Returns the K values aligned to `ids` (the atom
+/// Rows of a per-atom section (`Velocities`, `Charges`, `Tinker Types`): `id v1 … vK` once for
+/// every atom, in any order. Returns K columns aligned to `ids` (the atom
 /// ids in row order) and the next section header.
 ///
 /// An id that is not an atom, an id given twice, and fewer rows than atoms are
 /// each refused with an `InvalidData` error naming `section`.
-fn parse_per_atom_rows<const K: usize, R: BufRead>(
+fn parse_per_atom_rows<R: BufRead, T>(
     reader: &mut DataLines<'_, R>,
     ids: &[I],
     section: &str,
     skipped: &HashSet<String>,
-) -> std::io::Result<(Vec<[F; K]>, Option<SectionHeader>)> {
+    width: usize,
+) -> std::io::Result<(Vec<Vec<T>>, Option<SectionHeader>)>
+where
+    T: std::str::FromStr + Copy + Default,
+    T::Err: std::fmt::Display,
+{
     let id_to_idx: HashMap<I, usize> = ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
-    let mut values = vec![[0.0 as F; K]; ids.len()];
+    let mut values = vec![vec![T::default(); ids.len()]; width];
     let mut seen = vec![false; ids.len()];
     let mut filled = 0usize;
     let next = for_each_row(reader, skipped, |_, row| {
         let invalid = |why: String| invalid_data(format!("Invalid {section} line `{row}`: {why}"));
         let tokens = tokenize(row);
-        if tokens.len() < K + 1 {
+        if tokens.len() < width + 1
+            || (!matches!(section, "Velocities" | "Charges") && tokens.len() != width + 1)
+        {
             return Err(invalid(format!(
                 "expected {} columns, got {}",
-                K + 1,
+                width + 1,
                 tokens.len()
             )));
         }
@@ -943,8 +978,8 @@ fn parse_per_atom_rows<const K: usize, R: BufRead>(
         if std::mem::replace(&mut seen[idx], true) {
             return Err(invalid(format!("atom ID {id} appears twice")));
         }
-        for (slot, tok) in values[idx].iter_mut().zip(&tokens[1..]) {
-            *slot = tok.parse::<F>().map_err(|e| invalid(e.to_string()))?;
+        for (column, tok) in values.iter_mut().zip(&tokens[1..]) {
+            column[idx] = tok.parse::<T>().map_err(|e| invalid(e.to_string()))?;
         }
         filled += 1;
         Ok(())
@@ -1031,6 +1066,8 @@ fn insert_type_labels(block: &mut Block, labels: &HashMap<String, String>) -> st
 struct ParsedDataFile {
     header: LammpsDataHeader,
     atoms: AtomColumns,
+    tinker_types: Option<Vec<Idx>>,
+    custom: Vec<(String, Vec<F>)>,
     bonds: Vec<TopologyTerm>,
     angles: Vec<TopologyTerm>,
     dihedrals: Vec<TopologyTerm>,
@@ -1098,8 +1135,18 @@ fn build_frame(mut parsed: ParsedDataFile) -> std::io::Result<Frame> {
         .map(|(i, &id)| (id, i as Idx))
         .collect();
 
+    if atom_id_map.len() != parsed.atoms.len() || atom_id_map.keys().any(|&id| id <= 0) {
+        return Err(invalid_data("Atoms requires distinct positive IDs"));
+    }
     if parsed.atoms.len() > 0 {
-        let atom_block = parsed.atoms.into_block(&parsed.atom_type_labels)?;
+        let n_atoms = parsed.atoms.len();
+        let mut atom_block = parsed.atoms.into_block(&parsed.atom_type_labels)?;
+        if let Some(types) = parsed.tinker_types {
+            insert_column_of_length(&mut atom_block, keys::TINKER_TYPE, types, n_atoms)?;
+        }
+        for (key, column) in parsed.custom {
+            insert_column_of_length(&mut atom_block, &key, column, n_atoms)?;
+        }
         frame.insert("atoms", atom_block);
 
         insert_topology_block(
@@ -1274,8 +1321,21 @@ fn dispatch_section<R: BufRead>(
     parsed: &mut ParsedDataFile,
     skipped: &HashSet<String>,
     atom_style: Option<&str>,
+    sections: &AtomSections,
 ) -> std::io::Result<Option<SectionHeader>> {
     let name = header.name.as_str();
+    if let Some(keys) = sections.columns(name) {
+        if parsed.atoms.len() == 0 {
+            return Err(invalid_data(format!("{name} must follow Atoms")));
+        }
+        let (columns, next) =
+            parse_per_atom_rows::<_, F>(reader, &parsed.atoms.id, name, skipped, keys.len())?;
+        if columns.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(invalid_data(format!("Nonfinite value in {name}")));
+        }
+        parsed.custom.extend(keys.iter().cloned().zip(columns));
+        return Ok(next);
+    }
     if skipped.contains(name) {
         return for_each_row(reader, skipped, |_, _| Ok(()));
     }
@@ -1322,22 +1382,34 @@ fn dispatch_section<R: BufRead>(
             Ok(None)
         }
         "Velocities" => {
-            let (rows, next) =
-                parse_per_atom_rows::<3, _>(reader, &parsed.atoms.id, name, skipped)?;
+            let (columns, next) =
+                parse_per_atom_rows::<_, F>(reader, &parsed.atoms.id, name, skipped, 3)?;
             let atoms = &mut parsed.atoms;
-            for (k, col) in [&mut atoms.vx, &mut atoms.vy, &mut atoms.vz]
+            for (col, values) in [&mut atoms.vx, &mut atoms.vy, &mut atoms.vz]
                 .into_iter()
-                .enumerate()
+                .zip(columns)
             {
-                col.values = rows.iter().map(|r| r[k]).collect();
+                col.values = values;
                 col.present = true;
             }
             Ok(next)
         }
-        "Charges" => {
+        "Tinker Types" => {
+            if parsed.atoms.len() == 0 {
+                return Err(invalid_data("Tinker Types must follow Atoms"));
+            }
             let (rows, next) =
-                parse_per_atom_rows::<1, _>(reader, &parsed.atoms.id, name, skipped)?;
-            parsed.atoms.charge.values = rows.iter().map(|[q]| *q).collect();
+                parse_per_atom_rows::<_, I>(reader, &parsed.atoms.id, name, skipped, 1)?;
+            if rows[0].iter().any(|&v| v <= 0) {
+                return Err(invalid_data("Tinker Types requires positive integer types"));
+            }
+            parsed.tinker_types = Some(rows[0].iter().map(|&v| v as Idx).collect());
+            Ok(next)
+        }
+        "Charges" => {
+            let (mut columns, next) =
+                parse_per_atom_rows::<_, F>(reader, &parsed.atoms.id, name, skipped, 1)?;
+            parsed.atoms.charge.values = columns.swap_remove(0);
             parsed.atoms.charge.present = true;
             Ok(next)
         }
@@ -1437,7 +1509,8 @@ fn dispatch_section<R: BufRead>(
 /// A header line that is neither a `read_data` keyword this reader reads nor
 /// a section, or whose count does not parse, is refused, as LAMMPS does.
 ///
-/// `Velocities` and `Charges` must give exactly one row per atom: an unknown
+/// `Tinker Types` assigns a positive integer `tinker_type` to each atom by
+/// id. Like `Velocities` and `Charges` it requires one row per atom: an unknown
 /// atom id, a repeated id, or a missing atom is refused. `Charges` overrides
 /// any charge the atom style supplied.
 ///
@@ -1452,6 +1525,7 @@ pub struct LammpsDataReader<R: BufRead + Seek> {
     frame: OnceLock<Option<Frame>>,
     returned: bool,
     skipped: HashSet<String>,
+    sections: AtomSections,
     atom_style: Option<String>,
 }
 
@@ -1463,6 +1537,7 @@ impl<R: BufRead + Seek> LammpsDataReader<R> {
             frame: OnceLock::new(),
             returned: false,
             skipped: HashSet::new(),
+            sections: AtomSections::default(),
             atom_style: None,
         }
     }
@@ -1488,6 +1563,17 @@ impl<R: BufRead + Seek> LammpsDataReader<R> {
         Ok(self)
     }
 
+    /// Read an additional section written by a LAMMPS fix. Each atom ID
+    /// must occur exactly once, followed by a finite float for each custom
+    /// column. The columns are returned in the order of the Atoms block.
+    ///
+    /// # Errors
+    /// Rejects repeated sections or fields and reserved section or column names.
+    pub fn with_atom_section(mut self, name: &str, columns: &[&str]) -> std::io::Result<Self> {
+        self.sections.insert(name, columns)?;
+        Ok(self)
+    }
+
     /// Read past the section `header` instead of refusing it, discarding its
     /// body. `header` is the section name without its `# style` comment
     /// (`"Ellipsoids"`, `"Bodies"`, or a fix-defined `"BiTorsions"` the `read_data`
@@ -1504,10 +1590,18 @@ impl<R: BufRead + Seek> LammpsDataReader<R> {
             input: &mut self.reader,
             number: 0,
         };
-        let (header, first) = parse_header_with_first_section(&mut reader, &self.skipped)?;
+        let mut recognized = self.skipped.clone();
+        for name in self.sections.headers() {
+            if !recognized.insert(name.clone()) {
+                return Err(invalid_data(format!("Cannot read and skip {name}")));
+            }
+        }
+        let (header, first) = parse_header_with_first_section(&mut reader, &recognized)?;
         let mut parsed = ParsedDataFile {
             header,
             atoms: AtomColumns::with_capacity(0),
+            tinker_types: None,
+            custom: Vec::new(),
             bonds: Vec::new(),
             angles: Vec::new(),
             dihedrals: Vec::new(),
@@ -1540,8 +1634,9 @@ impl<R: BufRead + Seek> LammpsDataReader<R> {
                     &section,
                     &mut reader,
                     &mut parsed,
-                    &self.skipped,
+                    &recognized,
                     self.atom_style.as_deref(),
+                    &self.sections,
                 )?;
             }
             // A section that stops at its row count leaves the reader between
@@ -1554,7 +1649,7 @@ impl<R: BufRead + Seek> LammpsDataReader<R> {
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-            let Some(section) = SectionHeader::parse(&line, &self.skipped) else {
+            let Some(section) = SectionHeader::parse(&line, &recognized) else {
                 return Err(invalid_data(format!(
                     "LAMMPS data line `{trimmed}` is outside any section; if it opens \
                      a section this reader does not read, {}",
@@ -1566,6 +1661,29 @@ impl<R: BufRead + Seek> LammpsDataReader<R> {
 
         if parsed.atoms.len() == 0 && parsed.header.n_atoms > 0 {
             return Err(invalid_data("No atoms found in file"));
+        }
+        let h = &parsed.header;
+        for (name, expected) in [
+            ("Bonds", h.n_bonds),
+            ("Angles", h.n_angles),
+            ("Dihedrals", h.n_dihedrals),
+            ("Impropers", h.n_impropers),
+            ("CMAP", h.n_crossterms),
+        ] {
+            if expected > 0 && !read_sections.contains(name) && !self.skipped.contains(name) {
+                return Err(invalid_data(format!(
+                    "Missing {name} section for {expected} declared rows"
+                )));
+            }
+        }
+        if let Some(name) = self
+            .sections
+            .headers()
+            .find(|name| !read_sections.contains(*name))
+        {
+            return Err(invalid_data(format!(
+                "Missing required atom section {name}"
+            )));
         }
         Ok(Some(build_frame(parsed)?))
     }
@@ -1602,6 +1720,7 @@ impl<R: BufRead + Seek> FrameReader for LammpsDataReader<R> {
 pub struct LammpsDataWriter<W: Write> {
     writer: W,
     options: LammpsDataWriteOptions,
+    sections: AtomSections,
 }
 
 impl LammpsDataWriter<crate::io::SinkWriter<'_>> {
@@ -1625,7 +1744,18 @@ impl<W: Write> LammpsDataWriter<W> {
         Self {
             writer,
             options: LammpsDataWriteOptions::default(),
+            sections: AtomSections::default(),
         }
+    }
+
+    /// Append an ID-keyed section for a LAMMPS fix, using the named
+    /// scalar float columns in the atoms block, without unit conversion.
+    ///
+    /// # Errors
+    /// Rejects reserved names, repeated sections and repeated columns.
+    pub fn with_atom_section(mut self, name: &str, columns: &[&str]) -> std::io::Result<Self> {
+        self.sections.insert(name, columns)?;
+        Ok(self)
     }
 
     /// Write in the `atom_style` and `units` `options` name.
@@ -1637,7 +1767,15 @@ impl<W: Write> LammpsDataWriter<W> {
 
 impl<W: Write> FrameWriter for LammpsDataWriter<W> {
     fn write(&mut self, frame: &Frame) -> std::io::Result<()> {
-        write_lammps_data_frame_with(&mut self.writer, frame, &self.options)
+        write_lammps_data_frame_with(&mut self.writer, frame, &self.options)?;
+        if self.sections.headers().next().is_some() {
+            let n = frame
+                .visit_block("atoms", |b| b.n_rows().unwrap_or(0))
+                .unwrap_or(0);
+            let ids = resolve_atom_ids(frame, n);
+            self.sections.write(&mut self.writer, frame, &ids)?;
+        }
+        Ok(())
     }
 }
 
@@ -1676,7 +1814,15 @@ fn refuse_null_written_cells(
         .map(|&f| field_column_key(f))
         .collect();
     atoms.extend(written_type_keys(frame, "atoms").iter().copied());
-    atoms.extend([keys::IX, keys::IY, keys::IZ, keys::VX, keys::VY, keys::VZ]);
+    atoms.extend([
+        keys::IX,
+        keys::IY,
+        keys::IZ,
+        keys::VX,
+        keys::VY,
+        keys::VZ,
+        keys::TINKER_TYPE,
+    ]);
     // Without a `mass` column the masses are the elements'.
     if frame.column("atoms", keys::MASS).is_none() {
         atoms.push(keys::ELEMENT);
@@ -1717,7 +1863,7 @@ fn written_type_keys(frame: &impl FrameAccess, block: &str) -> &'static [&'stati
 }
 
 /// Per-row atom IDs: existing ``id`` column, else 1..N (file artifact).
-fn resolve_atom_ids(frame: &impl FrameAccess, n: usize) -> Vec<Idx> {
+pub(crate) fn resolve_atom_ids(frame: &impl FrameAccess, n: usize) -> Vec<Idx> {
     if let Some(col) = frame.column("atoms", keys::ID).and_then(|c| c.get::<u64>()) {
         return (0..n).map(|i| col[[i]]).collect();
     }
@@ -1739,8 +1885,8 @@ fn resolve_row_masses(frame: &impl FrameAccess, n: usize) -> Option<Vec<F>> {
 }
 
 /// The mass of every atom type `1..=n_types`, in id order: the `mass` of the
-/// type's first atom when the frame has a `mass` column, else the type's
-/// entry in [`LAMMPS_TYPE_MASSES`]. Nothing is derived from the species and
+/// type's atoms when the frame has valid `mass` cells for it (all must agree),
+/// else the type's entry in [`LAMMPS_TYPE_MASSES`]. Nothing is derived from the species and
 /// nothing defaulted.
 ///
 /// # Errors
@@ -1776,12 +1922,25 @@ fn resolve_type_masses(
     };
     let mut from_rows: Vec<Option<F>> = vec![None; n_types];
     if let Some(rows) = row_masses {
-        for (&t, &m) in atom_rt.type_ids().iter().zip(rows) {
+        let valid = frame
+            .visit_block("atoms", |b| b.validity(keys::MASS).map(<[bool]>::to_vec))
+            .flatten();
+        for (i, (&t, &m)) in atom_rt.type_ids().iter().zip(rows).enumerate() {
+            if valid.as_ref().is_some_and(|mask| !mask[i]) {
+                continue;
+            }
             if let Some(slot) = (t as usize)
                 .checked_sub(1)
                 .and_then(|k| from_rows.get_mut(k))
-                && slot.is_none()
             {
+                if let Some(previous) = *slot
+                    && previous != m
+                {
+                    return Err(invalid_data(format!(
+                        "atoms.mass: atoms of type {t} have different masses ({previous}, {m}); \
+                         the Masses section stores one mass per atom type"
+                    )));
+                }
                 *slot = Some(m);
             }
         }
@@ -2108,6 +2267,27 @@ fn write_lammps_data_frame_with<W: Write>(
     let units = resolve_units(frame, options.units.as_deref())?;
     let (style_name, layout) = resolve_write_style(frame, options.atom_style.as_deref())?;
     refuse_null_written_cells(frame, layout.fields)?;
+    let atom_ids = resolve_atom_ids(frame, n_atoms);
+    let tinker = frame
+        .column("atoms", keys::TINKER_TYPE)
+        .map(|col| {
+            let values = col
+                .get::<Idx>()
+                .ok_or_else(|| invalid_data("Tinker Types requires an unsigned type column"))?;
+            if values.shape() != [n_atoms]
+                || values
+                    .iter()
+                    .chain(&atom_ids)
+                    .any(|&x| x == 0 || x > I::MAX as Idx)
+                || atom_ids.iter().collect::<HashSet<_>>().len() != n_atoms
+            {
+                return Err(invalid_data(
+                    "Tinker Types requires distinct positive atom IDs and positive 32-bit types",
+                ));
+            }
+            Ok(values)
+        })
+        .transpose()?;
 
     // `write_data` ends its title with the unit style; the reader takes it
     // back into `lammps_units`.
@@ -2178,7 +2358,6 @@ fn write_lammps_data_frame_with<W: Write>(
     let improper_rt = type_labels.block("impropers");
     let cmap_rt = type_labels.block("cmaps");
 
-    let atom_ids = resolve_atom_ids(frame, n_atoms);
     let row_masses = resolve_row_masses(frame, n_atoms);
     // A style that carries a per-atom mass (body's `mass`, sphere's / peri's /
     // line's / ellipsoid's `density`, smd's mass) has no per-type mass, and
@@ -2410,6 +2589,12 @@ fn write_lammps_data_frame_with<W: Write>(
         &atom_ids,
         cmap_rt.map(|r| r.type_ids()).unwrap_or(&[]),
     )?;
+    if let Some(values) = tinker {
+        writeln!(writer, "\nTinker Types\n")?;
+        for (id, t) in atom_ids.iter().zip(values.iter()) {
+            writeln!(writer, "{id} {t}")?;
+        }
+    }
 
     Ok(())
 }
@@ -2493,6 +2678,30 @@ mod streaming_tests {
         "0.0 10.0 xlo xhi\n0.0 10.0 ylo yhi\n0.0 10.0 zlo zhi\n\n",
         "Atoms\n\n1 1 0.0 0.0 0.0\n2 1 1.0 0.0 0.0\n",
     );
+
+    #[test]
+    fn a_masses_section_refuses_two_masses_for_one_type() {
+        let mut frame = read_lammps_data(TINY_DATA.as_bytes()).unwrap();
+        frame
+            .get_mut("atoms")
+            .unwrap()
+            .insert("mass", ndarray::array![12.0, 13.0].into_dyn(), None)
+            .unwrap();
+        let err = write_lammps_data_frame(&mut Vec::new(), &frame).unwrap_err();
+        assert!(err.to_string().contains("different masses"), "{err}");
+        frame
+            .get_mut("atoms")
+            .unwrap()
+            .set_validity("mass", vec![false, true])
+            .unwrap();
+        let mut sink = Vec::new();
+        write_lammps_data_frame(&mut sink, &frame).unwrap();
+        assert!(
+            String::from_utf8(sink)
+                .unwrap()
+                .contains("Masses\n\n1 13\n")
+        );
+    }
 
     fn build_chunked(bytes: &[u8], cs: usize) -> Vec<FrameOffset> {
         let mut b = Box::new(LammpsDataIndexBuilder::new());
@@ -3296,6 +3505,76 @@ mod atom_style_tests {
     }
 
     #[test]
+    fn tinker_types_are_aligned_by_atom_id_and_round_trip() {
+        let text = concat!(
+            "LAMMPS data file\n\n2 atoms\n1 atom types\n\n",
+            "0 10 xlo xhi\n0 10 ylo yhi\n0 10 zlo zhi\n\n",
+            "Masses\n\n1 12.0\n\nAtoms # full\n\n",
+            "23 1 1 -0.5 1.0 2.0 3.0\n19 1 1 0.5 4.0 5.0 6.0\n",
+            "\nTinker Types\n\n19 8\n23 4\n",
+        );
+        let frame = parse_text(text);
+        let mut buf = Vec::new();
+        write_lammps_data_frame(&mut buf, &frame).unwrap();
+        let out = String::from_utf8(buf).unwrap();
+        assert!(out.ends_with("\nTinker Types\n\n23 4\n19 8\n"), "{out}");
+        let restored = parse_text(&out);
+        let values = restored
+            .column("atoms", "tinker_type")
+            .unwrap()
+            .get::<u64>()
+            .unwrap();
+        assert_eq!(values.iter().copied().collect::<Vec<_>>(), [4, 8]);
+    }
+
+    #[test]
+    fn repeated_input_ids_and_ambiguous_types_are_refused() {
+        let data = concat!(
+            "numbers\n3 atoms\n2 bonds\n2 atom types\n1 bond types\n",
+            "\nAtom Type Labels\n\n1 CX\n2 HX\n",
+            "\nMasses\n\n1 12.1\n2 1.01\n",
+            "\nAtoms # full\n\n7 1 1 0 0 0 0\n3 1 2 0 1 0 0\n2 1 2 0 0 1 0\n",
+            "\nBonds\n\n8 1 7 3\n5 1 7 2\n"
+        );
+        read_lammps_data(data.as_bytes()).unwrap();
+        for (old, new) in [
+            ("3 1 2 0", "7 1 2 0"),
+            ("3 1 2 0", "0 1 2 0"),
+            ("2 HX", "2 CX"),
+            ("2 HX", "1 HX"),
+            ("2 HX", "2 HX extra"),
+            ("2 1.01", "CX 1.01"),
+            ("2 1.01", "2 NaN"),
+            ("2 1.01", "2 1.01 extra"),
+            ("5 1 7 2", "8 1 7 2"),
+            ("5 1 7 2", "0 1 7 2"),
+            ("5 1 7 2", "5 1 7 2 3"),
+        ] {
+            let changed = data.replacen(old, new, 1);
+            assert!(
+                read_lammps_data(changed.as_bytes()).is_err(),
+                "{old} becomes {new}"
+            );
+        }
+        assert!(read_lammps_data(data.split("\nBonds").next().unwrap().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn tinker_types_refuse_unknown_duplicate_incomplete_and_invalid_rows() {
+        for rows in [
+            "1 1\n2 2\n",
+            "1 1\n2 2\n4 3\n",
+            "1 1\n2 2\n2 3\n",
+            "1 1\n2 2\n3 0\n",
+            "1 1\n2 2\n3 2.5\n",
+            "1 1\n2 2\n3 2 7\n",
+        ] {
+            let text = three_bond_atoms_then(&format!("Tinker Types\n\n{rows}"));
+            assert_invalid_data_naming(&refusal(&text), "Tinker Types");
+        }
+    }
+
+    #[test]
     fn charges_section_sets_charge_by_atom_id() {
         let text = three_bond_atoms_then("Charges\n\n3 0.5\n1 -0.25\n2 -0.25\n");
         let frame = parse_text(&text);
@@ -3868,5 +4147,104 @@ Bonds
         let mut out = Vec::new();
         write_lammps_data_frame(&mut out, &frame).unwrap();
         assert!(!String::from_utf8(out).unwrap().contains("fix drude"));
+    }
+}
+
+#[cfg(test)]
+mod atom_section_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    const DATA: &str = "test\n2 atoms\n1 atom types\n\nMasses\n\n1 12\n\nAtoms # full\n\n\
+        7 1 1 0 0 0 0\n2 1 1 0 1 0 0\n\nProbe\n\n2 1e-15 0.5\n7 3.25 -2\n\n\
+        Velocities\n\n2 1 0 0\n7 0 0 0\n";
+
+    fn read(txt: &str) -> std::io::Result<Frame> {
+        LammpsDataReader::new(Cursor::new(txt.as_bytes()))
+            .with_atom_section("Probe", &["probe_a", "probe_b"])?
+            .read()?
+            .ok_or_else(|| invalid_data("no frame"))
+    }
+
+    #[test]
+    fn custom_float_rows_aligned_by_id() {
+        let frame = read(DATA).unwrap();
+        let mut buf = Vec::new();
+        LammpsDataWriter::new(&mut buf)
+            .with_atom_section("Probe", &["probe_a", "probe_b"])
+            .unwrap()
+            .write(&frame)
+            .unwrap();
+        let text = std::str::from_utf8(&buf).unwrap();
+        assert!(text.contains("Probe\n\n7 3.25 -2\n2 "));
+        let back = read(text).unwrap();
+        for f in [&frame, &back] {
+            for (key, values) in [
+                ("probe_a", [3.25, 1e-15]),
+                ("probe_b", [-2., 0.5]),
+                ("vx", [0., 1.]),
+            ] {
+                assert_eq!(
+                    f.column("atoms", key)
+                        .unwrap()
+                        .get::<F>()
+                        .unwrap()
+                        .as_slice()
+                        .unwrap(),
+                    &values
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn refuse_incomplete_or_overlapping_custom_sections() {
+        for row in [
+            "3 0 0",
+            "7 0 0",
+            "2 1",
+            "2 1 2 3",
+            "2 NaN 0",
+            "2 inf 0",
+            "",
+            "Probe\n\n2 1 2",
+        ] {
+            assert!(read(&DATA.replace("2 1e-15 0.5", row)).is_err(), "{row}");
+        }
+        assert!(read(DATA.split("\nProbe").next().unwrap()).is_err());
+        assert!(read(&format!("{DATA}\nProbe\n\n7 1 2\n2 1 2\n")).is_err());
+        for name in [
+            "",
+            "0 1",
+            "Atoms",
+            "Tinker Types",
+            "Pair Coeffs",
+            "More\nData",
+            "Other # full",
+        ] {
+            assert!(
+                LammpsDataReader::new(Cursor::new(DATA.as_bytes()))
+                    .with_atom_section(name, &["site_k"])
+                    .is_err(),
+                "{name}"
+            );
+        }
+        assert!(
+            LammpsDataReader::new(Cursor::new(DATA.as_bytes()))
+                .with_atom_section("Probe", &["charge"])
+                .is_err()
+        );
+        assert!(
+            LammpsDataWriter::new(Vec::new())
+                .with_atom_section("Probe", &["a1", "a1"])
+                .is_err()
+        );
+        assert!(
+            LammpsDataWriter::new(Vec::new())
+                .with_atom_section("Probe", &["extra"])
+                .unwrap()
+                .with_atom_section("Probe", &["more"])
+                .is_err()
+        );
     }
 }

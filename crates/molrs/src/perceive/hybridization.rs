@@ -60,6 +60,23 @@ pub fn perceive_conjugated_atoms(mol: &Atomistic) -> Vec<bool> {
         .collect()
 }
 
+/// Whether each bond participates in conjugation, in bond-table order.
+///
+/// A bond is conjugated when it is aromatic or belongs to a conjugated
+/// pair at either endpoint. A bond between two conjugated atoms need not
+/// itself be conjugated.
+pub fn perceive_conjugated_bonds(mol: &Atomistic) -> Vec<bool> {
+    let graph = Snapshot::new(mol);
+    let rows = mol.atom_table();
+    mol.bonds()
+        .map(|(id, bond)| {
+            let i = rows.row(bond.nodes[0]).expect("a bond has live endpoints");
+            let j = rows.row(bond.nodes[1]).expect("a bond has live endpoints");
+            graph.conjugated(i, j, mol.bond_type(id).expect("a live bond").is_aromatic())
+        })
+        .collect()
+}
+
 /// The per-atom facts RDKit's two passes read, flattened once.
 struct Snapshot {
     atno: Vec<u8>,
@@ -193,12 +210,15 @@ impl Snapshot {
         false
     }
 
-    /// Whether atom `i` carries a conjugated bond: an aromatic one, or one
-    /// `markConjAtomBonds` marks from either end.
+    fn conjugated(&self, i: usize, j: usize, aromatic: bool) -> bool {
+        aromatic || self.marks_conjugated(i, j) || self.marks_conjugated(j, i)
+    }
+
+    /// Whether atom `i` carries a conjugated bond.
     fn has_conjugated_bond(&self, i: usize) -> bool {
-        self.nbrs[i].iter().any(|&(j, _, aromatic)| {
-            aromatic || self.marks_conjugated(i, j) || self.marks_conjugated(j, i)
-        })
+        self.nbrs[i]
+            .iter()
+            .any(|&(j, _, aromatic)| self.conjugated(i, j, aromatic))
     }
 
     /// RDKit `numBondsPlusLonePairs` (no radicals: the octet and sub-octet
@@ -258,6 +278,27 @@ mod tests {
     use super::*;
     use molrs::core::{BondOrder, Element, keys};
     use molrs::props;
+
+    #[cfg(feature = "smiles")]
+    #[test]
+    fn conjugation_stops_at_a_saturated_carbon() {
+        let mol = crate::io::smiles::SmilesIr::parse("C=CC=CCC=C")
+            .unwrap()
+            .to_atomistic()
+            .unwrap();
+        assert_eq!(
+            perceive_conjugated_bonds(&mol),
+            [true, true, true, false, false, false]
+        );
+        let amide = crate::io::smiles::SmilesIr::parse("CC(=O)NC")
+            .unwrap()
+            .to_atomistic()
+            .unwrap();
+        assert_eq!(
+            perceive_conjugated_bonds(&amide),
+            [false, true, true, false]
+        );
+    }
 
     fn by_element(mol: &Atomistic, el: Element) -> Vec<Hybridization> {
         let hyb = perceive_hybridizations(mol);

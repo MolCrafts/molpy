@@ -40,9 +40,8 @@ use super::valence::atomic_number;
 
 /// The bond class MMFF perceives against, from a localized bond number.
 ///
-/// Aromaticity is *not* inferable from the number — it is the bond's class,
-/// and the caller passes it separately. MMFF reads an unknown or quadruple
-/// bond as the nearest of single / triple.
+/// MMFF assigns its own aromatic classes after counting localized π bonds.
+/// It reads an unknown non-aromatic or quadruple bond as single or triple.
 fn class_of_number(n: BondNumber) -> BondOrder {
     match n {
         BondNumber::Triple | BondNumber::Quadruple => BondOrder::Triple,
@@ -92,8 +91,32 @@ impl MmffTopology {
     /// Returns an error naming the atom for a wildcard atom (`atomic_number`
     /// 0), which names no element MMFF could type, and for one that carries
     /// hydrogens the graph does not draw ([`n_implicit_hydrogens`](crate::perceive::n_implicit_hydrogens)
-    /// above zero): run `add_hydrogens` first.
+    /// above zero): run `add_hydrogens` first. Unnumbered aromatic systems must
+    /// admit a Kekulé assignment.
     pub(crate) fn build(mol: &Atomistic) -> Result<Self, String> {
+        // A graph from an aromatic file may carry only the class. Localize
+        // those bonds on a private copy before querying valence or hybridization.
+        let mut needs_assignment = false;
+        for (b, _) in mol.bonds() {
+            if mol.bond_type(b).map_err(|e| e.to_string())?.is_aromatic()
+                && mol.bond_number(b).map_err(|e| e.to_string())? == BondNumber::Unknown
+            {
+                needs_assignment = true;
+                break;
+            }
+        }
+        let mut localized;
+        let mol = if needs_assignment {
+            localized = mol.clone();
+            if !crate::perceive::assign_kekule_bond_orders(&mut localized)
+                .map_err(|e| e.to_string())?
+            {
+                return Err("MMFF requires a legal Kekulé assignment for aromatic bonds".into());
+            }
+            &localized
+        } else {
+            mol
+        };
         let atom_ids: Vec<NodeId> = mol.atom_ids().collect();
         for (i, &id) in atom_ids.iter().enumerate() {
             if let Some(n) = crate::perceive::n_implicit_hydrogens(mol, id)
@@ -116,7 +139,6 @@ impl MmffTopology {
         let mut atno = vec![0u8; n];
         let mut formal_charge = vec![0i32; n];
         let mut nbrs = vec![Vec::new(); n];
-        let mut nbr_order = vec![Vec::new(); n];
         let mut nbr_kekule = vec![Vec::new(); n];
 
         for (i, &id) in atom_ids.iter().enumerate() {
@@ -128,17 +150,8 @@ impl MmffTopology {
             formal_charge[i] = atom.formal_charge();
             for (nbr_id, bid) in mol.neighbors(id, NeighborKinds::BONDS) {
                 let j = idx_of[&nbr_id];
-                // `nbr_order` is the chemical class MMFF perceives against;
-                // `nbr_kekule` is the localized structure. They differ exactly
-                // on aromatic bonds — which is the reason for two fields.
                 let kekule = class_of_number(mol.bond_number(bid).map_err(|e| e.to_string())?);
-                let class = if mol.bond_type(bid).map_err(|e| e.to_string())?.is_aromatic() {
-                    BondOrder::Aromatic
-                } else {
-                    kekule
-                };
                 nbrs[i].push(j);
-                nbr_order[i].push(class);
                 nbr_kekule[i].push(kekule);
             }
         }
@@ -157,7 +170,9 @@ impl MmffTopology {
             atno,
             formal_charge,
             nbrs,
-            nbr_order,
+            // Only the MMFF ring pass promotes bonds to aromatic. Rings
+            // excluded by this model retain their single and double bonds.
+            nbr_order: nbr_kekule.clone(),
             nbr_kekule,
             rings,
             ring_idx,
@@ -390,5 +405,77 @@ fn set_bond_aromatic(topo: &mut MmffTopology, a: usize, b: usize) {
     }
     if let Some(p) = topo.nbrs[b].iter().position(|&k| k == a) {
         topo.nbr_order[b][p] = BondOrder::Aromatic;
+    }
+}
+
+#[cfg(all(test, feature = "smiles"))]
+mod tests {
+    use super::*;
+    use crate::io::smiles::SmilesIr;
+    use crate::perceive::{add_hydrogens, reassign_aromaticity};
+
+    fn explicit(s: &str) -> Atomistic {
+        let mut graph = SmilesIr::parse(s).unwrap().to_atomistic().unwrap();
+        reassign_aromaticity(&mut graph).unwrap();
+        add_hydrogens(&graph).unwrap()
+    }
+
+    #[test]
+    fn count_pi_bonds_in_the_localized_graph_even_for_aromatic_input() {
+        for (s, n) in [
+            ("c1ccccc1", 6),
+            ("C1=CC=CC=C1", 6),
+            ("n1ccccc1", 6),
+            ("[nH]1cccc1", 5),
+            ("c1ccsc1", 5),
+            ("c1ccc2ccccc2c1", 10),
+        ] {
+            let g = explicit(s);
+            let base = MmffTopology::build(&g).unwrap();
+            let perceived = set_mmff_aromaticity(&base);
+            assert_eq!(
+                perceived.is_aromatic.iter().filter(|&&v| v).count(),
+                n,
+                "{s}"
+            );
+            assert_eq!(perceived.nbr_kekule, base.nbr_kekule);
+            assert!(perceived.ring_aromatic.iter().all(|&v| v), "{s}");
+        }
+    }
+
+    #[test]
+    fn exocyclic_double_bond_can_exclude_a_generically_aromatic_ring() {
+        let g = explicit("O=c1cncc[nH]1");
+        let t = set_mmff_aromaticity(&MmffTopology::build(&g).unwrap());
+        assert!(!t.is_aromatic.contains(&true));
+        assert_eq!(t.nbr_order, t.nbr_kekule);
+        assert_eq!(t.bond_order(0, 1), Some(BondOrder::Double));
+    }
+
+    #[test]
+    fn reject_an_aromatic_graph_without_a_legal_phase() {
+        let graph = SmilesIr::parse("c1cccc1").unwrap().to_atomistic().unwrap();
+        let g = add_hydrogens(&graph).unwrap();
+        assert!(MmffTopology::build(&g).unwrap_err().contains("Kekulé"));
+    }
+
+    #[test]
+    fn localize_unassigned_aromatic_bonds_without_mutating_the_input() {
+        let mut g = explicit("c1ccccc1");
+        let ring: Vec<_> = g
+            .bonds()
+            .map(|(id, _)| id)
+            .filter(|&b| g.bond_type(b).unwrap() == BondOrder::Aromatic)
+            .collect();
+        for &b in &ring {
+            g.set_bond_class(b, BondOrder::Aromatic, BondNumber::Unknown)
+                .unwrap();
+        }
+        let t = set_mmff_aromaticity(&MmffTopology::build(&g).unwrap());
+        assert_eq!(t.is_aromatic.iter().filter(|&&v| v).count(), 6);
+        assert!(
+            ring.iter()
+                .all(|&id| g.bond_number(id).unwrap() == BondNumber::Unknown)
+        );
     }
 }

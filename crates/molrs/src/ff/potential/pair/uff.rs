@@ -1,10 +1,11 @@
 //! UFF van der Waals (RDKit `vdWContrib`).
 
-use crate::ff::potential::form_kernel::{ParamColumns, ScalarForm, eval_by_term};
+use crate::ff::potential::form_kernel::{ParamColumns, ScalarForm, StyleRefusal, eval_by_term};
 use molrs::op::F;
 
-/// UFF van der Waals: `E = D_ij · [(x_ij/r)¹² − 2·(x_ij/r)⁶]` (RDKit
-/// `vdWContrib`), truncated beyond `2 x_ij` (RDKit's threshold multiplier).
+/// UFF van der Waals energy `D_ij [(x_ij/r)^12 − 2 (x_ij/r)^6]`.
+/// The default cutoff is twice the equilibrium separation. Set the style's
+/// `cutoff_factor` to zero to evaluate the full potential during minimization.
 ///
 /// `x1` and `D1` are per-instance columns the UFF typifier bakes onto each
 /// atom; the pair's `x_ij = √(x1ᵢ x1ⱼ)`, `D_ij = √(D1ᵢ D1ⱼ)` combine them
@@ -19,12 +20,11 @@ impl ScalarForm for UffLj {
     }
 
     fn pointwise(&self, p: &ParamColumns<'_>) -> Option<impl Fn(F, &[F]) -> (F, F) + '_> {
-        let _ = p;
-        Some(|r: F, x: &[F]| {
+        let factor = p.style_input("cutoff_factor");
+        Some(move |r: F, x: &[F]| {
             let xij = (x[0] * x[1]).sqrt();
             let dij = (x[2] * x[3]).sqrt();
-            // cutoff at 2 * xij (RDKit default threshMultiplier ≈ 2 when used that way)
-            if r > 2.0 * xij {
+            if factor > 0.0 && r > factor * xij {
                 return (0.0, 0.0);
             }
             let inv_r = 1.0 / r;
@@ -40,7 +40,20 @@ impl ScalarForm for UffLj {
     }
 
     fn inputs(&self) -> Vec<String> {
-        ["x11", "x12", "D11", "D12"].map(String::from).to_vec()
+        ["x11", "x12", "D11", "D12", "cutoff_factor"]
+            .map(String::from)
+            .to_vec()
+    }
+
+    fn check_style(&self, p: &ParamColumns<'_>) -> Result<(), StyleRefusal> {
+        let factor = p.style_input("cutoff_factor");
+        if !factor.is_finite() || factor < 0.0 {
+            return Err(StyleRefusal::new(
+                "cutoff_factor",
+                "expected a finite nonnegative multiple of the equilibrium distance",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -66,6 +79,41 @@ mod tests {
         let mut frame = Frame::new();
         frame.insert("atoms", atoms);
         frame
+    }
+
+    #[test]
+    fn cutoff_factor_is_relative_to_the_minimum_and_zero_disables_truncation() {
+        let mut ff = ForceField::new("uff");
+        ff.set_special_bonds(SpecialBonds::EXCLUDE_12_13);
+        let frame = pair([3.0; 2], [0.08; 2]);
+        for (factor, r, active) in [
+            (0., 6., true),
+            (0., 8., true),
+            (2.5, 7., true),
+            (2.5, 8., false),
+        ] {
+            let mut field = ff.clone();
+            field
+                .def_style(
+                    "pair",
+                    "uff_lj",
+                    Params::from_iter([("cutoff_factor", factor)]),
+                )
+                .unwrap();
+            let pots = PotentialCompiler::new(&field).compile(&frame).unwrap();
+            let coords = [0., 0., 0., r, 0., 0.];
+            let t = (3.0_f64 / r).powi(6);
+            let expected = if active { 0.08 * t * (t - 2.) } else { 0. };
+            assert!((pots.energy_at(&coords) - expected).abs() < 1e-13);
+            assert_forces_are_negative_gradient(&pots, &coords, 1e-7);
+        }
+        ff.def_style(
+            "pair",
+            "uff_lj",
+            Params::from_iter([("cutoff_factor", -1.)]),
+        )
+        .unwrap();
+        assert!(PotentialCompiler::new(&ff).compile(&frame).is_err());
     }
 
     /// `D_ij [(x_ij/r)¹² − 2 (x_ij/r)⁶]` with the geometric `x_ij`, `D_ij`

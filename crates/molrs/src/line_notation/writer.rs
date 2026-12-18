@@ -110,22 +110,17 @@ fn emit_chain(
     for elem in &chain.tail {
         match elem {
             ChainElement::BondedAtom { bond, atom } => {
-                emit_bond(
-                    out,
-                    bond.as_ref(),
-                    dialect,
-                    /*omit_default_single*/ true,
-                )?;
+                emit_bond(out, bond.as_ref(), dialect)?;
                 emit_atom(out, atom, dialect)?;
             }
             ChainElement::Branch { bond, chain, .. } => {
                 out.push('(');
-                emit_bond(out, bond.as_ref(), dialect, true)?;
+                emit_bond(out, bond.as_ref(), dialect)?;
                 emit_chain(out, chain, dialect, true)?;
                 out.push(')');
             }
             ChainElement::RingClosure { bond, rnum, .. } => {
-                emit_bond(out, bond.as_ref(), dialect, true)?;
+                emit_bond(out, bond.as_ref(), dialect)?;
                 emit_rnum(out, *rnum);
             }
         }
@@ -269,7 +264,7 @@ fn emit_descriptors(
             None => {}
             Some(
                 k @ (BondKind::Single | BondKind::Double | BondKind::Triple | BondKind::Quadruple),
-            ) => emit_bond_kind(out, k, /*omit_default_single*/ false),
+            ) => emit_bond_kind(out, k),
             // A hand-built IR can carry an order no parser produces; emitting
             // it would write text this dialect's own parser rejects.
             Some(k) => {
@@ -517,14 +512,13 @@ fn emit_bond(
     out: &mut String,
     bond: Option<&BondQuery>,
     dialect: Dialect,
-    omit_default_single: bool,
 ) -> Result<(), SmilesError> {
     let Some(q) = bond else {
         return Ok(());
     };
     match q {
         BondQuery::Kind(k) => {
-            emit_bond_kind(out, *k, omit_default_single);
+            emit_bond_kind(out, *k);
             Ok(())
         }
         BondQuery::Not(inner) => {
@@ -532,7 +526,7 @@ fn emit_bond(
                 return Err(bond_query_err(dialect));
             }
             out.push('!');
-            emit_bond(out, Some(inner), dialect, false)
+            emit_bond(out, Some(inner), dialect)
         }
         BondQuery::And(parts) | BondQuery::Or(parts) => {
             if dialect != Dialect::Smarts {
@@ -549,7 +543,7 @@ fn emit_bond(
                 if i > 0 {
                     out.push(sep);
                 }
-                emit_bond(out, Some(p), dialect, false)?;
+                emit_bond(out, Some(p), dialect)?;
             }
             Ok(())
         }
@@ -580,9 +574,10 @@ fn dialect_name(dialect: Dialect) -> &'static str {
     }
 }
 
-fn emit_bond_kind(out: &mut String, k: BondKind, omit_default_single: bool) {
+// Absence of a symbol is already represented by None. An explicit dash
+// is significant for aromatic links, ring closures and SMARTS queries.
+fn emit_bond_kind(out: &mut String, k: BondKind) {
     match k {
-        BondKind::Single if omit_default_single => {}
         BondKind::Single => out.push('-'),
         BondKind::Double => out.push('='),
         BondKind::Triple => out.push('#'),

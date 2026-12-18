@@ -7,7 +7,6 @@
 //! `ForceFieldSection.to_forcefield` map it onto a compilable force field
 //! (`molrs::io::mrec::ForceFieldSection`).
 
-use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyMapping};
 
@@ -17,7 +16,7 @@ use molrs::io::mrec::style_block_name;
 use crate::core::block::PyBlock;
 use crate::core::frame::{json_map_to_plain_dict, meta_document_arg};
 use crate::error::{molrs_error_to_pyerr, py_value_err};
-use crate::ff::forcefield::PyForceField;
+use crate::ff::forcefield::{ForceFieldArg, PyForceField};
 
 /// The ``forcefield`` section of a ``*.mrec`` record: the force-field
 /// document and one :class:`~molpy.core.Block` per style table (molrec
@@ -55,13 +54,8 @@ impl PyForceFieldSection {
         if let Ok(section) = value.cast::<PyForceFieldSection>() {
             return Ok(section.borrow().inner.clone());
         }
-        if let Ok(ff) = value.cast::<PyForceField>() {
-            return ForceFieldSection::from_forcefield(&ff.borrow().inner).map_err(py_value_err);
-        }
-        Err(PyTypeError::new_err(format!(
-            "forcefield must be a ForceField or a ForceFieldSection, got {}",
-            value.get_type().name()?
-        )))
+        let ff: ForceFieldArg<'_> = value.extract()?;
+        ForceFieldSection::from_forcefield(&ff.inner).map_err(py_value_err)
     }
 }
 
@@ -147,7 +141,7 @@ impl PyForceFieldSection {
     ///     are no preset, a param that is a number in one type and a
     ///     string in another, …).
     #[staticmethod]
-    fn from_forcefield(forcefield: PyRef<'_, PyForceField>) -> PyResult<Self> {
+    fn from_forcefield(forcefield: ForceFieldArg<'_>) -> PyResult<Self> {
         let inner = ForceFieldSection::from_forcefield(&forcefield.inner).map_err(py_value_err)?;
         Ok(Self { inner })
     }

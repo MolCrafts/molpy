@@ -275,25 +275,31 @@ impl PyPotentials {
         // A pair kernel over a type table reads a neighbour table and adds
         // nothing here: refuse it instead of returning its zero.
         p.require_pair_lists().map_err(ir::compile_err)?;
-        let coords: Vec<f64> = if let Ok(frame) = arg.extract::<PyRef<'_, PyFrame>>() {
-            let frame = frame.clone_core_frame()?;
-            self.bind_python(&frame)?;
-            frame
-                .coords()
-                .map_err(|e| PyValueError::new_err(e.to_string()))?
-                .into_iter()
-                .collect()
-        } else {
-            let arr = arg.extract::<crate::array::ArrayArg1<'_, f64>>()?;
-            let slice = arr.as_slice()?;
-            if slice.len() % 3 != 0 {
-                return Err(PyValueError::new_err(format!(
-                    "coords must be flat [x0, y0, z0, x1, ...] of length 3N, got {}",
-                    slice.len()
-                )));
-            }
-            slice.to_vec()
-        };
+        let coords: Vec<f64> =
+            if let Some(frame) = crate::protocol::try_native::<PyFrame>(arg, "__molpy_frame__")? {
+                let frame = frame.try_borrow()?;
+                // Bind Python callbacks outside the live Frame's read lock.
+                let xyz = if self.holds_python_members() {
+                    let snapshot = frame.clone_core_frame()?;
+                    self.bind_python(&snapshot)?;
+                    snapshot.coords()
+                } else {
+                    frame.with_frame(Frame::coords)?
+                };
+                xyz.map_err(|e| PyValueError::new_err(e.to_string()))?
+                    .into_iter()
+                    .collect()
+            } else {
+                let arr = arg.extract::<crate::array::ArrayArg1<'_, f64>>()?;
+                let slice = arr.as_slice()?;
+                if slice.len() % 3 != 0 {
+                    return Err(PyValueError::new_err(format!(
+                        "coords must be flat [x0, y0, z0, x1, ...] of length 3N, got {}",
+                        slice.len()
+                    )));
+                }
+                slice.to_vec()
+            };
         let mut acc = Accumulator::new(coords.len());
         p.evaluate(&coords, &mut acc);
         take_err(&self.err_slots)?;
@@ -372,7 +378,7 @@ impl PyPotentials {
     /// into a fresh accumulator): ``(energy, forces)``, forces of shape
     /// ``(N, 3)``.
     ///
-    /// ``arg`` is a :class:`Frame` (its ``atoms`` coordinates) or flat
+    /// ``arg`` is a frame provider (its ``atoms`` coordinates) or flat
     /// coordinates ``[x0, y0, z0, x1, ...]`` of length ``3N``.
     fn evaluate<'py>(
         &self,

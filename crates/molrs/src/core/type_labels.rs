@@ -642,19 +642,18 @@ impl TypeLabels {
     /// Declare `labels` as types of `block` whether or not a row uses them,
     /// by merging them into the block's inventory meta key.
     ///
-    /// The inventory becomes the union of what it declared and `labels`, in
-    /// the sorted order [`TypeLabels`] gives ids in, so for a block typed by
-    /// string labels the ids of the declared and the used types agree with
-    /// what [`from_frame`](Self::from_frame) resolves. (A block typed only by
-    /// numeric `type_id` takes its labels from the inventory *by id*, which
-    /// re-sorting would scramble: declare labels on string-typed blocks.)
+    /// With string types, merge and sort the labels as in [`Self::from_frame`].
+    /// With numeric types, the labels are ordered by explicit ID. Label 0
+    /// names type 1, label 1 names type 2, and so on. Supply a distinct
+    /// label for every type, preserving any previously declared assignments.
     ///
     /// # Errors
     ///
     /// `Err` naming the label for an empty label or one containing `,` (the
     /// inventory separator), for a `block` not covered (see the type docs),
     /// and for an existing inventory that does not parse. `frame` is
-    /// unchanged on error.
+    /// unchanged on error. A numeric block also rejects missing, conflicting
+    /// or repeated labels.
     pub fn declare<S: AsRef<str>>(
         frame: &mut crate::core::Frame,
         block: &str,
@@ -662,7 +661,7 @@ impl TypeLabels {
     ) -> Result<(), String> {
         let key = Self::inventory_key(block)
             .ok_or_else(|| format!("block {block:?} has no type-label inventory"))?;
-        let mut all: Vec<String> = match frame.meta.get(key) {
+        let existing: Vec<String> = match frame.meta.get(key) {
             None => Vec::new(),
             Some(value) => {
                 let raw = value
@@ -671,6 +670,7 @@ impl TypeLabels {
                 BlockTypeLabels::parse_inventory(key, raw)?
             }
         };
+        let mut given = Vec::new();
         for label in labels {
             let label = label.as_ref().trim();
             if label.is_empty() {
@@ -681,9 +681,21 @@ impl TypeLabels {
                     "{block}: type label {label:?} contains ',', the inventory separator"
                 ));
             }
-            all.push(label.to_owned());
+            given.push(label.to_owned());
         }
-        let ordered = BlockTypeLabels::sorted(all);
+        let ordered = if let Some(RowTypes::Ids(ids)) = RowTypes::of(frame, block)? {
+            if ids.iter().any(|&id| id == 0 || id > given.len() as Idx)
+                || given.iter().collect::<HashSet<_>>().len() != given.len()
+                || !given.starts_with(&existing)
+            {
+                return Err(format!(
+                    "{block}: supply one distinct label per numeric type id, in order and consistent with the inventory"
+                ));
+            }
+            given
+        } else {
+            BlockTypeLabels::sorted(existing.into_iter().chain(given))
+        };
         if ordered.is_empty() {
             return Ok(());
         }
@@ -742,6 +754,26 @@ mod tests {
         let err = TypeLabels::from_frame_folded(&frame, "bonds", "drudes").unwrap_err();
         assert!(err.contains("drudes") && err.contains("bonds"), "{err}");
         assert!(TypeLabels::from_frame_folded(&frame, "widgets", "drudes").is_err());
+    }
+
+    #[test]
+    fn declare_keeps_the_order_of_numeric_types() {
+        let mut data = Frame::new();
+        data.insert("atoms", type_id_block(&[2, 1, 3]));
+        let labels = ["site1", "site2", "site10"];
+        TypeLabels::declare(&mut data, "atoms", labels).unwrap();
+        let table = TypeLabels::from_frame(&data).unwrap();
+        let atoms = table.block("atoms").unwrap();
+        assert_eq!(atoms.type_ids(), [2, 1, 3]);
+        assert_eq!(atoms.labels().unwrap(), labels);
+        assert!(TypeLabels::declare(&mut data, "atoms", ["other", "site2", "site10"]).is_err());
+        assert_eq!(TypeLabels::from_frame(&data).unwrap(), table);
+        for bad in [vec!["a", "b"], vec!["a", "b", "a"], vec!["a", "", "b"]] {
+            let mut plain = Frame::new();
+            plain.insert("atoms", type_id_block(&[1, 3]));
+            assert!(TypeLabels::declare(&mut plain, "atoms", bad).is_err());
+            assert!(plain.meta.get(keys::ATOM_TYPE_LABELS).is_none());
+        }
     }
 
     #[test]

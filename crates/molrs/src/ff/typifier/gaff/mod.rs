@@ -129,17 +129,11 @@ fn candidate_forcefield(table: ParmTable) -> ForceField {
     )
 }
 
-/// The fallible body of [`candidate_forcefield`].
-///
-/// Every row, wildcards and all, `X` filling a wildcard slot: the library is
-/// what [`Typifier::source_forcefield`] hands out, and the output declares its styles.
-///
-/// The library declares AMBER's 1-4 handling — 1-2 / 1-3 excluded outright, 1-4
-/// scaled by 1/SCNB = 1/2 (LJ) and 1/SCEE = 1/1.2 (Coulomb) — so every typing
-/// output seeded from it carries the weights.
-fn try_candidate_forcefield(table: ParmTable) -> Result<ForceField, DefError> {
+/// Declare AMBER nonbonded styles, masses and pair rows in real units.
+/// GAFF and the Joung-Cheatham ion sets share these conventions.
+pub(super) fn amber_nonbonded(table: ParmTable) -> Result<ForceField, DefError> {
     let mut ff = ForceField::new(table.name);
-    // The GAFF / GAFF2 tables are kcal/mol and Å (parm*.dat).
+    // The AMBER tables are kcal/mol and Å (parm*.dat).
     ff.set_units("real");
     ff.set_special_bonds(SpecialBonds {
         lj: [0.0, 0.0, 1.0 / AMBER_SCNB],
@@ -177,6 +171,20 @@ fn try_candidate_forcefield(table: ParmTable) -> Result<ForceField, DefError> {
             ("cutoff", GAFF_CUTOFF),
         ]),
     )?;
+
+    Ok(ff)
+}
+
+/// The fallible body of [`candidate_forcefield`].
+///
+/// Every row, wildcards and all, `X` filling a wildcard slot: the library is
+/// what [`Typifier::source_forcefield`] hands out, and the output declares its styles.
+///
+/// The library declares AMBER's 1-4 handling — 1-2 / 1-3 excluded outright, 1-4
+/// scaled by 1/SCNB = 1/2 (LJ) and 1/SCEE = 1/1.2 (Coulomb) — so every typing
+/// output seeded from it carries the weights.
+fn try_candidate_forcefield(table: ParmTable) -> Result<ForceField, DefError> {
+    let mut ff = amber_nonbonded(table)?;
 
     let bonds = ff.def_style("bond", "harmonic", Params::new())?;
     for row in table.bonds {

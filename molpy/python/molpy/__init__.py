@@ -13,7 +13,8 @@ the root holds three kinds of name and nothing else:
   :mod:`molpy.builder`, :mod:`molpy.compute`, :mod:`molpy.md`,
   :mod:`molpy.op` and :mod:`molpy.stream`; and molpy's own
   :mod:`molpy.engine`, :mod:`molpy.tool`, :mod:`molpy.config` and
-  :mod:`molpy.resources`;
+  :mod:`molpy.resources` and the shared Python data contracts in
+  :mod:`molpy.protocols`;
 * **the core data classes a user handles directly**, promoted from
   :mod:`molpy.core` as the same objects (``mp.Frame is mp.core.Frame``): ``Frame``, ``Block``, ``Trajectory``, ``Box``,
   ``MolGraph``, ``Atomistic``, ``CoarseGrain``, the entity classes (``Atom``,
@@ -60,6 +61,7 @@ if typing.TYPE_CHECKING:
         op,
         optimize,
         perceive,
+        protocols,
         resources,
         simulation,
         stream,
@@ -86,6 +88,7 @@ _LAZY_SUBMODULES = frozenset(
         "op",
         "optimize",
         "perceive",
+        "protocols",
         "simulation",
         "stream",
         "tool",
@@ -143,6 +146,7 @@ __all__ = [
     "op",
     "optimize",
     "perceive",
+    "protocols",
     "simulation",
     "stream",
     "tool",

@@ -25,15 +25,49 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyMapping, PySuper, PyTuple, PyType};
 
 use molrs::ff::forcefield::ForceField;
-use molrs::ff::typifier::ElementTypifier;
 use molrs::ff::typifier::OplsAaTypifier;
+use molrs::ff::typifier::UffTypifier;
 use molrs::ff::typifier::mmff::{Mmff94Typifier, Mmff94sTypifier};
 use molrs::ff::typifier::{Annotation, TypeAssignment, Typifier, Typing};
+use molrs::ff::typifier::{
+    ElementTypifier, JoungCheathamTypifier, JoungCheathamWater, SmartsTypifier,
+};
 
 use crate::core::graph_views::RelationClass;
 use crate::core::molgraph::{PyAtomistic, py_to_prop};
 use crate::ff::forcefield::{PyForceField, params_from_dict};
 use crate::io::PySource;
+
+/// Type monatomic ions for the specified water model using the
+/// Joung–Cheatham parameters. Supply a graph of free ions with formal
+/// charges. The returned graph has masses, types and unit charges.
+///
+/// Args:
+///     water_model: The AMBER water model name, one of tip3p, spce or tip4pew.
+#[pyclass(module="molpy.ff.typifier",name="JoungCheathamTypifier", extends=PyTypifier,subclass)]
+#[derive(Debug)]
+pub struct PyJoungCheathamTypifier {
+    water: JoungCheathamWater,
+}
+
+#[pymethods]
+impl PyJoungCheathamTypifier {
+    #[new]
+    #[pyo3(signature=(*,water_model))]
+    fn new(water_model: &str) -> PyResult<(Self, PyTypifier)> {
+        let water = JoungCheathamWater::from_name(water_model).map_err(PyValueError::new_err)?;
+        Ok((
+            Self { water },
+            PyTypifier::native(JoungCheathamTypifier::new(water)),
+        ))
+    }
+
+    /// The water model used for the ion parameters.
+    #[getter]
+    fn water_model(&self) -> &'static str {
+        self.water.name()
+    }
+}
 
 /// Where a [`PyTypifier`]'s typing state lives.
 enum TypifierState {
@@ -170,11 +204,14 @@ impl PyTypifier {
             )));
         }
         let native = cls.is_subclass_of::<PyOplsAaTypifier>()?
+            || cls.is_subclass_of::<PyUffTypifier>()?
             || cls.is_subclass_of::<PyMmff94Typifier>()?
             || cls.is_subclass_of::<PyMmff94sTypifier>()?
             || cls.is_subclass_of::<PyElementTypifier>()?
+            || cls.is_subclass_of::<PySmartsTypifier>()?
             || cls.is_subclass_of::<atd::PyAtdTypifier>()?
-            || cls.is_subclass_of::<gaff::PyGaffTypifier>()?;
+            || cls.is_subclass_of::<gaff::PyGaffTypifier>()?
+            || cls.is_subclass_of::<PyJoungCheathamTypifier>()?;
         if native {
             for hook in ["assign", "source_forcefield"] {
                 if own.contains(hook)? {
@@ -496,13 +533,8 @@ impl PyTypeAssignment {
     }
 }
 
-/// Bind one MMFF front door to Python.
-///
-/// MMFF94 and MMFF94s are the same engine over two parameter sets, and molrs
-/// exposes them as two **named types** rather than one type with a variant flag —
-/// so the binder mirrors that shape exactly: two `#[pyclass]`es, each wrapping its
-/// own core typifier, generated from one forwarding body so they cannot drift.
-macro_rules! py_mmff_front_door {
+/// Bind an input-free native typifier backed by embedded tables.
+macro_rules! embedded_typifier {
     (
         $(#[$doc:meta])*
         $py_ty:ident, $core:ty, $name:literal
@@ -528,7 +560,14 @@ macro_rules! py_mmff_front_door {
     };
 }
 
-py_mmff_front_door! {
+embedded_typifier! {
+    /// Universal force field (UFF) using the embedded main-group parameter set.
+    /// Use ``typify`` to assign types and compile force terms with
+    /// ``PotentialCompiler(typifier.forcefield()).compile(frame)``.
+    PyUffTypifier, UffTypifier, "UffTypifier"
+}
+
+embedded_typifier! {
     /// MMFF94 atom-type assigner.
     ///
     /// Exposed to Python as `molpy.ff.typifier.Mmff94Typifier`.
@@ -557,7 +596,7 @@ py_mmff_front_door! {
     PyMmff94Typifier, Mmff94Typifier, "Mmff94Typifier"
 }
 
-py_mmff_front_door! {
+embedded_typifier! {
     /// MMFF94s ("static") atom-type assigner and potential builder.
     ///
     /// Exposed to Python as `molpy.ff.typifier.Mmff94sTypifier`.
@@ -676,15 +715,39 @@ impl PyElementTypifier {
     }
 }
 
+/// Label the atoms of a graph using ordered SMARTS rules.
+///
+/// Args:
+///     rules: Ordered pairs of (type label, SMARTS). The first query atom
+///         identifies the atom to label. The first matching rule wins.
+///
+/// Raises:
+///     ValueError: If a rule is malformed or refers to a context label,
+///         the table is empty or a graph passed to typify has an unmatched atom.
+#[pyclass(module = "molpy.ff.typifier", name = "SmartsTypifier", extends = PyTypifier, subclass)]
+pub struct PySmartsTypifier;
+
+#[pymethods]
+impl PySmartsTypifier {
+    #[new]
+    fn new(rules: Vec<(String, String)>) -> PyResult<(Self, PyTypifier)> {
+        let matcher = SmartsTypifier::new(rules).map_err(typing_err)?;
+        Ok((Self, PyTypifier::native(matcher)))
+    }
+}
+
 /// Register `molpy.ff.typifier` (the base before its subclasses).
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTypifier>()?;
     m.add_class::<PyTypeAssignment>()?;
+    m.add_class::<PyUffTypifier>()?;
     m.add_class::<PyMmff94Typifier>()?;
     m.add_class::<PyMmff94sTypifier>()?;
     m.add_class::<PyOplsAaTypifier>()?;
     m.add_class::<atd::PyAtdTypifier>()?;
     m.add_class::<gaff::PyGaffTypifier>()?;
+    m.add_class::<PyJoungCheathamTypifier>()?;
     m.add_class::<PyElementTypifier>()?;
+    m.add_class::<PySmartsTypifier>()?;
     Ok(())
 }

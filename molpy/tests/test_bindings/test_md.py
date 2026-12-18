@@ -98,6 +98,22 @@ class TestMaxwellBoltzmann:
         assert vel.shape == (4, 3)
         assert np.all(np.isfinite(vel))
 
+    def test_rigid_projection_and_labels(self) -> None:
+        mb = mp.md.MaxwellBoltzmann(2.0, units="lj", seed=4)
+        pos = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+        mass = np.array([16.0, 1.0, 1.0])
+        ids = np.full(3, 9, dtype=np.uint64)
+        v = mb.rigid_velocities(pos, mass, ids)
+        assert v.shape == (3, 3) and v.dtype == np.float64
+        np.testing.assert_allclose(mass @ v, 0.0, atol=1e-13)
+        assert mass @ (v * v).sum(1) == pytest.approx(3 * 2.0)
+        for i, j in [(0, 1), (1, 2), (0, 2)]:
+            assert abs((v[j] - v[i]) @ (pos[j] - pos[i])) < 1e-13
+        with pytest.raises(ValueError, match="mol_id"):
+            mb.rigid_velocities(pos, mass, ids[:-1])
+        with pytest.raises(ValueError, match="coincident"):
+            mb.rigid_velocities(np.zeros_like(pos), mass, ids)
+
     def test_a_scalar_mass_is_refused(self) -> None:
         with pytest.raises(TypeError, match="scalar"):
             MaxwellBoltzmann(1.0, units="real").velocities(np.zeros((2, 3)), 1.0)

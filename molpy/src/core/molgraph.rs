@@ -1737,6 +1737,88 @@ impl PyAtomistic {
 
     // ---- atoms ----
 
+    /// Nuclear charges in atom-table order as a copy. Wildcards have Z = 0.
+    fn atomic_numbers<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<u8>> {
+        self.inner.atomic_numbers().into_pyarray(py)
+    }
+
+    /// Remove one optional property from all current atoms in place.
+    ///
+    /// Args:
+    ///     key: Property name. An absent property is ignored.
+    ///
+    /// Raises:
+    ///     ValueError: The required atomic number cannot be cleared.
+    fn clear_atom_property(&mut self, key: &str) -> PyResult<()> {
+        self.inner
+            .clear_atom_property(key)
+            .map_err(molrs_error_to_pyerr)
+    }
+
+    /// Copy the element covalent radii in ångströms in atom-table order.
+    ///
+    /// Raises:
+    ///     ValueError: A wildcard or an element with no positive radius.
+    fn covalent_radii<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        Ok(self
+            .inner
+            .covalent_radii()
+            .map_err(molrs_error_to_pyerr)?
+            .into_pyarray(py))
+    }
+
+    /// Integer formal charges in atom-table order, filling missing values with zero.
+    ///
+    /// Raises:
+    ///     ValueError: A specified formal charge is not an integer.
+    fn formal_charges<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray1<i32>>> {
+        Ok(self
+            .inner
+            .formal_charges()
+            .map_err(molrs_error_to_pyerr)?
+            .into_pyarray(py))
+    }
+
+    /// Sum formal charges, ignoring any partial charge column.
+    ///
+    /// Raises:
+    ///     ValueError: A specified formal charge is not an integer.
+    fn net_formal_charge(&self) -> PyResult<i64> {
+        self.inner.net_formal_charge().map_err(molrs_error_to_pyerr)
+    }
+
+    /// Canonical order of the drawn graph ignoring the Kekulé phase of
+    /// aromatic bonds. Uses the same atom labels as ``canonical_order``.
+    fn delocalized_order(slf: &Bound<'_, Self>) -> PyResult<PyRefs> {
+        let ids = slf.try_borrow()?.inner.delocalized_order();
+        Ok(Leaf::of(slf.as_any())?.node_refs(ids.into_iter().map(u64::from).collect()))
+    }
+
+    /// Assign single bonds to an unbonded molecule in topology order.
+    ///
+    /// Args:
+    ///     topology: Connectivity indexed by current atom rows.
+    ///
+    /// Raises:
+    ///     ValueError: Atom counts differ, a bond joins an atom to itself,
+    ///         or the molecule already has bonds. No changes are made on error.
+    fn assign_connectivity(
+        &mut self,
+        topology: &crate::core::topology::PyTopology,
+    ) -> PyResult<()> {
+        self.inner
+            .assign_connectivity(&topology.inner)
+            .map_err(molrs_error_to_pyerr)
+    }
+
+    /// Snapshot the current bond graph in atom-table order. A change to
+    /// this molecule or to the snapshot does not change the other.
+    fn topology(&self) -> crate::core::topology::PyTopology {
+        crate::core::topology::PyTopology {
+            inner: self.inner.topology(),
+        }
+    }
+
     /// Every atom, in row order.
     #[getter]
     fn atoms(slf: &Bound<'_, Self>) -> PyResult<PyRefs> {
@@ -2266,6 +2348,23 @@ leaf_impl!(PyAtomistic, "Atomistic", "atom");
 
 #[pymethods]
 impl PyAtomistic {
+    /// Number of atoms with atomic number greater than one. All hydrogen
+    /// isotopes are excluded. A wildcard raises ValueError with its row.
+    #[getter]
+    fn n_heavy_atoms(&self) -> PyResult<usize> {
+        self.inner.n_heavy_atoms().map_err(molrs_error_to_pyerr)
+    }
+
+    /// Compare this graph's explicit atoms with a simple formula in any
+    /// element order. Each symbol may appear once with an optional positive
+    /// decimal count. Malformed formulas do not match. A wildcard atom raises
+    /// ValueError with its row.
+    fn matches_formula(&self, formula: &str) -> PyResult<bool> {
+        self.inner
+            .matches_formula(formula)
+            .map_err(molrs_error_to_pyerr)
+    }
+
     /// The molecular formula in Hill order: carbon, then hydrogen, then every
     /// other element alphabetically; with no carbon, every element
     /// alphabetically. A count of one is not written (``"C2H6O"``,

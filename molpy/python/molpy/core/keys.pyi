@@ -95,6 +95,7 @@ __all__ = [
     "TEMPLATE",
     "TEMPLATE_ATOM",
     "TIME",
+    "TINKER_TYPE",
     "TOTAL_ENERGY",
     "TYPE",
     "TYPE_ID",
@@ -186,6 +187,7 @@ SYMMETRY_CLASS: Key
 SYMOPS: Key
 TEMPLATE: Key
 TEMPLATE_ATOM: Key
+TINKER_TYPE: Key
 TYPE: Key
 TYPE_ID: Key
 UNITS: Key

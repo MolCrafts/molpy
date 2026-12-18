@@ -29,10 +29,15 @@
 //! [`LammpsUnitConverter`]). The primitives the data and dump readers share
 //! (atom-style layouts, box bounds, field parsing) are crate-private.
 
+#[cfg(feature = "ff")]
+mod amoeba;
+mod atom_set;
 pub(crate) mod atom_style;
 pub(crate) mod bond_react;
 #[cfg(feature = "ff")]
 pub(crate) mod bond_react_system;
+#[cfg(feature = "ff")]
+mod bonded_coefficients;
 pub(crate) mod box_bounds;
 pub(crate) mod columns;
 pub(crate) mod data;
@@ -45,15 +50,22 @@ pub(crate) mod forcefield_reader;
 #[cfg(feature = "ff")]
 pub(crate) mod forcefield_writer;
 #[cfg(feature = "ff")]
+mod input;
+#[cfg(feature = "ff")]
 pub(crate) mod input_writer;
+#[cfg(feature = "ff")]
+mod lepton;
 pub(crate) mod log;
 pub(crate) mod molecule;
+mod pair_table;
+mod tinker;
 pub(crate) mod units;
 
+pub use atom_set::LammpsAtomSet;
 pub use bond_react::BondReactTemplate;
 #[cfg(feature = "ff")]
 pub use bond_react_system::{BondReactSystem, DroppedRows};
-pub use data::{LammpsDataIndexBuilder, LammpsDataReader, LammpsDataWriter};
+pub use data::{LammpsChargeEditor, LammpsDataIndexBuilder, LammpsDataReader, LammpsDataWriter};
 pub use data_options::{LammpsDataWriteOptions, infer_lammps_atom_style};
 pub use drude::lammps_type_labels;
 pub use dump::{LammpsDumpIndexBuilder, LammpsDumpReader, LammpsDumpWriter};
@@ -62,12 +74,19 @@ pub use forcefield_reader::{LAMMPS_CMAP_DIM, LAMMPS_CMAP_MAX, LammpsForcefieldRe
 #[cfg(feature = "ff")]
 pub use forcefield_writer::LammpsForcefieldWriter;
 #[cfg(feature = "ff")]
+pub use input::{
+    LammpsInputDeck, LammpsInputLayout, LammpsInputOptions, LammpsInputPaths, render_lammps_inputs,
+    write_lammps_inputs,
+};
+#[cfg(feature = "ff")]
 pub use input_writer::LammpsInputWriter;
 pub use log::{
     LammpsCpuUse, LammpsLoadBalance, LammpsLog, LammpsLogHeader, LammpsLoopTime, LammpsMemoryUsage,
     LammpsMinimization, LammpsNeighborStatistics, LammpsPerformance, LammpsRun, LammpsThermo,
     LammpsTimingBreakdown, LammpsTimingRow, LammpsWarning, is_lammps_log,
 };
+pub use pair_table::{LammpsPairTable, LammpsPairTables};
+pub use tinker::{TinkerMultipole, TinkerMultipoles, TinkerPrm, TinkerSite};
 pub use units::{LammpsLjReference, LammpsUnitConverter, parse_lammps_units_style};
 
 /// Refuse a frame whose special pairs LAMMPS cannot state: LAMMPS derives

@@ -5,8 +5,10 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Zip};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
-use crate::compute::{CenterOfMass, CenterOfMassInput, Compute};
+use crate::compute::{CenterOfMass, CenterOfMassInput, Compute, InertiaTensor, InertiaTensorInput};
 use crate::op::standard_normal;
+use crate::op::vec3::{add, cross, dot, scale, sub};
+use crate::op::{Idx, Vec3, eigh_sym_3x3, to_mat3, to_vec3};
 use molrs::op::{F, Fnx3};
 
 use super::error::MdError;
@@ -98,6 +100,103 @@ impl MaxwellBoltzmann {
         pos: ArrayView2<'_, F>,
         mass: ArrayView1<'_, F>,
     ) -> Result<Fnx3, MdError> {
+        let vel = self.draw(pos, mass)?;
+        self.rescale(vel, mass, 3 * pos.nrows() - 3)
+    }
+
+    /// Sample translations and rotations of rigid molecules at the requested
+    /// temperature. Supply whole, unwrapped positions and one molecule label
+    /// per atom. Labels may be sparse and atoms may be interleaved.
+    ///
+    /// A mass-weighted projection of the Gaussian draw preserves the net
+    /// momentum and angular momentum of each molecule before rescaling.
+    /// A point has three translational degrees of freedom, a linear body has
+    /// two additional rotations and a nonlinear body has three. As for
+    /// [`Self::velocities`], subtract three global degrees of freedom.
+    ///
+    /// # Errors
+    ///
+    /// [`MdError::Invalid`] for invalid positions or masses, mismatched
+    /// labels, coincident atoms forming a body of zero inertia or a draw
+    /// that cannot be rescaled.
+    ///
+    /// ```
+    /// use molrs::core::UnitStyle;
+    /// use molrs::md::MaxwellBoltzmann;
+    /// use ndarray::{arr1, arr2};
+    /// let pos = arr2(&[[-0.5, 0., 0.], [0.5, 0., 0.]]);
+    /// let v = MaxwellBoltzmann::new(300., UnitStyle::Real, 7)?.rigid_velocities(
+    ///     pos.view(), arr1(&[1., 1.]).view(), arr1(&[1, 1]).view(),
+    /// )?;
+    /// assert!((v[[0, 0]] - v[[1, 0]]).abs() < 1e-12);
+    /// # Ok::<(), molrs::md::MdError>(())
+    /// ```
+    pub fn rigid_velocities(
+        &self,
+        pos: ArrayView2<'_, F>,
+        mass: ArrayView1<'_, F>,
+        mol_id: ArrayView1<'_, Idx>,
+    ) -> Result<Fnx3, MdError> {
+        if mol_id.len() != pos.nrows() {
+            return Err(MdError::Invalid("expected one mol_id per atom".into()));
+        }
+        let mut vel = self.draw(pos, mass)?;
+        let centers = |positions: ArrayView2<'_, F>| {
+            CenterOfMass::new()
+                .compute(CenterOfMassInput {
+                    positions,
+                    simbox: None,
+                    partition: &mol_id,
+                    masses: mass,
+                })
+                .map_err(|e| MdError::Invalid(format!("rigid centre: {e}")))
+        };
+        let coords = centers(pos)?;
+        let translation = centers(vel.view())?;
+        let inertia = InertiaTensor::new()
+            .compute(InertiaTensorInput {
+                positions: pos,
+                simbox: None,
+                partition: &mol_id,
+                masses: mass,
+            })
+            .map_err(|e| MdError::Invalid(format!("rigid inertia: {e}")))?;
+        let n_groups = coords.groups.len();
+        let mut groups = Vec::with_capacity(pos.nrows());
+        let mut sizes = vec![0; n_groups];
+        let mut momentum = vec![[0.; 3]; n_groups];
+        for (i, key) in mol_id.iter().enumerate() {
+            let g = coords
+                .groups
+                .binary_search(key)
+                .map_err(|_| MdError::Invalid("unassigned mol_id".into()))?;
+            groups.push(g);
+            sizes[g] += 1;
+            let r = sub(to_vec3(pos.row(i)), to_vec3(coords.centers.row(g)));
+            let v = sub(to_vec3(vel.row(i)), to_vec3(translation.centers.row(g)));
+            momentum[g] = add(momentum[g], scale(cross(r, v), mass[i]));
+        }
+        let mut dof = 3 * n_groups - 3;
+        let mut omega = vec![[0.; 3]; n_groups];
+        for (g, tensor) in inertia.tensors.outer_iter().enumerate() {
+            if sizes[g] == 1 {
+                continue;
+            }
+            let (spin, rank) = angular_velocity(to_mat3(tensor), momentum[g])?;
+            omega[g] = spin;
+            dof += rank;
+        }
+        for (i, g) in groups.into_iter().enumerate() {
+            let r = sub(to_vec3(pos.row(i)), to_vec3(coords.centers.row(g)));
+            let v = add(to_vec3(translation.centers.row(g)), cross(omega[g], r));
+            for (d, component) in v.into_iter().enumerate() {
+                vel[[i, d]] = component;
+            }
+        }
+        self.rescale(vel, mass, dof)
+    }
+
+    fn draw(&self, pos: ArrayView2<'_, F>, mass: ArrayView1<'_, F>) -> Result<Fnx3, MdError> {
         let n = pos.nrows();
         if pos.ncols() != 3 {
             return Err(MdError::Invalid(format!(
@@ -133,19 +232,23 @@ impl MaxwellBoltzmann {
             let com = Self::com_velocity(vel.view(), mass)?;
             Zip::from(vel.rows_mut()).for_each(|mut v| v -= &com);
         }
-        // LAMMPS `Velocity::rescale(t, t_desired)`: v *= sqrt(t_desired / t),
-        // with `t` from `ComputeTemp::compute_scalar`.
-        let dof = (3 * n - 3) as F;
+        Ok(vel)
+    }
+
+    fn rescale(&self, mut vel: Fnx3, mass: ArrayView1<'_, F>, dof: usize) -> Result<Fnx3, MdError> {
+        let c = self.units.constants();
+        let dof = dof as F;
         let mvv: F = Zip::from(vel.rows())
             .and(mass)
             .fold(0.0, |acc, v, &m| acc + m * v.dot(&v));
         let t = mvv * c.mvv2e / (dof * c.boltz);
-        if t == 0.0 {
+        let factor = (self.temperature / t).sqrt();
+        if !factor.is_finite() || factor <= 0.0 {
             return Err(MdError::Invalid(
-                "MaxwellBoltzmann drew a zero temperature and cannot rescale it".into(),
+                "MaxwellBoltzmann cannot rescale a zero or non-finite temperature".into(),
             ));
         }
-        vel *= (self.temperature / t).sqrt();
+        vel *= factor;
         Ok(vel)
     }
 
@@ -163,6 +266,28 @@ impl MaxwellBoltzmann {
             .map_err(|e| MdError::Invalid(format!("centre-of-mass velocity: {e}")))?;
         Ok(com.centers.row(0).to_owned())
     }
+}
+
+// Solve Iω = L on the rotating subspace. Rotation about a linear
+// molecule's own axis carries no kinetic energy and contributes no DOF.
+fn angular_velocity(inertia: crate::op::Mat3, momentum: Vec3) -> Result<(Vec3, usize), MdError> {
+    if !inertia.iter().flatten().all(|v| v.is_finite()) {
+        return Err(MdError::Invalid("non-finite rigid inertia".into()));
+    }
+    let (moments, axes) = eigh_sym_3x3(&inertia);
+    if moments[0] <= 0. {
+        return Err(MdError::Invalid("coincident atoms in a rigid body".into()));
+    }
+    let mut omega = [0.; 3];
+    let mut rank = 0;
+    for (k, lambda) in moments.into_iter().enumerate() {
+        if lambda > 64. * F::EPSILON * moments[0] {
+            let u = [axes[0][k], axes[1][k], axes[2][k]];
+            omega = add(omega, scale(u, dot(u, momentum) / lambda));
+            rank += 1;
+        }
+    }
+    Ok((omega, rank))
 }
 
 #[cfg(test)]
@@ -183,6 +308,72 @@ mod tests {
             .map(|(v, m)| m * v.dot(&v))
             .sum();
         mvv * c.mvv2e / ((3 * mass.len() - 3) as F * c.boltz)
+    }
+
+    #[test]
+    fn rigid_draw_respects_constraints_masses_and_rotational_rank() {
+        use ndarray::{arr1, arr2};
+        // One nonlinear molecule, one linear molecule and a free atom.
+        // Labels are non-contiguous and the rows are interleaved.
+        let pos = arr2(&[
+            [0., 0., 0.],
+            [3., 5., 1.],
+            [1., 0., 0.],
+            [5., 7., 3.],
+            [0., 1., 0.],
+            [9., 1., 0.],
+        ]);
+        let mass = arr1(&[16., 2., 1., 3., 1., 4.]);
+        let ids = arr1(&[87_u64, 21, 87, 21, 87, 9]);
+        let mb = MaxwellBoltzmann::new(300., REAL, 7).unwrap();
+        let v = mb
+            .rigid_velocities(pos.view(), mass.view(), ids.view())
+            .unwrap();
+        assert_eq!(
+            v,
+            mb.rigid_velocities(pos.view(), mass.view(), ids.view())
+                .unwrap()
+        );
+        for i in 0..mass.len() {
+            for j in i + 1..mass.len() {
+                if ids[i] == ids[j] {
+                    let dx = &pos.row(i) - &pos.row(j);
+                    let dv = &v.row(i) - &v.row(j);
+                    assert!(dx.dot(&dv).abs() < 1e-13);
+                }
+            }
+        }
+        assert!(mass.dot(&v).iter().all(|x| x.abs() < 1e-13));
+        // 6 + 5 + 3 - 3 = 11 independent velocity components.
+        assert!((temperature(&v, &mass, REAL) * 15. / 11. - 300.).abs() < 1e-10);
+        let shifted = &pos + 25.;
+        let other = mb
+            .rigid_velocities(shifted.view(), mass.view(), ids.view())
+            .unwrap();
+        assert!((&v - &other).iter().all(|d| d.abs() < 1e-13));
+    }
+
+    #[test]
+    fn rigid_draw_rejects_missing_labels_coincident_bodies_and_nonfinite_coordinates() {
+        let mut pos = Array2::zeros((2, 3));
+        let mass = Array1::ones(2);
+        let ids = Array1::from_elem(2, 7_u64);
+        let mb = MaxwellBoltzmann::new(1., REAL, 7).unwrap();
+        assert!(
+            mb.rigid_velocities(pos.view(), mass.view(), ids.view())
+                .is_err()
+        );
+        pos[[1, 0]] = 1.;
+        let short = Array1::from_elem(1, 7_u64);
+        assert!(
+            mb.rigid_velocities(pos.view(), mass.view(), short.view())
+                .is_err()
+        );
+        pos[[1, 0]] = F::NAN;
+        assert!(
+            mb.rigid_velocities(pos.view(), mass.view(), ids.view())
+                .is_err()
+        );
     }
 
     #[test]

@@ -551,15 +551,11 @@ const ACETANILIDE_XYZ: [[f64; 3]; 19] = [
     [-0.398769417904483, -1.7017370182791989, -0.9868445483647516],
 ];
 
-fn acetanilide() -> molrs::core::Atomistic {
+fn acetanilide(smiles: &str) -> molrs::core::Atomistic {
     use crate::io::smiles::SmilesIr;
     use crate::perceive::add_hydrogens;
-    let mut mol = add_hydrogens(
-        &(SmilesIr::parse("CC(=O)Nc1ccccc1").unwrap())
-            .to_atomistic()
-            .unwrap(),
-    )
-    .unwrap();
+    let mut mol =
+        add_hydrogens(&(SmilesIr::parse(smiles).unwrap()).to_atomistic().unwrap()).unwrap();
     let ids: Vec<_> = mol.atoms().map(|(id, _)| id).collect();
     assert_eq!(ids.len(), ACETANILIDE_XYZ.len());
     for (id, xyz) in ids.into_iter().zip(ACETANILIDE_XYZ) {
@@ -596,7 +592,7 @@ fn typed_molecules_price_at_the_reference_energies() {
     use crate::ff::typifier::{GaffParameterSet, GaffTypifier};
     use crate::ff::typifier::{OplsAaTypifier, Typing, UffTypifier};
 
-    let mol = acetanilide();
+    let mol = acetanilide("CC(=O)Nc1ccccc1");
 
     let labelled = Typing::new(AtdTypifier::new(AtdParameterSet::Gff))
         .typify(&mol)
@@ -635,22 +631,42 @@ fn typed_molecules_price_at_the_reference_energies() {
         ],
     );
 
-    let mut mmff = Typing::new(Mmff94Typifier::new());
-    let typed = mmff.typify(&mol).unwrap();
-    let ff = mmff.forcefield();
-    assert_energies(
-        "MMFF94",
-        &per_style(ff, &typed_frame(&typed)),
-        &[
-            ("angle/mmff_angle", 3.4673399764538027),
-            ("angle/mmff_stbn", 0.289919226317351),
-            ("bond/mmff_bond", 1.4495889299861888),
-            ("dihedral/mmff_torsion", 1.0969837819211763),
-            ("improper/mmff_oop", 0.00988136481655142),
-            ("pair/coul/cut", -25.66342275717315),
-            ("pair/mmff_vdw", 24.778280542971032),
-        ],
-    );
+    // The six phenyl carbons are MMFF 37 in either representation. The
+    // reference sums below use the localized graph, the MMFF94 parameter
+    // table and the per-term formulas on ACETANILIDE_XYZ.
+    for graph in [&mol, &acetanilide("CC(=O)NC1=CC=CC=C1")] {
+        let mut mmff = Typing::new(Mmff94Typifier::new());
+        let typed = mmff.typify(graph).unwrap();
+        let frame = typed_frame(&typed);
+        let types = frame
+            .get("atoms")
+            .unwrap()
+            .get("type")
+            .unwrap()
+            .get::<String>()
+            .unwrap();
+        assert_eq!(
+            types
+                .iter()
+                .take(10)
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["1", "3", "7", "10", "37", "37", "37", "37", "37", "37"]
+        );
+        assert_energies(
+            "MMFF94",
+            &per_style(mmff.forcefield(), &frame),
+            &[
+                ("angle/mmff_angle", 4.201116720050052),
+                ("angle/mmff_stbn", -0.01835764749666121),
+                ("bond/mmff_bond", 1.9574137960933475),
+                ("dihedral/mmff_torsion", 1.0969694536557668),
+                ("improper/mmff_oop", 0.00988391863197548),
+                ("pair/coul/cut", -26.04731118845646),
+                ("pair/mmff_vdw", 24.778280542971032),
+            ],
+        );
+    }
 
     let mut uff = Typing::new(UffTypifier::new());
     let typed = uff.typify(&mol).unwrap();

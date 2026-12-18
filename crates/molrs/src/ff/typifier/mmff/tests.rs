@@ -58,6 +58,37 @@ mod tests {
     // Atom typing tests
     // -----------------------------------------------------------------------
 
+    #[cfg(feature = "smiles")]
+    #[test]
+    fn conjugated_nitrogen_does_not_depend_on_carbon_neighbour_order() {
+        use crate::ff::typifier::mmff::atomtype::assign_atom_types;
+        use crate::io::smiles::SmilesIr;
+        use crate::perceive::mmff_aromaticity::{MmffTopology, set_mmff_aromaticity};
+        use crate::perceive::{add_hydrogens, reassign_aromaticity};
+
+        for (left, il, right, ir, want) in [
+            ("CN=CNC", 3, "CNC=NC", 1, 40),
+            ("CC=CN(C)C", 3, "CN(C)C=CC", 1, 40),
+            ("C#CN(C)C", 2, "CN(C)C#C", 1, 40),
+            ("N#CN(C)C", 2, "CN(C)C#N", 1, 43),
+            ("CC(=O)N(C)C=C", 3, "C=CN(C)C(C)=O", 2, 10),
+            ("CS(=O)(=O)N(C)C=C", 4, "C=CN(C)S(C)(=O)=O", 2, 43),
+            ("[NH2+]=CNC", 2, "CNC=[NH2+]", 1, 55),
+            ("[NH2+]=C(N)NC", 3, "CNC(N)=[NH2+]", 1, 56),
+            ("c1ccccc1N(C)C", 6, "CN(C)c1ccccc1", 1, 40),
+            ("CCN(C)C", 2, "CN(C)CC", 1, 8),
+        ] {
+            for (s, idx) in [(left, il), (right, ir)] {
+                let mut graph = SmilesIr::parse(s).unwrap().to_atomistic().unwrap();
+                reassign_aromaticity(&mut graph).unwrap();
+                let g = add_hydrogens(&graph).unwrap();
+                let t = set_mmff_aromaticity(&MmffTopology::build(&g).unwrap());
+                assert_eq!(t.atno[idx], 7, "{s}");
+                assert_eq!(assign_atom_types(&t)[idx], want, "{s}");
+            }
+        }
+    }
+
     #[test]
     fn test_ethane_atom_types() {
         // CH3-CH3 through the live typify path (RDKit-validated front-end): both
@@ -137,6 +168,45 @@ mod tests {
             }
         }
         (mol, c)
+    }
+
+    // Vinylphosphine has no explicit C(sp2)-P bond row. The stretch-bend
+    // terms query the fallback in both directions, even within one graph.
+    #[cfg(feature = "smiles")]
+    #[test]
+    fn empirical_stretch_bend_lengths_are_finite_in_both_directions() {
+        let mut reference = None;
+        for text in ["C=CP", "PC=C"] {
+            let mol = crate::io::smiles::SmilesIr::parse(text)
+                .unwrap()
+                .to_atomistic()
+                .unwrap();
+            let mol = crate::perceive::add_hydrogens(&mol).unwrap();
+            let mut typing = crate::ff::typifier::Typing::new(Mmff94Typifier::new());
+            typing.typify(&mol).expect("either bond orientation types");
+            let ff = typing.forcefield();
+            let cp = ff
+                .get_types("bond")
+                .into_iter()
+                .find(|t| t.name == "0_2_26")
+                .unwrap();
+            let length = cp.params.get("r0").unwrap().as_num().unwrap();
+            assert!(length.is_finite() && length > 1.5 && length < 2.0);
+            assert_eq!(*reference.get_or_insert(length), length);
+            let mut count = 0;
+            for t in ff.get_types("angle") {
+                for key in ["r0_ij", "r0_kj"] {
+                    if let Some(r) = t.params.get(key).and_then(|v| v.as_num()) {
+                        assert!(r.is_finite() && r > 0.0, "{text} {} {key}", t.name);
+                        count += usize::from(r == length);
+                    }
+                }
+            }
+            assert!(
+                count >= 2,
+                "the C-P bond must supply both neighboring bends"
+            );
+        }
     }
 
     fn str_prop(props: &Props, key: &str) -> Option<String> {

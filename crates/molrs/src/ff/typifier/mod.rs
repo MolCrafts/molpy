@@ -19,15 +19,19 @@ pub mod cmap;
 mod element;
 pub(crate) mod estimate;
 mod gaff;
+mod joung_cheatham;
 pub mod mmff;
 mod opls;
+mod smarts;
 pub(crate) mod uff;
 
 pub use atd::{AtdParameterSet, AtdTypifier};
 pub use element::ElementTypifier;
 pub use estimate::{BondedTerm, EmpiricalSet, Estimate, EstimateMethod, PenaltyTier, Provenance};
 pub use gaff::{GaffParameterSet, GaffTypifier};
+pub use joung_cheatham::{JoungCheathamTypifier, JoungCheathamWater};
 pub use opls::{OplsAaTypifier, OplsTypeRow, OplsTypingMetadata};
+pub use smarts::SmartsTypifier;
 pub use uff::UffTypifier;
 
 use std::collections::HashSet;
@@ -192,6 +196,14 @@ pub enum Annotation {
 
 /// The annotations of one graph element, `key → annotation`, in write order.
 pub type Annotations = Vec<(String, Annotation)>;
+
+/// A type label with no associated parameter definition.
+fn type_value(label: &str) -> Annotations {
+    vec![(
+        "type".to_owned(),
+        Annotation::Value(PropValue::Str(label.to_owned())),
+    )]
+}
 
 /// What a [`Typifier`] assigns to one graph.
 ///

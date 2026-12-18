@@ -9,8 +9,9 @@
 //!
 //! The graph stores the same configuration against a reference order that
 //! does not depend on a traversal: the bond neighbors in bond order, with
-//! that one implicit hydrogen (`h_count` 1 and three neighbors) placed
-//! first. `"CW"` / `"CCW"` on an atom mean clockwise / anticlockwise in
+//! an implicit hydrogen or a pyramidal centre's lone pair placed first.
+//! A virtual site follows the preceding atom in written order, if present.
+//! `"CW"` / `"CCW"` on an atom mean clockwise / anticlockwise in
 //! that reference order, seen from the first substituent — the same reading
 //! [`perceive_tetrahedral_stereo`](crate::perceive::perceive_tetrahedral_stereo)
 //! uses for four bond neighbors. Writing SMILES permutes the marker into
@@ -30,21 +31,20 @@ pub(crate) fn implicit_hydrogens(mol: &Atomistic, id: NodeId) -> i32 {
     crate::core::stereo::stated_hydrogen_count(mol, id).unwrap_or(0)
 }
 
-/// OpenSMILES neighbor order for `heavy` written with `has_from` and `h`
-/// implicit hydrogens.
+/// OpenSMILES neighbor order for `heavy`, given the graph's first reference site.
 ///
 /// `heavy` is already the from-atom (if any), then ring-closure partners,
-/// then branches, then the chain continuation. One implicit hydrogen is
+/// then branches, then the chain continuation. A virtual fourth site is
 /// inserted immediately after the from-atom, or first when the centre starts
 /// the string: it is the first atom of the clockwise accounting.
 pub(crate) fn opensmiles_order(
     has_from: bool,
     heavy: &[NodeId],
-    h: i32,
+    first: TetrahedralSite,
 ) -> Option<[TetrahedralSite; 4]> {
     let mut subs: Vec<TetrahedralSite> = heavy.iter().copied().map(TetrahedralSite::Atom).collect();
-    if h == 1 && subs.len() == 3 {
-        subs.insert(usize::from(has_from), TetrahedralSite::Hydrogen);
+    if !matches!(first, TetrahedralSite::Atom(_)) && subs.len() == 3 {
+        subs.insert(usize::from(has_from), first);
     }
     if subs.len() == 4 {
         Some([subs[0], subs[1], subs[2], subs[3]])
@@ -53,14 +53,13 @@ pub(crate) fn opensmiles_order(
     }
 }
 
-/// The OpenSMILES order a writer emits for `id`.
+/// The OpenSMILES order a writer emits for this centre.
 ///
 /// `ring_partners` is the order the ring digits are written on `id`, and
 /// `children` is the order the branches and the chain continuation are
 /// written. `parent` is the from-atom, absent when `id` starts the string.
 pub(crate) fn emission_order(
-    mol: &Atomistic,
-    id: NodeId,
+    first: TetrahedralSite,
     parent: Option<NodeId>,
     ring_partners: &[NodeId],
     children: &[NodeId],
@@ -71,7 +70,7 @@ pub(crate) fn emission_order(
     }
     heavy.extend(ring_partners);
     heavy.extend(children);
-    opensmiles_order(parent.is_some(), &heavy, implicit_hydrogens(mol, id))
+    opensmiles_order(parent.is_some(), &heavy, first)
 }
 
 /// `written`, which is the clock sense of `from`, restated in the order `to`.
@@ -174,8 +173,10 @@ mod tests {
     /// numbers around it. Distance to a marker such as fluorine splits the
     /// two ring carbons.
     fn substituent_key(mol: &Atomistic, centre: NodeId, subst: TetrahedralSite) -> Vec<Vec<u8>> {
-        let TetrahedralSite::Atom(start) = subst else {
-            return vec![vec![1]];
+        let start = match subst {
+            TetrahedralSite::LonePair => return vec![vec![0]],
+            TetrahedralSite::Hydrogen => return vec![vec![1]],
+            TetrahedralSite::Atom(atom) => atom,
         };
         let only_the_centre = mol
             .neighbors(start, NeighborKinds::BONDS)
@@ -298,7 +299,7 @@ mod tests {
             opensmiles_order(
                 true,
                 &[NodeId::from(1), NodeId::from(3), NodeId::from(4)],
-                1
+                h
             ),
             Some([n, h, o, c])
         );
@@ -306,7 +307,7 @@ mod tests {
             opensmiles_order(
                 false,
                 &[NodeId::from(2), NodeId::from(3), NodeId::from(4)],
-                1
+                h
             ),
             Some([
                 h,
@@ -315,6 +316,37 @@ mod tests {
                 TetrahedralSite::Atom(NodeId::from(4))
             ])
         );
+    }
+
+    #[test]
+    fn lone_pair_rebases_when_the_centre_starts_the_string() {
+        for (src, root, mirror) in [
+            ("C[S@](=O)Cl", "[S@@](C)(=O)Cl", "C[S@@](=O)Cl"),
+            ("C[S@+]([O-])Cl", "[S@@+](C)([O-])Cl", "C[S@@+]([O-])Cl"),
+            ("C[P@](F)Cl", "[P@@](C)(F)Cl", "C[P@@](F)Cl"),
+        ] {
+            let g = parse(src);
+            let expected = configuration_bit(&g);
+            assert_eq!(configuration_bit(&parse(root)), expected, "{root}");
+            assert_ne!(configuration_bit(&parse(mirror)), expected, "{mirror}");
+            for id in g.atom_ids() {
+                let emitted = write(&g, &rooted(id));
+                assert_eq!(configuration_bit(&parse(&emitted)), expected, "{emitted}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_lone_pair_does_not_replace_a_cut_ligand() {
+        let g = parse("C[P@](F)(Cl)=O");
+        let ids = g.atom_ids().take(4).collect::<Vec<_>>();
+        let (part, old_to_new) = g.induced_subgraph(&ids).unwrap();
+        let p = old_to_new[&ids[1]];
+        assert_eq!(
+            tetrahedral_reference(&part, p).unwrap()[0],
+            TetrahedralSite::LonePair
+        );
+        assert_eq!(part.get_atom(p).unwrap().get_str(STEREO), None);
     }
 
     #[test]

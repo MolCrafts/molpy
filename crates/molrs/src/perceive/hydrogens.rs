@@ -7,7 +7,8 @@ use crate::core::Atomistic;
 use crate::core::NeighborKinds;
 use crate::core::NodeId;
 use crate::core::{Props, keys};
-use crate::op::vec3::{cross, norm};
+use crate::op::vec3::{add, cross, dot, norm, normalize, perpendicular, scale, sub};
+use crate::perceive::{Hybridization, perceive_hybridizations};
 use crate::props;
 use molrs::core::Element;
 use molrs::core::MolRsError;
@@ -31,8 +32,9 @@ use molrs::core::MolRsError;
 /// has no valence model, so it gets none.
 ///
 /// When a heavy atom has `x`/`y`/`z` components, each new H is placed at a
-/// standard X–H length along a tetrahedral valence-completing direction
-/// (initial geometry only — force fields may refine). When the heavy lacks
+/// standard X–H length. Linear centres extend the bond axis, trigonal
+/// centres use the bonded plane, and tetrahedral centres fill open valences.
+/// These initial positions can be relaxed later. When the heavy lacks
 /// coordinates, H is added without `x`/`y`/`z` (topology-only path). Every
 /// new H carries [`keys::ATOMIC_NUMBER`] 1 and its [`keys::MASS`].
 ///
@@ -130,21 +132,46 @@ pub fn add_hydrogens(mol: &Atomistic) -> Result<Atomistic, MolRsError> {
         }
     }
 
+    // Perceive on the input, before the declared hydrogen counts are reset.
+    // SMILES without coordinates need no geometric perception here.
+    let hybridization = std::cell::OnceCell::new();
     for (heavy_id, heavy_z, n) in additions {
         // Hydrogen positions, when the heavy atom has coordinates to place
         // them from; `None` is the topology-only path.
         let positions = if let Some(p) = new_mol.get_atom(heavy_id)?.position() {
             let mut existing = Vec::new();
-            for (neighbor, _) in new_mol.neighbors(heavy_id, NeighborKinds::BONDS) {
-                if let Some(q) = new_mol.get_atom(neighbor)?.position() {
-                    existing.push(unit([q[0] - p[0], q[1] - p[1], q[2] - p[2]]));
+            let mut neighbor_id = None;
+            for (neighbor, _) in mol.neighbors(heavy_id, NeighborKinds::BONDS) {
+                if let Some(q) = mol.get_atom(neighbor)?.position() {
+                    existing.push(unit(sub(q, p)));
+                    neighbor_id = Some(neighbor);
                 }
             }
+            let row = mol.atom_table().row(heavy_id).expect("original heavy atom");
+            let kind = hybridization.get_or_init(|| perceive_hybridizations(mol))[row];
+            let directions = match (kind, existing.as_slice(), n) {
+                (Hybridization::Sp, [axis], 1) => vec![scale(*axis, -1.)],
+                (Hybridization::Sp2, [a, b], 1) => {
+                    vec![normalize(scale(add(*a, *b), -1.)).unwrap_or_else(|| orthogonal(*a))]
+                }
+                (Hybridization::Sp2, [axis], 1 | 2) => {
+                    let neighbor = neighbor_id.expect("one neighbor with coordinates");
+                    let lateral = plane_direction(&new_mol, heavy_id, neighbor, *axis)?;
+                    let center = scale(*axis, -0.5);
+                    let offset = scale(lateral, 3.0_f64.sqrt() / 2.);
+                    vec![add(center, offset), sub(center, offset)]
+                }
+                (Hybridization::Sp2, [], 1..=3) => {
+                    let s = 3.0_f64.sqrt() / 2.;
+                    vec![[1., 0., 0.], [-0.5, s, 0.], [-0.5, -s, 0.]]
+                }
+                _ => cap_directions(&existing, n as usize),
+            };
             let len = cap_length(heavy_z);
             Some(
-                cap_directions(&existing, n as usize)
+                directions
                     .into_iter()
-                    .map(|d| [p[0] + len * d[0], p[1] + len * d[1], p[2] + len * d[2]])
+                    .map(|d| add(p, scale(d, len)))
                     .collect::<Vec<_>>(),
             )
         } else {
@@ -206,13 +233,42 @@ fn species(id: NodeId, atom: &Props) -> Result<u8, MolRsError> {
     })
 }
 
-/// Cap X–H bond length (Å) keyed by the heavy atom's atomic number; 1.0 Å
-/// for any element other than C, N, O and S.
+/// Use another substituent of the bonded neighbor to define a plane. For
+/// ethene the first end has no plane yet. Its new hydrogens then orient the
+/// second end. The fallback is deterministic when there is a free azimuth.
+fn plane_direction(
+    mol: &Atomistic,
+    id: NodeId,
+    neighbor: NodeId,
+    axis: [f64; 3],
+) -> Result<[f64; 3], MolRsError> {
+    let base = mol
+        .get_atom(neighbor)?
+        .position()
+        .expect("coordinate neighbor");
+    for (other, _) in mol.neighbors(neighbor, NeighborKinds::BONDS) {
+        if other != id
+            && let Some(x) = mol.get_atom(other)?.position()
+        {
+            let v = sub(x, base);
+            if let Some(direction) = normalize(sub(v, scale(axis, dot(v, axis)))) {
+                return Ok(direction);
+            }
+        }
+    }
+    perpendicular(axis)
+        .ok_or_else(|| MolRsError::validation("missing bond axis for planar hydrogen placement"))
+}
+
+/// Starting X–H bond lengths (Å) for typical main-group hydrides.
 fn cap_length(heavy_z: u8) -> f64 {
     match Element::by_number(heavy_z) {
+        Some(Element::B) => 1.19,
         Some(Element::C) => 1.09,
         Some(Element::N) => 1.01,
         Some(Element::O) => 0.96,
+        Some(Element::Si) => 1.48,
+        Some(Element::P) => 1.42,
         Some(Element::S) => 1.34,
         _ => 1.0,
     }
@@ -1524,5 +1580,69 @@ mod smiles_formula_tests {
         let stripped = remove_hydrogens(&drawn).unwrap();
         assert_eq!(stripped.n_atoms(), 5);
         assert_eq!(implicit(&stripped), implicit(&pyrrole));
+    }
+}
+
+#[cfg(all(test, feature = "smiles"))]
+mod placement_tests {
+    use super::*;
+    use crate::io::smiles::SmilesIr;
+    use ndarray::Array2;
+
+    fn place(text: &str, coords: &[[f64; 3]]) -> Vec<[f64; 3]> {
+        let mut mol = SmilesIr::parse(text).unwrap().to_atomistic().unwrap();
+        let x = Array2::from_shape_fn((coords.len(), 3), |(i, j)| coords[i][j]);
+        mol.set_coords(x.view()).unwrap();
+        let filled = add_hydrogens(&mol).unwrap();
+        let pos = filled
+            .atoms()
+            .map(|(_, a)| a.position().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(&pos[..coords.len()], coords);
+        pos
+    }
+
+    #[test]
+    fn a_terminal_alkyne_is_linear() {
+        let x = place("C#C", &[[0., 0., 0.], [1.2, 0., 0.]]);
+        assert!(x[2][0] < 0. && x[3][0] > 1.2);
+        for h in &x[2..] {
+            assert!(h[1].abs().max(h[2].abs()) < 1e-12);
+        }
+    }
+
+    #[test]
+    fn a_vinyl_group_and_its_neighbor_share_a_plane() {
+        let x = place("C=CF", &[[0., 0., 0.], [1.34, 0., 0.], [2., 1.1, 0.]]);
+        assert_eq!(x.len(), 6);
+        for h in &x[3..] {
+            assert!(h[2].abs() < 1e-12);
+        }
+        let a = unit(sub(x[3], x[0]));
+        let b = unit(sub(x[4], x[0]));
+        assert!((dot(a, b) + 0.5).abs() < 1e-12);
+        assert!((a[0] + 0.5).abs() < 1e-12 && (b[0] + 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn trigonal_and_aromatic_centres_complete_in_plane() {
+        let x = place("B", &[[0., 0., 0.]]);
+        assert_eq!(x.len(), 4);
+        for i in 1..4 {
+            let u = unit(x[i]);
+            let v = unit(x[1 + i % 3]);
+            assert!((dot(u, v) + 0.5).abs() < 1e-12);
+        }
+        let ring = (0..6)
+            .map(|i| {
+                let a = std::f64::consts::TAU * f64::from(i) / 6.;
+                [1.4 * a.cos(), 1.4 * a.sin(), 0.]
+            })
+            .collect::<Vec<_>>();
+        let x = place("C1=CC=CC=C1", &ring);
+        assert_eq!(x.len(), 12);
+        for i in 0..6 {
+            assert!(norm(sub(unit(x[i]), unit(x[i + 6]))) < 1e-12);
+        }
     }
 }

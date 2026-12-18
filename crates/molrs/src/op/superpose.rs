@@ -5,6 +5,7 @@ use crate::op::vec3::{dot, norm, sub};
 use crate::op::{F, Mat3, Vec3};
 use crate::op::{Rigid, quat_conj, quat_mul, quat_to_matrix, transform_point};
 use crate::op::{eigh_sym_3x3, eigh_sym_4x4};
+use ndarray::{ArrayD, ArrayViewD};
 
 /// Default threshold on the scale-free eigen-gap `ρ = (λ₁ − λ₂)/(2σ₁)` below
 /// which [`superpose`] reports the rotation as under-determined.
@@ -48,6 +49,9 @@ pub struct Superposition {
     /// Scale-free eigen-gap `ρ = (λ₁ − λ₂)/(2σ₁)` (dimensionless); 0 when
     /// [`Freedom::Free`].
     pub rho: F,
+    /// Singular values of the centered cross-covariance sum, largest
+    /// first. They include the weights without division by their sum.
+    pub singular_values: Vec3,
     /// Weighted target centroid `c_y`, in the coordinates' length unit: the
     /// point a [`Freedom::Spin`] axis passes through.
     pub center: Vec3,
@@ -127,6 +131,141 @@ pub fn centroid(points: &[Vec3], weights: &[F]) -> Option<Vec3> {
     Some([c[0] / total, c[1] / total, c[2] / total])
 }
 
+/// Center a point cloud or each frame in a batch, returning new coordinates
+/// and the subtracted centroids. For `(N, 3)` points the centroid has shape
+/// `(3,)`. For `(frames, N, 3)` it has shape `(frames, 3)`. The same `N`
+/// weights apply to every frame, with equal weights when omitted.
+///
+/// # Errors
+///
+/// Empty or malformed coordinates, mismatched or negative weights, no
+/// positive weight, non-finite input or an unrepresentable result.
+///
+/// ```
+/// let x = ndarray::array![[1., 2., 3.], [5., 2., 3.]];
+/// let (y, c) = molrs::op::center_points(x.view().into_dyn(), Some(&[1., 3.]))?;
+/// assert_eq!(c[[0]], 4.);
+/// assert_eq!(y[[0, 0]], -3.);
+/// # Ok::<(), &'static str>(())
+/// ```
+pub fn center_points(
+    points: ArrayViewD<'_, F>,
+    weights: Option<&[F]>,
+) -> Result<(ArrayD<F>, ArrayD<F>), &'static str> {
+    let (n, shape) = match *points.shape() {
+        [n, 3] if n > 0 => (n, vec![3]),
+        [frames, n, 3] if frames > 0 && n > 0 => (n, vec![frames, 3]),
+        _ => return Err("expected nonempty points of shape (N, 3) or (frames, N, 3)"),
+    };
+    let uniform;
+    let weights = match weights {
+        Some(w) => w,
+        None => {
+            uniform = vec![1.; n];
+            &uniform
+        }
+    };
+    if weights.len() != n || weights.iter().any(|&w| !w.is_finite() || w < 0.) {
+        return Err("expected one nonnegative finite weight per point");
+    }
+    let mut centered: Vec<Vec3> = points
+        .rows()
+        .into_iter()
+        .map(|r| [r[0], r[1], r[2]])
+        .collect();
+    let mut centers = Vec::with_capacity(centered.len() / n);
+    for frame in centered.chunks_exact_mut(n) {
+        let center = centroid(frame, weights).ok_or("weights must have positive finite sum")?;
+        for p in frame {
+            *p = sub(*p, center);
+            if !p.iter().all(|v| v.is_finite()) {
+                return Err("non-finite coordinate or centered point");
+            }
+        }
+        centers.push(center);
+    }
+    let coords = ArrayD::from_shape_vec(points.raw_dim(), centered.into_flattened())
+        .map_err(|_| "invalid coordinate dimensions")?;
+    let centers = ArrayD::from_shape_vec(shape, centers.into_flattened())
+        .map_err(|_| "invalid centroid dimensions")?;
+    Ok((coords, centers))
+}
+
+/// Principal variances and axes of a weighted point cloud.
+///
+/// The eigenvalues of the gyration tensor are returned in decreasing order
+/// (squared length units). Its unit eigenvectors form the columns of a
+/// right-handed frame. For the first two axes the largest absolute component
+/// has positive sign, breaking ties by coordinate order. With repeated
+/// eigenvalues the basis within a degenerate subspace is not unique.
+///
+/// # Errors
+///
+/// Non-finite input, unequal lengths, negative weights, no positive weight
+/// or a tensor outside the representable range.
+///
+/// ```
+/// let (variances, axes) = molrs::op::principal_axes(
+///     &[[-2., 0., 0.], [2., 0., 0.]], &[1., 1.]
+/// )?;
+/// assert_eq!(variances, [4., 0., 0.]);
+/// assert_eq!(axes[0][0], 1.);
+/// # Ok::<(), &'static str>(())
+/// ```
+pub fn principal_axes(points: &[Vec3], weights: &[F]) -> Result<(Vec3, Mat3), &'static str> {
+    if points.len() != weights.len()
+        || weights.iter().any(|&w| !w.is_finite() || w < 0.)
+        || !points.iter().flatten().all(|x| x.is_finite())
+    {
+        return Err("expected finite points and matching finite nonnegative weights");
+    }
+    let center = centroid(points, weights).ok_or("weights must have positive finite sum")?;
+    let total: F = weights.iter().sum();
+    let mut tensor = [[0.; 3]; 3];
+    for (&p, &w) in points.iter().zip(weights) {
+        if w == 0. {
+            continue;
+        }
+        let v = sub(p, center);
+        for i in 0..3 {
+            for j in i..3 {
+                tensor[i][j] += (w / total) * v[i] * v[j];
+            }
+        }
+    }
+    if !tensor.iter().flatten().all(|x| x.is_finite()) {
+        return Err("non-finite gyration tensor");
+    }
+    let max = tensor.iter().flatten().fold(0.0_f64, |m, x| m.max(x.abs()));
+    if max == 0. {
+        return Ok(([0.; 3], Rigid::IDENTITY.rotation));
+    }
+    let (values, mut axes) = eigh_sym_3x3(&tensor.map(|r| r.map(|x| x / max)));
+    let variances = values.map(|v| v.max(0.) * max);
+    if !variances.iter().all(|v| v.is_finite()) {
+        return Err("non-finite principal variance");
+    }
+    for j in 0..2 {
+        let mut k = 0;
+        for i in 1..3 {
+            if axes[i][j].abs() > axes[k][j].abs() {
+                k = i;
+            }
+        }
+        if axes[k][j] < 0. {
+            for row in &mut axes {
+                row[j] = -row[j];
+            }
+        }
+    }
+    if crate::op::det3(&axes) < 0. {
+        for row in &mut axes {
+            row[2] = -row[2];
+        }
+    }
+    Ok((variances, axes))
+}
+
 /// Best-fit proper rigid motion mapping `reference` onto `target`, weighted by
 /// `weights`, with the rotation's [`Freedom`] judged against `gap_tol` on `ρ`
 /// (use [`DEFAULT_GAP_TOL`] unless a caller has its own error budget).
@@ -169,7 +308,7 @@ pub fn centroid(points: &[Vec3], weights: &[F]) -> Option<Vec3> {
 /// −σ₁−σ₂+χσ₃}` with `σ` the singular values of `S` and `χ = sgn det S`, so
 /// `λ₁ − λ₂ = 2(σ₂ + χσ₃)` and the fit is unique iff `λ₁ > λ₂`. The robust
 /// test is on the scale-free gap `ρ = (λ₁ − λ₂)/(2σ₁)` with
-/// `σ₁ = √λ_max(SᵀS)`:
+/// `σ₁ = (λ₁ + λ₂)/2`:
 ///
 /// - `σ₁ ≈ 0` (one point, or a target collapsed to a point): no rotation is
 ///   determined, [`Freedom::Free`], and `R = I`.
@@ -247,19 +386,15 @@ pub fn superpose(
         g_x += w * dot(*xi, *xi);
     }
 
-    // σ₁ = √λ_max(SᵀS).
-    let mut sts: Mat3 = [[0.0; 3]; 3];
-    for a in 0..3 {
-        for b in 0..3 {
-            sts[a][b] = s[0][a] * s[0][b] + s[1][a] * s[1][b] + s[2][a] * s[2][b];
-        }
-    }
-    let sigma1 = eigh_sym_3x3(&sts).0[0].max(0.0).sqrt();
+    // The four ordered Horn eigenvalues also give the three singular
+    // values. Avoid squaring the condition number in a second solve of SᵀS.
+    let (lambda, vecs) = eigh_sym_4x4(&horn_matrix(&s));
+    let singular_values = std::array::from_fn(|j| (0.5 * lambda[0] + 0.5 * lambda[j + 1]).abs());
+    let sigma1 = singular_values[0];
 
     let (rotation, rho, freedom) = if g_p == 0.0 || sigma1 <= FREE_REL_TOL * (g_p * g_x).sqrt() {
         (Rigid::IDENTITY.rotation, 0.0, Freedom::Free)
     } else {
-        let (lambda, vecs) = eigh_sym_4x4(&horn_matrix(&s));
         let q1 = [vecs[0][0], vecs[1][0], vecs[2][0], vecs[3][0]];
         let rotation = quat_to_matrix(q1);
         let rho = (lambda[0] - lambda[1]) / (2.0 * sigma1);
@@ -303,6 +438,7 @@ pub fn superpose(
         },
         rmsd: (residual / total).sqrt(),
         rho,
+        singular_values,
         center: c_y,
         freedom,
     })
@@ -363,6 +499,80 @@ mod tests {
     }
 
     // ---------- centroid ----------
+
+    #[test]
+    fn alignment_singular_values_identify_weak_axes_under_a_reflection() {
+        // Covariance of centered matched points with signed diagonal (8, 2, -1/2).
+        let x = [
+            [2., 0., 0.],
+            [-2., 0., 0.],
+            [0., 1., 0.],
+            [0., -1., 0.],
+            [0., 0., 0.5],
+            [0., 0., -0.5],
+        ];
+        let y = x.map(|[a, b, c]| [a, b, -c]);
+        let fit = superpose(&x, &y, &[1.; 6], DEFAULT_GAP_TOL).unwrap();
+        assert_vec_close(fit.singular_values, [8., 2., 0.5], TOL, "singular values");
+        assert!(fit.rmsd > 0.);
+        let fit = superpose(&x, &y, &[1., 1., 0., 0., 0., 0.], DEFAULT_GAP_TOL).unwrap();
+        assert_vec_close(fit.singular_values, [8., 0., 0.], TOL, "singular values");
+    }
+
+    #[test]
+    fn principal_axes_reconstruct_weighted_gyration_tensor() {
+        let points = [
+            [7., 8., 1.],
+            [1., 2., 1.],
+            [3., 6., 1.],
+            [5., 4., 1.],
+            [4., 5., 8.],
+        ];
+        let (values, axes) = principal_axes(&points, &[1., 1., 1., 1., 0.]).unwrap();
+        for (x, y) in values.into_iter().zip([9., 1., 0.]) {
+            assert!((x - y).abs() < 1e-12);
+        }
+        let first = [axes[0][0], axes[1][0], axes[2][0]];
+        assert!((first[0] - first[1]).abs() < 1e-12);
+        assert!(first[0] > 0.);
+        assert!((crate::op::det3(&axes) - 1.).abs() < 1e-12);
+        let point = [[2., 3., 1.]];
+        let (values, _) = principal_axes(&point, &[1.]).unwrap();
+        assert_eq!(values, [0.; 3]);
+        for bad in [[0.], [-1.], [F::NAN], [F::INFINITY]] {
+            assert!(principal_axes(&point, &bad).is_err());
+        }
+        assert!(principal_axes(&point, &[]).is_err());
+        assert!(principal_axes(&[], &[]).is_err());
+        assert!(principal_axes(&[[0., F::INFINITY, 0.]], &[1.]).is_err());
+    }
+
+    #[test]
+    fn center_each_frame_with_shared_masses() {
+        let xyz = ndarray::array![[[1., 2., 3.], [5., 2., 3.]], [[0., 0., 0.], [0., 4., 8.]]];
+        let (y, c) = center_points(xyz.view().into_dyn(), Some(&[1., 3.])).unwrap();
+        assert_eq!(c, ndarray::array![[4., 2., 3.], [0., 3., 6.]].into_dyn());
+        assert_eq!(
+            y,
+            ndarray::array![
+                [[-3., 0., 0.], [1., 0., 0.]],
+                [[0., -3., -6.], [0., 1., 2.]]
+            ]
+            .into_dyn()
+        );
+        let (z, center) =
+            center_points(xyz.slice(ndarray::s![1, .., ..]).into_dyn(), None).unwrap();
+        assert_eq!(center, ndarray::array![0., 2., 4.].into_dyn());
+        assert_eq!(z[[0, 2]], -4.);
+        for w in [[-1., 2.], [0., 0.], [F::NAN, 1.], [F::MAX, F::MAX]] {
+            assert!(center_points(xyz.view().into_dyn(), Some(&w)).is_err());
+        }
+        assert!(center_points(xyz.view().into_dyn(), Some(&[1.])).is_err());
+        let invalid = ndarray::array![[F::MAX, 0., 0.], [-F::MAX, 0., 0.]];
+        assert!(center_points(invalid.view().into_dyn(), Some(&[0., 1.])).is_err());
+        let invalid = ndarray::array![[F::NAN, 1., 0.]];
+        assert!(center_points(invalid.view().into_dyn(), None).is_err());
+    }
 
     #[test]
     fn centroid_is_weighted_mean() {

@@ -1,6 +1,8 @@
 //! Ring detection for molecular graphs — the **handle-keyed chemistry
 //! decoration** over the core graph primitive.
 
+mod relevant;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::core::Atomistic;
@@ -51,6 +53,52 @@ impl RingSet {
     /// Size (atom count) of every ring, in ascending order.
     pub fn ring_sizes(&self) -> Vec<usize> {
         self.rings.iter().map(Vec::len).collect()
+    }
+
+    /// Distinct ring sizes at one atom in ascending order.
+    pub fn atom_ring_sizes(&self, id: NodeId) -> Vec<usize> {
+        let mut sizes: Vec<_> = self
+            .atom_rings
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .map(|&ri| self.rings[ri].len())
+            .collect();
+        sizes.sort_unstable();
+        sizes.dedup();
+        sizes
+    }
+
+    /// Minimum ring size containing each consecutive path of two through
+    /// `max_atoms` distinct atoms. Both orientations occur, including paths
+    /// across the closing bond. Paths never switch rings at a shared atom.
+    ///
+    /// # Errors
+    ///
+    /// A path must contain at least two atoms.
+    pub fn path_ring_sizes(
+        &self,
+        max_atoms: usize,
+    ) -> Result<HashMap<Vec<NodeId>, usize>, MolRsError> {
+        if max_atoms < 2 {
+            return Err(MolRsError::validation(
+                "a ring path needs at least two atoms",
+            ));
+        }
+        let mut sizes = HashMap::new();
+        for ring in &self.rings {
+            let n = ring.len();
+            for width in 2..=max_atoms.min(n) {
+                for start in 0..n {
+                    let mut path: Vec<_> = (0..width).map(|i| ring[(start + i) % n]).collect();
+                    let minimum = n.min(sizes.get(&path).copied().unwrap_or(n));
+                    sizes.insert(path.clone(), minimum);
+                    path.reverse();
+                    sizes.insert(path, minimum);
+                }
+            }
+        }
+        Ok(sizes)
     }
 
     /// All rings of exactly `n` atoms.
@@ -356,12 +404,35 @@ pub fn assign_small_rings(mol: &mut Atomistic, max_ring_size: usize) -> Result<(
 ///
 /// Rings come back smallest-first.
 pub fn perceive_rings(mol: &Atomistic) -> RingSet {
+    lift_rings(mol, sssr(&mol.topology()).rings)
+}
+
+/// The union of all minimum cycle bases (the relevant cycles).
+///
+/// Equivalent ring paths are kept together. For instance a cube has
+/// six square faces, although a single minimum basis contains only five.
+/// As with any enumeration of relevant cycles, the result may grow
+/// exponentially for highly connected graphs.
+///
+/// # Examples
+///
+/// ```
+/// # #[cfg(feature = "smiles")] {
+/// use molrs::io::smiles::SmilesIr;
+/// use molrs::perceive::perceive_relevant_rings;
+/// let mol = SmilesIr::parse("C1CC2CCC1CC2").unwrap().to_atomistic().unwrap();
+/// assert_eq!(perceive_relevant_rings(&mol).ring_sizes(), [6, 6, 6]);
+/// # }
+/// ```
+pub fn perceive_relevant_rings(mol: &Atomistic) -> RingSet {
+    lift_rings(mol, relevant::relevant(&mol.topology()))
+}
+
+fn lift_rings(mol: &Atomistic, cycles: Vec<Vec<usize>>) -> RingSet {
     // ---- 1. Project onto the core index space ------------------------------
     // Atom index `i` == the `i`-th of `mol.atom_ids()`; ring edges are lifted
     // back onto bonds by their endpoint pair (`bond_map`), never by position.
     let atom_vec: Vec<NodeId> = mol.atom_ids().collect();
-    let topo = mol.topology();
-
     // Fast (NodeId, NodeId) → RelationId lookup, used to lift ring edges back.
     let mut bond_map: HashMap<(NodeId, NodeId), RelationId> = HashMap::new();
     for bid in mol.bond_ids() {
@@ -371,12 +442,8 @@ pub fn perceive_rings(mol: &Atomistic) -> RingSet {
         bond_map.insert((n1, n0), bid);
     }
 
-    // ---- 2. The one and only SSSR in the tree -------------------------------
-    let cycles = sssr(&topo);
-
-    // ---- 3. Lift node-index cycles → NodeId rings ---------------------------
+    // Lift node-index cycles onto graph handles.
     let rings: Vec<Vec<NodeId>> = cycles
-        .rings
         .iter()
         .map(|cycle| cycle.iter().map(|&ni| atom_vec[ni]).collect())
         .collect();
@@ -466,27 +533,6 @@ pub(super) fn saturating_i32(n: usize) -> i32 {
 // SSSR over a Topology
 // ---------------------------------------------------------------------------
 
-/// Compute the Smallest Set of Smallest Rings (SSSR).
-///
-/// Returns the rings as atom-index cycles with per-atom and per-bond
-/// (edge-index) membership tables.
-///
-/// # Known limitation: candidate generation, not the basis reduction
-///
-/// Candidates are the shortest cycle through each *edge* — `E` of them.
-/// Horton's algorithm generates one per *(vertex, edge)* pair, `V · E`, and
-/// `E` of them do not always span the cycle space: on a dense graph the
-/// result can hold fewer than `E - V + C` rings, leaving a genuinely cyclic
-/// bond with `is_bond_in_ring` false.
-///
-/// It does not bite on molecular graphs. Surveyed: cubane, adamantane,
-/// norbornane, bicyclo[2.2.2]octane, dodecahedrane, coronene, the porphyrin
-/// core, the Petersen graph, the triangular prism and a 3×3 grid all return
-/// the full rank (pinned by `sssr_returns_a_full_cycle_basis`).
-/// Under-selection needed random graphs far denser than any chemistry —
-/// K5, and 61 % of random degree-≤4 graphs, which are nothing like a
-/// molecule. Widening to true Horton candidates costs a BFS per
-/// (vertex, edge) pair; do it when a real structure fails, not before.
 /// Per-edge ring membership of `topo`: `true` for every edge index on an
 /// SSSR ring. The index-space query of the same search [`perceive_rings`] runs.
 pub(crate) fn ring_bond_mask(topo: &Topology) -> Vec<bool> {
@@ -533,26 +579,32 @@ fn sssr(topo: &Topology) -> IndexRings {
     let mut basis = CycleBasis::over_edges(n_edges);
     let mut selected: Vec<Vec<usize>> = Vec::new();
 
-    for cycle in &candidates {
-        if selected.len() >= cycle_rank {
-            break;
-        }
-        let mut support: Vec<usize> = Vec::with_capacity(cycle.len());
-        let n = cycle.len();
-        for i in 0..n {
-            let a = cycle[i];
-            let b = cycle[(i + 1) % n];
-            let key = if a < b { (a, b) } else { (b, a) };
-            if let Some(&ei) = edge_lookup.get(&key) {
-                support.push(ei);
+    // A single BFS per edge can omit part of the cycle space when
+    // several shortest return paths tie. If so, reselect from the full
+    // set in ascending order, keeping the common sparse case cheap.
+    for attempt in 0..2 {
+        for cycle in &candidates {
+            let mut support: Vec<_> = cycle
+                .iter()
+                .zip(cycle.iter().cycle().skip(1))
+                .map(|(&a, &b)| edge_lookup[&(a.min(b), a.max(b))])
+                .collect();
+            support.sort_unstable();
+            if basis.admit(support) {
+                selected.push(cycle.clone());
+            }
+            if selected.len() == cycle_rank {
+                break;
             }
         }
-        support.sort_unstable();
-        if basis.admit(support) {
-            selected.push(cycle.clone());
+        if selected.len() == cycle_rank || attempt == 1 {
+            break;
         }
+        candidates = relevant::relevant(topo);
+        basis = CycleBasis::over_edges(n_edges);
+        selected.clear();
     }
-
+    debug_assert_eq!(selected.len(), cycle_rank);
     selected.sort_by_key(Vec::len);
 
     // Build the per-edge reverse lookup.
@@ -719,22 +771,26 @@ impl CycleBasis {
         }
     }
 
-    /// Reduce `support` against the basis; extend the basis and return `true`
-    /// iff it was linearly independent.
-    ///
-    /// `support` must be ascending and duplicate-free.
-    fn admit(&mut self, mut support: Vec<usize>) -> bool {
+    /// Reduce an ascending, duplicate-free support against existing pivots.
+    fn reduce(&self, mut support: Vec<usize>) -> Vec<usize> {
         while let Some(&lead) = support.last() {
-            match self.pivot_of_edge[lead] {
-                Some(vi) => support = symmetric_difference(&support, &self.vectors[vi]),
-                None => {
-                    self.pivot_of_edge[lead] = Some(self.vectors.len());
-                    self.vectors.push(support);
-                    return true;
-                }
-            }
+            let Some(vi) = self.pivot_of_edge[lead] else {
+                break;
+            };
+            support = symmetric_difference(&support, &self.vectors[vi]);
         }
-        false
+        support
+    }
+
+    /// Extend the basis iff the given support is independent.
+    fn admit(&mut self, support: Vec<usize>) -> bool {
+        let residual = self.reduce(support);
+        let Some(&lead) = residual.last() else {
+            return false;
+        };
+        self.pivot_of_edge[lead] = Some(self.vectors.len());
+        self.vectors.push(residual);
+        true
     }
 }
 
@@ -1069,6 +1125,19 @@ mod tests {
                 .expect("add cycle bond");
         }
         g
+    }
+
+    #[test]
+    fn ring_paths_follow_the_closing_bond_only_once() {
+        let g = cycle(3);
+        let ids: Vec<_> = g.atom_ids().collect();
+        let rings = perceive_rings(&g);
+        assert_eq!(rings.atom_ring_sizes(ids[1]), [3]);
+        let sizes = rings.path_ring_sizes(4).unwrap();
+        assert_eq!(sizes.len(), 12);
+        assert_eq!(sizes[&vec![ids[2], ids[0], ids[1]]], 3);
+        assert_eq!(sizes[&vec![ids[1], ids[0], ids[2]]], 3);
+        assert!(rings.path_ring_sizes(1).is_err());
     }
 
     #[test]

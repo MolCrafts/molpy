@@ -36,6 +36,26 @@ pub struct PyForceField {
     pub(crate) inner: ForceField,
 }
 
+/// A Python force-field argument borrowed from its protocol provider.
+pub(crate) struct ForceFieldArg<'py>(PyRef<'py, PyForceField>);
+
+impl<'a, 'py> FromPyObject<'a, 'py> for ForceFieldArg<'py> {
+    type Error = PyErr;
+
+    fn extract(value: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        let native = crate::protocol::native::<PyForceField>(&value, "__molpy_forcefield__")?;
+        Ok(Self(native.try_borrow()?))
+    }
+}
+
+impl std::ops::Deref for ForceFieldArg<'_> {
+    type Target = PyForceField;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 /// `value` as an array param: a numpy array of at least one dimension, or a
 /// list or tuple of numbers (any nesting), converted to float64 by
 /// ``numpy.asarray``; `None` for any other value (a 0-d array is a number). A
@@ -274,6 +294,19 @@ impl PyForceField {
     #[getter]
     fn name(&self) -> String {
         self.inner.name.clone()
+    }
+
+    /// An independent copy of the native definition, with the same registry,
+    /// styles, parameter rows, units and special-bond scales.
+    fn copy(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+
+    /// Borrow this definition through the MolPy force-field protocol.
+    fn __molpy_forcefield__(slf: Py<Self>) -> Py<Self> {
+        slf
     }
 
     /// The unit system the parameters are expressed in (a LAMMPS ``units``
