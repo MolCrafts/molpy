@@ -418,6 +418,60 @@ mod tests {
             assert_eq!(out.n_atoms(), 8);
         }
     }
+
+    /// Molecules that share no bond are embedded one by one and set side by
+    /// side: the result is as compact as its molecules, none overlaps another,
+    /// and each keeps its own geometry. Embedded as one problem, molecules
+    /// with no distance between them in the bounds land hundreds of ångströms
+    /// apart.
+    #[cfg(feature = "smiles")]
+    #[test]
+    fn separate_molecules_are_embedded_side_by_side() {
+        use molrs::io::smiles::SmilesIr;
+        use molrs::op::vec3::{norm, sub};
+
+        let mol = SmilesIr::parse("CCO.c1ccccc1.O")
+            .expect("valid SMILES")
+            .to_atomistic()
+            .expect("three molecules");
+        let (out, _report) = conformer().generate(&mol).expect("embeds");
+        assert_eq!(out.n_atoms(), 9 + 12 + 3);
+
+        // Each atom's molecule: the bond graph's components, by row.
+        let ids: Vec<_> = out.atom_ids().collect();
+        let row = |id| ids.iter().position(|&x| x == id).expect("live atom");
+        let mut parent: Vec<usize> = (0..ids.len()).collect();
+        fn root(parent: &mut [usize], mut i: usize) -> usize {
+            while parent[i] != i {
+                i = parent[i];
+            }
+            i
+        }
+        for (_, bond) in out.bonds() {
+            let (a, b) = (row(bond.nodes[0]), row(bond.nodes[1]));
+            let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+            parent[ra] = rb;
+        }
+        let xyz = coords(&out);
+        let molecule: Vec<usize> = (0..ids.len()).map(|i| root(&mut parent, i)).collect();
+
+        let mut extent = 0.0_f64;
+        let mut closest_apart = f64::INFINITY;
+        for i in 0..xyz.len() {
+            for j in i + 1..xyz.len() {
+                let d = norm(sub(xyz[i], xyz[j]));
+                extent = extent.max(d);
+                if molecule[i] != molecule[j] {
+                    closest_apart = closest_apart.min(d);
+                }
+            }
+        }
+        assert!(extent < 25.0, "three small molecules span {extent} Å");
+        assert!(
+            closest_apart > 2.0,
+            "atoms of two molecules {closest_apart} Å apart overlap"
+        );
+    }
 }
 
 #[cfg(all(test, feature = "smiles"))]

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::ff::ir::Params;
 use crate::ff::potential::form_kernel::{
-    ParamColumns, ScalarForm, ScalarPair, StyleRefusal, eval_by_term,
+    Coefficients, ParamColumns, Prepare, ScalarForm, ScalarPair, StyleRefusal, eval_by_term,
 };
 use crate::ff::potential::pair::PairPotential;
 use crate::ff::potential::{Accumulator, PairDriven, Potential};
@@ -44,24 +44,33 @@ impl ScalarForm for LjCut {
 
     /// The law in `r²`: the 12-6 needs no `r`, as LAMMPS's `lj/cut` takes
     /// none.
-    fn pair_law(&self, p: &ParamColumns<'_>) -> Option<impl Fn(F, &[F]) -> (F, F) + '_> {
+    /// The pair's `(c·ε, σ, offset)`, `offset` the energy at the cutoff a
+    /// shifted style subtracts (LAMMPS's `offset`).
+    fn coefficients(&self, p: &ParamColumns<'_>) -> Option<Coefficients<impl Prepare + '_>> {
         let (n, m) = (p.style_input("n"), p.style_input("m"));
         let shifted = p.style_input("shift") != 0.0;
         let cutoff = p.style_input("cutoff");
         let c = mie_c(n, m);
         let (ni, mi) = (n as i32, m as i32);
-        let twelve_six = ni == 12 && mi == 6;
-        Some(move |r2: F, x: &[F]| {
+        Some(Coefficients::new(3, move |x: &[F], out: &mut [F]| {
             let (eps, sigma) = (x[0], x[1]);
             let ceps = c * eps;
-            // The energy at the cutoff a shifted style subtracts (LAMMPS's
-            // `offset`).
             let offset = if shifted {
                 let sr_c = sigma / cutoff;
                 ceps * (sr_c.powi(ni) - sr_c.powi(mi))
             } else {
                 0.0
             };
+            (out[0], out[1], out[2]) = (ceps, sigma, offset);
+        }))
+    }
+
+    fn pair_law(&self, p: &ParamColumns<'_>) -> Option<impl Fn(F, &[F]) -> (F, F) + '_> {
+        let (n, m) = (p.style_input("n"), p.style_input("m"));
+        let (ni, mi) = (n as i32, m as i32);
+        let twelve_six = ni == 12 && mi == 6;
+        Some(move |r2: F, x: &[F]| {
+            let (ceps, sigma, offset) = (x[0], x[1], x[2]);
             if twelve_six {
                 let inv_r2 = 1.0 / r2;
                 let sr2 = sigma * sigma * inv_r2;
@@ -117,12 +126,40 @@ impl<T: ScalarForm> ScalarForm for ForceShifted<T> {
         eval_by_term(self, r, p, e, de);
     }
 
+    /// The inner form's own values (its coefficients, or its inputs when it
+    /// states none), then its energy and slope at the cutoff.
+    fn coefficients(&self, p: &ParamColumns<'_>) -> Option<Coefficients<impl Prepare + '_>> {
+        let law = self.0.pointwise(p)?;
+        let inner = self.0.coefficients(p);
+        let width = match &inner {
+            Some(inner) => inner.width,
+            None => self
+                .0
+                .inputs()
+                .iter()
+                .filter(|name| p.style_num(name).is_none())
+                .count(),
+        };
+        let cutoff = p.style_input("cutoff");
+        Some(Coefficients::new(
+            width + 2,
+            move |x: &[F], out: &mut [F]| {
+                match &inner {
+                    Some(inner) => (inner.prepare)(x, &mut out[..width]),
+                    None => out[..width].copy_from_slice(&x[..width]),
+                }
+                (out[width], out[width + 1]) = law(cutoff, &out[..width]);
+            },
+        ))
+    }
+
     fn pointwise(&self, p: &ParamColumns<'_>) -> Option<impl Fn(F, &[F]) -> (F, F) + '_> {
         let law = self.0.pointwise(p)?;
         let cutoff = p.style_input("cutoff");
-        Some(move |r: F, x: &[F]| {
-            let (e, de) = law(r, x);
-            let (e_c, de_c) = law(cutoff, x);
+        Some(move |r: F, c: &[F]| {
+            let width = c.len() - 2;
+            let (e, de) = law(r, &c[..width]);
+            let (e_c, de_c) = (c[width], c[width + 1]);
             (e - (e_c + (r - cutoff) * de_c), de - de_c)
         })
     }

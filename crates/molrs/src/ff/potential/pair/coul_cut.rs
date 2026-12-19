@@ -1,6 +1,8 @@
 //! Buffered Coulomb pair style with a hard distance cutoff (`pair coul/cut`).
 
-use crate::ff::potential::form_kernel::{ParamColumns, ScalarForm, eval_by_term};
+use crate::ff::potential::form_kernel::{
+    Coefficients, ParamColumns, Prepare, ScalarForm, eval_by_term,
+};
 use molrs::op::F;
 
 /// Buffered Coulomb pair potential with a hard distance cutoff — `pair/coul/cut`:
@@ -42,13 +44,19 @@ impl ScalarForm for CoulCut {
         eval_by_term(self, r, p, e, de);
     }
 
-    fn pointwise(&self, p: &ParamColumns<'_>) -> Option<impl Fn(F, &[F]) -> (F, F) + '_> {
-        // `k/D` is a style-level constant: hoisted out of the loop. At D = 1
-        // this is exactly `k` (IEEE: `x / 1.0 == x`).
+    /// The pair's `k·qᵢqⱼ/D`. `k/D` is a style-level constant; at D = 1 it
+    /// is exactly `k` (IEEE: `x / 1.0 == x`).
+    fn coefficients(&self, p: &ParamColumns<'_>) -> Option<Coefficients<impl Prepare + '_>> {
         let k_over_d = p.style_input("coulomb") / p.style_input("dielectric");
+        Some(Coefficients::new(1, move |x: &[F], out: &mut [F]| {
+            out[0] = k_over_d * (x[0] * x[1]);
+        }))
+    }
+
+    fn pointwise(&self, p: &ParamColumns<'_>) -> Option<impl Fn(F, &[F]) -> (F, F) + '_> {
         let delta = p.style_input("delta");
-        Some(move |r: F, x: &[F]| {
-            let qq = k_over_d * (x[0] * x[1]);
+        Some(move |r: F, c: &[F]| {
+            let qq = c[0];
             let r_buf = r + delta;
             // The force is `−dE/dr · r̂` with `dE/dr = −k·qᵢqⱼ/(D·(r+δ)²)`, i.e.
             // the BUFFERED distance squared in the denominator — not `r²`.

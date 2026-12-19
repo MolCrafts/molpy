@@ -28,7 +28,9 @@
 //! [`PotentialCompiler::compile`]: crate::ff::compile::PotentialCompiler::compile
 
 use crate::ff::params::mmff::{DA_ACCEPTOR, DA_DONOR};
-use crate::ff::potential::form_kernel::{ParamColumns, ScalarForm, eval_by_term};
+use crate::ff::potential::form_kernel::{
+    Coefficients, ParamColumns, Prepare, ScalarForm, eval_by_term,
+};
 use molrs::op::F;
 
 /// Buffered 14-7 van der Waals (MMFF.I eq. 8):
@@ -70,14 +72,16 @@ impl ScalarForm for MmffVdw {
         eval_by_term(self, r, p, e, de);
     }
 
-    fn pointwise(&self, p: &ParamColumns<'_>) -> Option<impl Fn(F, &[F]) -> (F, F) + '_> {
+    /// The pair's `(R*_ij, ε_ij)` by MMFF's combining rules over both atoms'
+    /// rows: they depend on the two types alone.
+    fn coefficients(&self, p: &ParamColumns<'_>) -> Option<Coefficients<impl Prepare + '_>> {
         let shape = Shape {
             b: p.style_input("B"),
             beta: p.style_input("Beta"),
             darad: p.style_input("DARAD"),
             daeps: p.style_input("DAEPS"),
         };
-        Some(move |r: F, x: &[F]| {
+        Some(Coefficients::new(2, move |x: &[F], out: &mut [F]| {
             let atom = |k: usize| Atom {
                 alpha: x[k],
                 n_eff: x[2 + k],
@@ -85,9 +89,13 @@ impl ScalarForm for MmffVdw {
                 g_i: x[6 + k],
                 da: x[8 + k],
             };
-            let (rs, eps) = vdw_combining(&atom(0), &atom(1), &shape);
-            buffered_14_7(r, rs, eps)
-        })
+            (out[0], out[1]) = vdw_combining(&atom(0), &atom(1), &shape);
+        }))
+    }
+
+    fn pointwise(&self, p: &ParamColumns<'_>) -> Option<impl Fn(F, &[F]) -> (F, F) + '_> {
+        let _ = p;
+        Some(|r: F, c: &[F]| buffered_14_7(r, c[0], c[1]))
     }
 
     fn inputs(&self) -> Vec<String> {
