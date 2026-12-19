@@ -167,6 +167,10 @@ pub struct ScalarPair<Fm: ?Sized = dyn ScalarForm> {
     /// the law's order; `None` when one is not a column of the kernel or
     /// there are more than [`MAX_LAW_INPUTS`].
     law_inputs: Option<Vec<LawInput>>,
+    /// A fused law's per-pair values resolved at construction; `None` where
+    /// they are found per pair (a typed kernel reading atom inputs) or the
+    /// kernel evaluates by batch.
+    resolved: Option<Resolved>,
     strategy: Strategy<Fm>,
 }
 
@@ -180,6 +184,7 @@ impl<Fm: ?Sized> Clone for ScalarPair<Fm> {
             per_atom: self.per_atom.clone(),
             source: self.source.clone(),
             law_inputs: self.law_inputs.clone(),
+            resolved: self.resolved.clone(),
             strategy: self.strategy,
         }
     }
@@ -189,6 +194,29 @@ impl<Fm: ?Sized> Clone for ScalarPair<Fm> {
 /// ten): the fused loop is instantiated once per input count, so the gather
 /// unrolls.
 const MAX_LAW_INPUTS: usize = 10;
+
+/// The most coefficients a fused law reads per pair
+/// ([`ScalarForm::coefficients`]); a form stating more evaluates by batch.
+const MAX_COEFFICIENTS: usize = 16;
+
+/// A fused law's per-pair values, resolved once at construction: its
+/// coefficients, or its inputs for a form that states none — `width` per
+/// row of a compiled list, or per cell of a type table none of whose pairs
+/// reads an atom input. They do not change between evaluations, so neither
+/// the gather nor the coefficients are paid per step.
+#[derive(Clone)]
+struct Resolved {
+    width: usize,
+    values: Vec<F>,
+}
+
+impl Resolved {
+    /// The values of row or cell `k`.
+    #[inline(always)]
+    fn at(&self, k: usize) -> &[F] {
+        &self.values[k * self.width..(k + 1) * self.width]
+    }
+}
 
 /// Where one per-term input of a pointwise law comes from.
 #[derive(Clone, Copy, Debug)]
@@ -845,6 +873,7 @@ impl<Fm: ScalarForm + ?Sized> ScalarPair<Fm> {
             per_atom,
             source,
             law_inputs,
+            resolved: None,
             strategy: Strategy {
                 plain: Self::fold_rows::<false>,
                 tallied: Self::fold_rows::<true>,
@@ -1159,26 +1188,68 @@ impl<Fm: ScalarForm> ScalarPair<Fm> {
     /// provides one and the kernel supplies each of its per-term inputs;
     /// unchanged (the batch path) otherwise.
     pub fn fused(mut self) -> Self {
-        let has_law = self.form.pair_law(&self.style.cols()).is_some();
-        if let (true, Some(inputs)) = (has_law, &self.law_inputs) {
+        let style = self.style.cols();
+        let has_law = self.form.pair_law(&style).is_some();
+        let width_fits = self
+            .form
+            .coefficients(&style)
+            .is_none_or(|c| c.width <= MAX_COEFFICIENTS);
+        if let (true, true, Some(inputs)) = (has_law, width_fits, &self.law_inputs) {
             macro_rules! by_count {
                 ($($n:literal)*) => {
                     match inputs.len() {
                         $($n => Some(Strategy {
                             plain: Self::fold_fused::<false, $n>,
                             tallied: Self::fold_fused::<true, $n>,
-                            compiled: Self::evaluate_fused::<$n>,
-                            one: Self::one_fused,
+                            compiled: Self::evaluate_fused,
+                            one: Self::one_fused::<$n>,
                         }),)*
                         _ => None,
                     }
                 };
             }
             if let Some(strategy) = by_count!(0 1 2 3 4 5 6 7 8 9 10) {
+                self.resolved = self.resolve_ahead();
                 self.strategy = strategy;
             }
         }
         self
+    }
+
+    /// The law's values of every pair this kernel can name ahead: each row of
+    /// a compiled list, or each cell of a type table when no pair reads an
+    /// atom input (a cell then fixes all of a pair's inputs). `None` for a
+    /// typed kernel reading atom inputs, whose pairs are found per step.
+    fn resolve_ahead(&self) -> Option<Resolved> {
+        let n_keys = match &self.source {
+            Source::Compiled { atom_i, .. } => atom_i.len(),
+            Source::Typed { ntypes, .. } if self.atoms.is_empty() => ntypes * ntypes,
+            Source::Typed { .. } => return None,
+        };
+        let style = self.style.cols();
+        let coefficients = self.form.coefficients(&style);
+        let sources = self.law_sources();
+        let width = coefficients.as_ref().map_or(sources.len(), |c| c.width);
+        let mut values = Vec::with_capacity(n_keys * width);
+        let mut inputs = vec![0.0; sources.len()];
+        let mut prepared = vec![0.0; width];
+        for k in 0..n_keys {
+            let (i, j) = match &self.source {
+                Source::Compiled { atom_i, atom_j, .. } => (atom_i[k], atom_j[k]),
+                Source::Typed { .. } => (0, 0),
+            };
+            for (v, src) in inputs.iter_mut().zip(&sources) {
+                *v = src.at(k, k, i, j);
+            }
+            match &coefficients {
+                Some(c) => {
+                    (c.prepare)(&inputs, &mut prepared);
+                    values.extend_from_slice(&prepared);
+                }
+                None => values.extend_from_slice(&inputs),
+            }
+        }
+        Some(Resolved { width, values })
     }
 
     /// Where each input of the law is read.
@@ -1234,11 +1305,13 @@ impl<Fm: ScalarForm> ScalarPair<Fm> {
             .form
             .pair_law(&style)
             .expect("a fused kernel's form has a pair law");
+        let coefficients = self.form.coefficients(&style);
         let sources: [Src<'_>; N] = self
             .law_sources()
             .try_into()
             .unwrap_or_else(|_| unreachable!("a fold instantiated for its law's input count"));
         let mut inputs = [0.0; N];
+        let mut prepared = [0.0; MAX_COEFFICIENTS];
         let (cutoff2, ntypes) = (*cutoff2, *ntypes);
         let ids: &[u32] = type_id.as_deref().unwrap_or(&[]);
         let mut energy: F = 0.0;
@@ -1257,10 +1330,22 @@ impl<Fm: ScalarForm> ScalarPair<Fm> {
             } else {
                 type_pair(ids[i], ids[j], ntypes)
             };
-            for k in 0..N {
-                inputs[k] = sources[k].at(cell, p, i, j);
-            }
-            let (e, fpair) = law(d2[p], &inputs);
+            let x: &[F] = match &self.resolved {
+                Some(resolved) => resolved.at(cell),
+                None => {
+                    for k in 0..N {
+                        inputs[k] = sources[k].at(cell, p, i, j);
+                    }
+                    match &coefficients {
+                        Some(c) => {
+                            (c.prepare)(&inputs, &mut prepared[..c.width]);
+                            &prepared[..c.width]
+                        }
+                        None => &inputs,
+                    }
+                }
+            };
+            let (e, fpair) = law(d2[p], x);
             if d2[p] < MIN_R2 {
                 if e.is_finite() {
                     energy += w * e;
@@ -1282,8 +1367,9 @@ impl<Fm: ScalarForm> ScalarPair<Fm> {
         (energy, virial)
     }
 
-    /// The compiled list at `coords`, pair by pair.
-    fn evaluate_fused<const N: usize>(&self, coords: &[F], acc: &mut Accumulator<'_>) {
+    /// The compiled list at `coords`, pair by pair, each row's law values
+    /// read from those resolved at construction.
+    fn evaluate_fused(&self, coords: &[F], acc: &mut Accumulator<'_>) {
         let Source::Compiled {
             atom_i,
             atom_j,
@@ -1294,16 +1380,15 @@ impl<Fm: ScalarForm> ScalarPair<Fm> {
         else {
             return;
         };
+        let resolved = self
+            .resolved
+            .as_ref()
+            .expect("a fused compiled kernel resolves its rows at construction");
         let style = self.style.cols();
         let law = self
             .form
             .pair_law(&style)
             .expect("a fused kernel's form has a pair law");
-        let sources: [Src<'_>; N] = self
-            .law_sources()
-            .try_into()
-            .unwrap_or_else(|_| unreachable!("a fold instantiated for its law's input count"));
-        let mut inputs = [0.0; N];
         let out = acc.forces_without_virial();
         let mut energy: F = 0.0;
         for (t, (&i, &j)) in atom_i.iter().zip(atom_j).enumerate() {
@@ -1320,10 +1405,7 @@ impl<Fm: ScalarForm> ScalarPair<Fm> {
             if w == 0.0 || d2 >= *cutoff2 {
                 continue;
             }
-            for k in 0..N {
-                inputs[k] = sources[k].at(0, t, i, j);
-            }
-            let (e, fpair) = law(d2, &inputs);
+            let (e, fpair) = law(d2, resolved.at(t));
             if d2 < MIN_R2 {
                 if e.is_finite() {
                     energy += w * e;
@@ -1342,18 +1424,29 @@ impl<Fm: ScalarForm> ScalarPair<Fm> {
     }
 
     /// One pair of a uniform kernel at `r²` along `disp`, by the law.
-    fn one_fused(&self, r2: F, disp: [F; 3]) -> (F, [F; 3]) {
+    fn one_fused<const N: usize>(&self, r2: F, disp: [F; 3]) -> (F, [F; 3]) {
         let style = self.style.cols();
         let law = self
             .form
             .pair_law(&style)
             .expect("a fused kernel's form has a pair law");
-        let inputs: Vec<F> = self
-            .law_sources()
-            .iter()
-            .map(|src| src.at(0, 0, 0, 0))
-            .collect();
-        let (e, fpair) = law(r2, &inputs);
+        let (e, fpair) = match &self.resolved {
+            Some(resolved) => law(r2, resolved.at(0)),
+            None => {
+                let mut inputs = [0.0; N];
+                for (v, src) in inputs.iter_mut().zip(self.law_sources()) {
+                    *v = src.at(0, 0, 0, 0);
+                }
+                match self.form.coefficients(&style) {
+                    Some(c) => {
+                        let mut prepared = [0.0; MAX_COEFFICIENTS];
+                        (c.prepare)(&inputs, &mut prepared[..c.width]);
+                        law(r2, &prepared[..c.width])
+                    }
+                    None => law(r2, &inputs),
+                }
+            }
+        };
         (e, [fpair * disp[0], fpair * disp[1], fpair * disp[2]])
     }
 }

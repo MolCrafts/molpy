@@ -81,39 +81,142 @@ pub(crate) fn generate_3d_impl(
         ));
     }
 
-    let work = run_preprocess(mol, conf.add_hydrogens, &mut report)?;
-    let n = work.n_atoms();
+    let mut work = run_preprocess(mol, conf.add_hydrogens, &mut report)?;
 
-    // Single atom: place at origin (no geometry to solve). RDKit also returns
+    // Molecules that share no bond have no distance between them in the
+    // bounds (only the 1000 Å ceiling), so one embedding scatters them
+    // hundreds of ångströms apart. RDKit embeds fragments separately by
+    // default; so does this, then sets them side by side.
+    let molecules = molecules_of(&work);
+    if let [atoms] = molecules.as_slice() {
+        let coords = embed_molecule(&work, seed, conf, &mut report)?;
+        place(&mut work, atoms, &coords)?;
+        return Ok((work, report));
+    }
+    let mut left = 0.0_f64;
+    for (index, atoms) in molecules.iter().enumerate() {
+        let (molecule, _) = work.induced_subgraph(atoms)?;
+        let mut coords = embed_molecule(
+            &molecule,
+            seed.wrapping_add(index as u64),
+            conf,
+            &mut report,
+        )?;
+        left = set_beside(&mut coords, left);
+        place(&mut work, atoms, &coords)?;
+    }
+    Ok((work, report))
+}
+
+/// Gap, in Å, between the bounding boxes of molecules set side by side.
+const MOLECULE_GAP: f64 = 3.0;
+
+/// The atoms of each molecule (bond-graph component), in row order; the
+/// molecules ordered by their first row.
+fn molecules_of(mol: &Atomistic) -> Vec<Vec<molrs::core::NodeId>> {
+    let ids: Vec<_> = mol.atom_ids().collect();
+    let row: std::collections::HashMap<_, _> =
+        ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    let mut parent: Vec<usize> = (0..ids.len()).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for (_, bond) in mol.bonds() {
+        let (a, b) = (row[&bond.nodes[0]], row[&bond.nodes[1]]);
+        let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+        parent[ra.max(rb)] = ra.min(rb);
+    }
+    let mut molecules: Vec<Vec<molrs::core::NodeId>> = Vec::new();
+    let mut index_of: std::collections::HashMap<usize, usize> = Default::default();
+    for (i, &id) in ids.iter().enumerate() {
+        let r = root(&mut parent, i);
+        let k = *index_of.entry(r).or_insert_with(|| {
+            molecules.push(Vec::new());
+            molecules.len() - 1
+        });
+        molecules[k].push(id);
+    }
+    molecules
+}
+
+/// Centre `coords` (a flat `n*3` buffer) on the y and z axes and shift it
+/// along x so its bounding box starts at `left`; returns where the next
+/// molecule's box starts.
+fn set_beside(coords: &mut [f64], left: f64) -> f64 {
+    let (atoms, _) = coords.as_chunks_mut::<3>();
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for atom in atoms.iter() {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(atom[axis]);
+            max[axis] = max[axis].max(atom[axis]);
+        }
+    }
+    let shift = [
+        left - min[0],
+        -(min[1] + max[1]) / 2.0,
+        -(min[2] + max[2]) / 2.0,
+    ];
+    for atom in atoms.iter_mut() {
+        for axis in 0..3 {
+            atom[axis] += shift[axis];
+        }
+    }
+    left + (max[0] - min[0]) + MOLECULE_GAP
+}
+
+/// The 3D coordinates (flat `n*3`, in `mol`'s row order) of one connected
+/// molecule: the embedding stages, reported, and the stereo check.
+fn embed_molecule(
+    mol: &Atomistic,
+    seed: u64,
+    conf: &Conformer,
+    report: &mut ConformerReport,
+) -> Result<Vec<f64>, MolRsError> {
+    let n = mol.n_atoms();
+    // Single atom: at the origin (no geometry to solve); RDKit also returns
     // a valid (trivial) conformer.
     if n == 1 {
-        return embed_single_atom(work, report);
+        report.stages.push(ConformerStageReport {
+            stage: StageKind::BuildInitial,
+            energy_before: None,
+            energy_after: None,
+            steps: 1,
+            converged: true,
+        });
+        return Ok(vec![0.0; 3]);
     }
 
-    // --- Build ETKDGv3 constraints ---------------------------------------
     // Experimental torsions are assigned through the full CrystalFF
     // three-table set (v2 ++ small-rings ++ macrocycles) matched by the core
     // SMARTS engine (`molrs::perceive::smarts`), reproducing RDKit
     // `getExperimentalTorsions`. See `distgeom::torsion_prefs`.
-    let constraints = distgeom::DgConstraints::from_graph(&work)?;
+    let constraints = distgeom::DgConstraints::from_graph(mol)?;
+    let mut embedding = run_embedding(&constraints, n, seed, conf, report);
+    let coords3d = embedding.best.take().ok_or_else(|| {
+        MolRsError::validation("ETKDG embedding failed: no consistent conformer after retries")
+    })?;
+    push_embedding_stages(report, &embedding);
+    run_stereo_check(&constraints, &coords3d, report);
+    Ok(coords3d)
+}
 
-    let mut embedding = run_embedding(&constraints, n, seed, conf, &mut report);
-    let coords3d = match embedding.best.take() {
-        Some(c) => c,
-        None => {
-            return Err(MolRsError::validation(
-                "ETKDG embedding failed: no consistent conformer after retries",
-            ));
-        }
-    };
-    push_embedding_stages(&mut report, &embedding);
-
-    run_stereo_check(&constraints, &coords3d, &mut report);
-
-    // --- Write coordinates back ------------------------------------------
-    let mut out = work;
-    apply_coords(&mut out, &coords3d)?;
-    Ok((out, report))
+/// Write a molecule's flat `n*3` coordinates onto its atoms in `mol`.
+fn place(
+    mol: &mut Atomistic,
+    atoms: &[molrs::core::NodeId],
+    coords: &[f64],
+) -> Result<(), MolRsError> {
+    for (i, &id) in atoms.iter().enumerate() {
+        mol.set_atom(id, "x", coords[i * 3])?;
+        mol.set_atom(id, "y", coords[i * 3 + 1])?;
+        mol.set_atom(id, "z", coords[i * 3 + 2])?;
+    }
+    Ok(())
 }
 
 /// `Preprocess` stage: optional hydrogen repletion, reported as the atom
@@ -137,24 +240,6 @@ fn run_preprocess(
         converged: true,
     });
     Ok(work)
-}
-
-/// `BuildInitial` stage for the degenerate one-atom case: place the atom at
-/// the origin and close the report at zero energy.
-fn embed_single_atom(
-    work: Atomistic,
-    mut report: ConformerReport,
-) -> Result<(Atomistic, ConformerReport), MolRsError> {
-    let mut out = work;
-    place_single_atom(&mut out)?;
-    report.stages.push(ConformerStageReport {
-        stage: StageKind::BuildInitial,
-        energy_before: None,
-        energy_after: None,
-        steps: 1,
-        converged: true,
-    });
-    Ok((out, report))
 }
 
 /// Best candidate of the embedding stage plus the telemetry the
@@ -478,27 +563,4 @@ fn straightened_angle(constraints: &DgConstraints, coords: &[f64]) -> bool {
 /// RDKit `haveOppositeSign`.
 fn have_opposite_sign(a: f64, b: f64) -> bool {
     a.is_sign_negative() ^ b.is_sign_negative()
-}
-
-/// Place a single-atom molecule at the origin.
-fn place_single_atom(mol: &mut Atomistic) -> Result<(), MolRsError> {
-    let id = mol.atoms().map(|(id, _)| id).next();
-    if let Some(id) = id {
-        mol.set_atom(id, "x", 0.0)?;
-        mol.set_atom(id, "y", 0.0)?;
-        mol.set_atom(id, "z", 0.0)?;
-    }
-    Ok(())
-}
-
-/// Write a flat `n*3` coordinate buffer back into the molecule (atom-iteration
-/// order matches `distgeom` indexing).
-fn apply_coords(mol: &mut Atomistic, coords: &[f64]) -> Result<(), MolRsError> {
-    let ids: Vec<_> = mol.atoms().map(|(id, _)| id).collect();
-    for (i, id) in ids.into_iter().enumerate() {
-        mol.set_atom(id, "x", coords[i * 3])?;
-        mol.set_atom(id, "y", coords[i * 3 + 1])?;
-        mol.set_atom(id, "z", coords[i * 3 + 2])?;
-    }
-    Ok(())
 }

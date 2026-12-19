@@ -28,7 +28,9 @@ mod tests;
 
 pub use bonded::ScalarBonded;
 pub use compound::CompoundTerms;
-pub use form::{CompoundForm, ParamColumns, ScalarForm, StyleRefusal, eval_by_term};
+pub use form::{
+    Coefficients, CompoundForm, ParamColumns, Prepare, ScalarForm, StyleRefusal, eval_by_term,
+};
 pub(crate) use pair::PairRows;
 pub use pair::ScalarPair;
 

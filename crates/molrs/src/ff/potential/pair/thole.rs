@@ -1,6 +1,8 @@
 //! Thole dipole-dipole screening (CL&Pol short-range damping).
 
-use crate::ff::potential::form_kernel::{ParamColumns, ScalarForm, eval_by_term};
+use crate::ff::potential::form_kernel::{
+    Coefficients, ParamColumns, Prepare, ScalarForm, eval_by_term,
+};
 use molrs::op::F;
 
 /// Thole dipole-dipole screening (CL&Pol short-range damping).
@@ -38,16 +40,24 @@ impl ScalarForm for Thole {
         eval_by_term(self, r, p, e, de);
     }
 
-    fn pointwise(&self, p: &ParamColumns<'_>) -> Option<impl Fn(F, &[F]) -> (F, F) + '_> {
+    /// The pair's screening `s = a_ij / (αᵢαⱼ)^(1/6)` and `k·qᵢqⱼ`.
+    fn coefficients(&self, p: &ParamColumns<'_>) -> Option<Coefficients<impl Prepare + '_>> {
         let prefactor = p.style_input("coulomb") / p.style_input("dielectric");
-        Some(move |r: F, x: &[F]| {
+        Some(Coefficients::new(2, move |x: &[F], out: &mut [F]| {
             let (q1, q2, alpha1, alpha2, damp1, damp2) = (x[0], x[1], x[2], x[3], x[4], x[5]);
             let a_ij = 0.5 * (damp1 + damp2);
-            let s = a_ij / (alpha1 * alpha2).powf(1.0 / 6.0);
+            out[0] = a_ij / (alpha1 * alpha2).powf(1.0 / 6.0);
+            out[1] = prefactor * (q1 * q2);
+        }))
+    }
+
+    fn pointwise(&self, p: &ParamColumns<'_>) -> Option<impl Fn(F, &[F]) -> (F, F) + '_> {
+        let _ = p;
+        Some(|r: F, c: &[F]| {
+            let (s, qq) = (c[0], c[1]);
             let x = s * r;
             let e_x = (-x).exp();
             let screen = 1.0 - (1.0 + x / 2.0) * e_x;
-            let qq = prefactor * (q1 * q2);
             // V = T qq / r ;  T'(r) = (s/2)(1 + x) e^{-x}
             // dV/dr = qq (T'/r - T/r^2)
             let tp = (s / 2.0) * (1.0 + x) * e_x;
