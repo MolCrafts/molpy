@@ -1,23 +1,37 @@
 //! Python binding for the Rust-owned periodic table.
 //!
-//! An `Element` is looked up by exactly one key per call —
-//! [`PyElement::by_symbol`] or [`PyElement::by_number`] — and the frame-level
-//! species conversions are the two explicit static steps
+//! An `Element` is looked up by exactly one key per call: the constructor
+//! takes a symbol or an atomic number, [`PyElement::by_symbol`] and
+//! [`PyElement::by_number`] only their own kind of key. The frame-level species
+//! conversions are the two explicit static steps
 //! [`PyElement::fill_atomic_numbers`] / [`PyElement::fill_symbols`]. molrs
 //! converts between an `element` symbol and an `atomic_number` nowhere else.
 
 use molrs::core::Element;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyTuple};
+use pyo3::types::{PyBool, PyString, PyTuple};
 
 use crate::core::frame::PyFrame;
 use crate::error::molrs_error_to_pyerr;
 
 /// Immutable chemical-element record backed by the Rust periodic table.
 ///
-/// Not constructed directly: look one up with :meth:`by_symbol` or
-/// :meth:`by_number`.
+/// ``Element("C")`` and ``Element(6)`` are the same element: a ``str`` is
+/// looked up as :meth:`by_symbol` does, an ``int`` as :meth:`by_number` does.
+///
+/// Parameters
+/// ----------
+/// key : str or int
+///     A chemical symbol (case-insensitive) or an atomic number, ``1`` to
+///     ``118``.
+///
+/// Raises
+/// ------
+/// TypeError
+///     If ``key`` is neither a ``str`` nor an ``int`` (a ``bool`` included).
+/// ValueError
+///     If ``key`` names no element.
 #[pyclass(
     module = "molpy.core",
     name = "Element",
@@ -33,6 +47,15 @@ pub struct PyElement {
 
 #[pymethods]
 impl PyElement {
+    #[new]
+    #[pyo3(signature = (key, /))]
+    fn new(key: &Bound<'_, PyAny>) -> PyResult<Self> {
+        match key.cast::<PyString>() {
+            Ok(symbol) => Self::by_symbol(symbol.to_str()?),
+            Err(_) => Self::by_number(key),
+        }
+    }
+
     /// The element whose symbol is ``symbol`` (case-insensitive).
     ///
     /// Parameters

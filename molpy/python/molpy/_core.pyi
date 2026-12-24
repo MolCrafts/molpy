@@ -1411,12 +1411,21 @@ class BondNumber:
 class Element:
     """Immutable chemical-element record backed by the Rust periodic table.
 
-    Not constructed directly: look one up with :meth:`by_symbol` or
-    :meth:`by_number`. The frame-level species conversions are the explicit
-    static steps :meth:`fill_atomic_numbers` / :meth:`fill_symbols`, and
+    ``Element("C")`` and ``Element(6)`` are the same element: a ``str`` is
+    looked up as :meth:`by_symbol` does, an ``int`` as :meth:`by_number` does.
+    The frame-level species conversions are the explicit static steps
+    :meth:`fill_atomic_numbers` / :meth:`fill_symbols`, and
     :meth:`fill_masses` writes the standard masses.
+
+    Raises
+    ------
+    TypeError
+        ``key`` is neither a ``str`` nor an ``int`` (a ``bool`` included).
+    ValueError
+        ``key`` names no element.
     """
 
+    def __new__(cls, key: str | int, /) -> Self: ...
     @staticmethod
     def by_symbol(symbol: str) -> Element:
         """The element whose symbol is ``symbol`` (case-insensitive).
