@@ -180,19 +180,19 @@ impl AmberFrcmodWriter {
     }
 
     /// The trailing comment of an estimated row, parmchk2's way (`same as
-    /// <analog>, penalty score= <penalty>`); empty for a matched term.
+    /// <analog>, penalty score= <penalty>`), without the score where there is
+    /// none; empty for a matched term.
     fn provenance_comment(p: &Params) -> String {
-        match Provenance::from_params(p) {
-            None => String::new(),
-            Some(estimate) if estimate.analog.is_empty() => format!(
-                "  estimated ({}), penalty score= {:.1}",
-                estimate.method.as_str(),
-                estimate.penalty
-            ),
-            Some(estimate) => format!(
-                "  same as {}, penalty score= {:.1}",
-                estimate.analog, estimate.penalty
-            ),
+        let Some(estimate) = Provenance::from_params(p) else {
+            return String::new();
+        };
+        let source = match estimate.analog.as_str() {
+            "" => format!("  estimated ({})", estimate.method.as_str()),
+            analog => format!("  same as {analog}"),
+        };
+        match estimate.penalty {
+            Some(penalty) => format!("{source}, penalty score= {penalty:.1}"),
+            None => source,
         }
     }
 
@@ -465,6 +465,18 @@ mod tests {
         assert_eq!(key, "c3-oh");
         assert_eq!(v, vec![640.0, 1.43]);
         assert_eq!(comment, " c3-os, penalty score= 2.5");
+    }
+
+    /// An estimate nothing scored says where it came from and no more: a
+    /// score of 0 would read as a perfect match.
+    #[test]
+    fn unscored_estimate_comment_has_no_penalty() {
+        let mut params = Params::from_iter([("k", 640.0), ("r0", 1.43)]);
+        Provenance::declared("c3-os").apply_to(&mut params);
+        let ff = one_type("bond", "harmonic", &["c3", "oh"], params);
+        let text = write(&ff);
+        let rows = section(&text, "BOND");
+        assert!(rows[0].ends_with("  same as c3-os"), "{}", rows[0]);
     }
 
     /// An empirical estimate copied no row: the comment names the method.

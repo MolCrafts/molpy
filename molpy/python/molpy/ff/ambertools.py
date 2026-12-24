@@ -1,10 +1,10 @@
 """AmberTools-backed GAFF / GAFF2 typing and AM1-BCC charges.
 
 GAFF typing is native: :class:`molpy.ff.typifier.AtdTypifier` stamps
-antechamber's atom types and :class:`molpy.ff.typifier.GaffTypifier` the
-gaff / gaff2 bonded terms (with parmchk2-style estimates), with no
+antechamber's atom types, and :class:`molpy.ff.typifier.GaffTypifier` or
+:class:`molpy.ff.typifier.Gaff2Typifier` the bonded terms, with no
 executable. Against AmberTools 26 they assign the types antechamber assigns
-and the parameters tleap's prmtop carries for the same ``parameter_set``.
+and, with ``missing=Parmchk()``, the parameters tleap's prmtop carries.
 
 AM1-BCC charges need one program, sqm, for the QM step.
 :class:`Am1BccModel` runs it (through antechamber ``-c mul``, the sqm input
@@ -30,9 +30,9 @@ prmtop back, for what only that pipeline does:
   ``sequence``.
 
 Both return the prmtop's assignment as a :class:`~molpy.ff.typifier.TypeAssignment`; the
-molrs base owns ``typify`` and the accumulated ``forcefield()``. Every
-GAFF entry point names the GAFF generation ``parameter_set``, as molrs does,
-and none has a default. Every class here reruns every program on every call
+molrs base owns ``typify`` and the accumulated ``forcefield()``. Both
+name the GAFF generation ``parameter_set``, as
+:class:`~molpy.ff.typifier.AtdTypifier` does, and it has no default. Every class here reruns every program on every call
 (no caching), in a directory keyed by the input and every setting.
 """
 
@@ -96,7 +96,7 @@ class Am1BccModel:
         charges = Am1BccModel(parameter_set="bcc").assign(labelled)
         for atom, charge in zip(labelled.atoms, charges):
             atom["charge"] = float(charge)
-        typed = GaffTypifier(parameter_set="gaff2").typify(labelled)
+        typed = Gaff2Typifier(missing=Parmchk()).typify(labelled)
 
     Args:
         parameter_set: The correction family, molrs
@@ -191,14 +191,13 @@ class AntechamberTypifier(AmberTypifier):
     antechamber-typed oligomer with prepgen and sequences it with tleap.
 
     The default GAFF route is native: :class:`~molpy.ff.typifier.AtdTypifier`
-    and :class:`~molpy.ff.typifier.GaffTypifier` assign the same types and
-    parameter values, and :class:`Am1BccModel` the same AM1-BCC charges, with
-    sqm the only program; that force field merges with an
+    and :class:`~molpy.ff.typifier.GaffTypifier` or
+    :class:`~molpy.ff.typifier.Gaff2Typifier` (``missing=Parmchk()``) assign the
+    same types and parameter values, and :class:`Am1BccModel` the same AM1-BCC
+    charges, with sqm the only program; that force field merges with an
     :class:`~molpy.builder.AmberPolymerBuilder` chain's as this one does.
     This typifier is for an antechamber charge method other than AM1-BCC /
-    ABCG2. Its prmtop force field also carries no estimate provenance, which
-    molrs 0.18.0's LAMMPS and GROMACS writers refuse on a term
-    ``GaffTypifier`` estimated.
+    ABCG2. Its prmtop force field carries no estimate provenance.
 
     Args:
         parameter_set: The GAFF generation, molrs's ``parameter_set``
@@ -284,8 +283,9 @@ class TleapTypifier(AmberTypifier):
     :class:`molpy.builder.AmberPolymerBuilder`, whose prepgen step
     spreads that charge instead.
 
-    :class:`~molpy.ff.typifier.GaffTypifier` assigns the same bonded terms
-    natively, and its force field merges with an
+    :class:`~molpy.ff.typifier.GaffTypifier` and
+    :class:`~molpy.ff.typifier.Gaff2Typifier` assign the same bonded terms
+    natively, and their force field merges with an
     :class:`~molpy.builder.AmberPolymerBuilder` chain's; this typifier is for
     parameters of your own on top of the leaprc (``forcefield``).
 

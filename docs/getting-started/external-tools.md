@@ -25,10 +25,10 @@ Workflow guides and the [Quickstart](quickstart.md) assume only this path.
 ## AmberTools (GAFF parameters)
 
 GAFF / GAFF2 types and bonded terms need no AmberTools:
-`mp.ff.typifier.AtdTypifier` then `GaffTypifier`
+`mp.ff.typifier.AtdTypifier` then `GaffTypifier` or `Gaff2Typifier`
 ([Force Field Typification](../user-guide/06_typifier.md)); against
-AmberTools 26 they assign antechamber's types and the parameter values
-tleap's prmtop carries for the same set. AM1-BCC charges need one program,
+AmberTools 26 they assign antechamber's types and, with `missing=Parmchk()`,
+the parameter values tleap's prmtop carries for the same set. AM1-BCC charges need one program,
 sqm: `mp.ff.charge.Am1BccModel` runs it (through antechamber `-c mul`) and
 corrects its AM1 charges with the native `BccModel`, which gives antechamber
 `-c bcc`'s charges for the same sqm run. That is the default route, for a
@@ -41,10 +41,10 @@ oligomer (head, chain and tail monomers already bonded) typed once by
 antechamber, cut into residues by prepgen and joined by tleap `sequence`.
 `TleapTypifier` loads parameters of your own on top of the leaprc, and
 `AntechamberTypifier` runs an antechamber charge method other than AM1-BCC /
-ABCG2. A term `GaffTypifier` estimated exports to every engine: the writers
-skip its provenance. Every entry point takes
-the same `parameter_set` (`"gaff"` or `"gaff2"`), which has no default, so a
-chain and the molecules it is mixed with always name the same set:
+ABCG2. An estimated term exports to every engine: the writers
+skip its provenance. The AmberTools typifiers and builder take a required
+`parameter_set` (`"gaff"` or `"gaff2"`); a chain and the molecules it is mixed
+with must use the same generation:
 
 | Surface | Role |
 |---------|------|
@@ -79,7 +79,7 @@ layers and the per-program tables.
 # docs: skip — needs AmberTools (sqm); the model is unit-tested with antechamber faked
 import molpy as mp
 from molpy.ff.charge import Am1BccModel
-from molpy.ff.typifier import AtdTypifier, GaffTypifier
+from molpy.ff.typifier import AtdTypifier, Gaff2Typifier, Parmchk
 
 mol, _ = mp.conformer.Conformer(add_hydrogens=True, seed=42).generate(
     mp.io.smiles.read_smiles("CCO").to_atomistic()
@@ -88,7 +88,7 @@ labelled = AtdTypifier(parameter_set="gaff2").typify(mol)  # GAFF2 types, native
 charges = Am1BccModel(parameter_set="bcc", work_dir="amber_work").assign(labelled)
 for atom, charge in zip(labelled.atoms, charges):
     atom["charge"] = float(charge)  # AM1-BCC: sqm, then the native correction
-gaff = GaffTypifier(parameter_set="gaff2")
+gaff = Gaff2Typifier(missing=Parmchk())
 typed = gaff.typify(labelled)  # bonded terms from gaff2.dat, native
 ff = gaff.forcefield()  # the parameters of the types just assigned
 ```

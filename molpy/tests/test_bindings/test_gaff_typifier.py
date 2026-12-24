@@ -25,11 +25,18 @@ def _acetanilide() -> mp.core.Atomistic:
     return mol
 
 
-def _typed(parameter_set: str, mol: mp.core.Atomistic | None = None):
-    """``(typifier, typed Atomistic)``: ATD types, then the GAFF table."""
+GAFF = {
+    "gaff": mp.ff.typifier.GaffTypifier,
+    "gaff2": mp.ff.typifier.Gaff2Typifier,
+}
+
+
+def _typed(name: str, mol: mp.core.Atomistic | None = None):
+    """``(typifier, typed Atomistic)``: ATD types, then the GAFF table with
+    parmchk2's estimates."""
     mol = _acetanilide() if mol is None else mol
-    labelled = mp.ff.typifier.AtdTypifier(parameter_set=parameter_set).typify(mol)
-    gaff = mp.ff.typifier.GaffTypifier(parameter_set=parameter_set)
+    labelled = mp.ff.typifier.AtdTypifier(parameter_set=name).typify(mol)
+    gaff = GAFF[name](missing=mp.ff.typifier.Parmchk())
     return gaff, gaff.typify(labelled)
 
 
@@ -48,23 +55,51 @@ def _ethylene() -> mp.core.Atomistic:
 # ---------------------------------------------------------------------------
 
 
-def test_the_parameter_set_is_required_and_checked() -> None:
-    with pytest.raises(TypeError):
-        mp.ff.typifier.GaffTypifier()  # type: ignore[call-arg]
-    with pytest.raises(ValueError, match="gaff, gaff2"):
-        mp.ff.typifier.GaffTypifier(parameter_set="amber")
+def test_what_missing_says_is_done_with_a_missing_term() -> None:
+    """Ethylene's impropers have no ``gaff.dat`` row; parmchk2's penalty for
+    its estimate is 47.1."""
+    est = mp.ff.typifier
+    with pytest.raises(ValueError, match="IMPROPER c2-ha-c2-ha"):
+        est.GaffTypifier().typify(_ethylene())
+    assert not est.GaffTypifier(missing="skip").typify(_ethylene()).impropers
+    (improper, _) = (
+        est.GaffTypifier(missing=est.Parmchk()).typify(_ethylene()).impropers
+    )
+    penalty = improper["estimate_penalty"]
+    assert penalty == pytest.approx(47.1)
+    est.GaffTypifier(missing=est.Parmchk(max_penalty=penalty)).typify(_ethylene())
+    with pytest.raises(ValueError, match="penalty.*X-X-ca-ha"):
+        est.GaffTypifier(missing=est.Parmchk(max_penalty=47.0)).typify(_ethylene())
+    borrow = est.Analogy({"c2-ha-c2-ha": "X-X-ca-ha"})
+    (improper, _) = est.GaffTypifier(missing=borrow).typify(_ethylene()).impropers
+    assert improper["k"] == 1.1
+    assert improper.get("estimate_penalty") is None
 
 
-@pytest.mark.parametrize("parameter_set", ["gaff", "gaff2"])
-def test_atd_then_gaff_types_and_prices_acetanilide(parameter_set: str) -> None:
-    gaff, typed = _typed(parameter_set)
+def test_an_estimator_that_cannot_serve_is_refused_at_construction() -> None:
+    est = mp.ff.typifier
+    with pytest.raises(ValueError, match="GAFF"):
+        est.OplsAaTypifier(missing=est.Parmchk())
+    with pytest.raises(ValueError, match="c3-xx"):
+        est.GaffTypifier(missing=est.Analogy({"hc-br": "c3-xx"}))
+    with pytest.raises(ValueError, match="max_penalty"):
+        est.Parmchk(max_penalty=-1.0)
+    with pytest.raises(ValueError, match="missing"):
+        est.GaffTypifier(missing="guess")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="missing"):
+        est.GaffTypifier(missing=False)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("name", ["gaff", "gaff2"])
+def test_atd_then_gaff_types_and_prices_acetanilide(name: str) -> None:
+    gaff, typed = _typed(name)
     frame = typed.to_frame()
     assert frame["bonds"].n_rows == 19
     assert frame["angles"].n_rows == 30
     assert frame["dihedrals"].n_rows == 38
     assert frame["impropers"].n_rows > 0
     ff = gaff.forcefield()
-    assert ff.name == parameter_set
+    assert ff.name == name
     assert ff.special_bonds == ([0.0, 0.0, 0.5], [0.0, 0.0, pytest.approx(1 / 1.2)])
     styles = {(s.category, s.name) for s in ff.get_styles(mp.ff.forcefield.Style)}
     assert ("improper", "periodic") in styles
@@ -77,21 +112,19 @@ def test_atd_then_gaff_types_and_prices_acetanilide(parameter_set: str) -> None:
 
 
 def test_an_untyped_atom_is_refused() -> None:
-    gaff = mp.ff.typifier.GaffTypifier(parameter_set="gaff")
+    gaff = mp.ff.typifier.GaffTypifier()
     with pytest.raises(ValueError, match="carries no"):
         gaff.typify(_acetanilide())
 
 
 @pytest.mark.parametrize(
-    ("parameter_set", "k", "analog"),
+    ("name", "k", "analog"),
     [("gaff", 1.1, "X-X-ca-ha"), ("gaff2", 10.5, "X-X-cc-X")],
 )
-def test_ethylene_impropers_are_parmchk2s(
-    parameter_set: str, k: float, analog: str
-) -> None:
+def test_ethylene_impropers_are_parmchk2s(name: str, k: float, analog: str) -> None:
     """parmchk2: ``c2-ha-c2-ha 1.1 Same as X -X -ca-ha`` (GAFF),
     ``10.5 Same as X -X -cc-X`` (GAFF2)."""
-    gaff = mp.ff.typifier.GaffTypifier(parameter_set=parameter_set)
+    gaff = GAFF[name](missing=mp.ff.typifier.Parmchk())
     typed = gaff.typify(_ethylene())
     assert typed.to_frame()["impropers"].n_rows == 2
     (improper,) = gaff.forcefield().get_types("improper")

@@ -57,6 +57,7 @@ pub mod atomtype_gff2;
 pub mod atomtype_sybyl;
 mod bccparm;
 mod bccparm_abcg2;
+mod clp;
 mod clpol;
 mod gaff;
 mod gaff2;
@@ -71,13 +72,17 @@ pub mod uff;
 
 pub use bccparm::{BCC_ALIASES, BCC_CORRECTIONS};
 pub use bccparm_abcg2::{ABCG2_ALIASES, ABCG2_CORRECTIONS};
+pub use clp::{
+    CLP_ANALOGS, CLP_ANGLES, CLP_ATOMS, CLP_BONDS, CLP_DIHEDRALS, CLP_IMPROPERS, CLP_TYPING,
+};
 pub use clpol::{CLPOL_FRAGMENTS, CLPOL_POLARIZABILITY, ClpolPolarizability, clpol_polarizability};
 pub use gaff::GAFF;
 pub use gaff_empirical::{EMPIRICAL_GAFF, EMPIRICAL_GAFF2};
 pub use gaff2::GAFF2;
 pub use gasparm::GASTEIGER_PARAMS;
 pub use oplsaa::{
-    OPLSAA_ANGLES, OPLSAA_ATOMS, OPLSAA_BONDS, OPLSAA_DIHEDRALS, OPLSAA_MIXING, OPLSAA_NAME,
+    OPLSAA_ANGLES, OPLSAA_ATOMS, OPLSAA_BONDS, OPLSAA_DIHEDRALS, OPLSAA_IMPROPERS, OPLSAA_MIXING,
+    OPLSAA_NAME,
 };
 pub use oplsaa_typing::OPLSAA_TYPING;
 pub use parmchk::{PARMCHK, PARMCHK_TYPES, PARMCHK_WEIGHTS};
@@ -858,6 +863,19 @@ pub struct OplsRuleRow {
     pub overrides: &'static [&'static str],
 }
 
+/// One bonded term an overlay has no published row for, and the row it borrows.
+///
+/// The parameters are not repeated: they are those of the row `analog` names,
+/// in the overlay's table or OPLS-AA's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClpAnalogRow {
+    /// Endpoints of the term: two for a bond, three for an angle, four for a
+    /// dihedral. Class names, or a type name where only that type may borrow.
+    pub ends: &'static [&'static str],
+    /// Endpoints of the row whose parameters it takes.
+    pub analog: &'static [&'static str],
+}
+
 /// One GROMACS `[ bondtypes ]` funct-1 row, `½k_b(r − r₀)²` in the file, as LAMMPS `K = k_b/2`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OplsBondRow {
@@ -916,4 +934,25 @@ pub struct OplsDihedralRow {
     pub f3: f64,
     /// 4-fold coefficient (kcal/mol).
     pub f4: f64,
+}
+
+/// One improper of an OPLS-AA table: `E = barrier·[1 + cos(periodicity·φ − phase)]`,
+/// φ the I-J-K-L dihedral, the centre **third** ([`ParmImproperRow`] has the
+/// same order). A wildcard slot is the empty string.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OplsImproperRow {
+    /// Class of the first neighbour.
+    pub i: &'static str,
+    /// Class of the second neighbour; φ turns about its bond to the centre.
+    pub j: &'static str,
+    /// Class of the centre.
+    pub k: &'static str,
+    /// Class of the third neighbour.
+    pub l: &'static str,
+    /// Barrier (kcal/mol).
+    pub barrier: f64,
+    /// Multiplicity.
+    pub periodicity: f64,
+    /// Phase (**degrees**).
+    pub phase: f64,
 }

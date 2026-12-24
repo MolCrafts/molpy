@@ -125,7 +125,7 @@ let mol = SmilesIr::parse("CC(=O)Nc1ccc(O)cc1")?.to_atomistic()?;
   - Symmetry classes
   - SMARTS substructure matching
 - Force fields
-  - Typing: OPLS-AA, GAFF and GAFF2, MMFF94, UFF
+  - Typing: OPLS-AA, CL&P, GAFF and GAFF2, MMFF94, UFF
   - Charges: Gasteiger, AM1-BCC, ABCG2
   - Polarization and virtual sites: Drude CL&Pol, TIP4P
   - Pair styles: Lennard-Jones, Buckingham, Morse, class 2, CHARMM,

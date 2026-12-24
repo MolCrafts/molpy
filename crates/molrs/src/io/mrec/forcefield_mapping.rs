@@ -672,18 +672,12 @@ mod tests {
     fn the_built_in_libraries_round_trip() {
         use crate::ff::typifier::mmff::{Mmff94Typifier, Mmff94sTypifier};
         use crate::ff::typifier::{
-            AtdParameterSet, AtdTypifier, ElementTypifier, GaffParameterSet, GaffTypifier,
+            AtdParameterSet, AtdTypifier, ElementTypifier, Gaff2Typifier, GaffTypifier,
             OplsAaTypifier, UffTypifier,
         };
         round_trips(OplsAaTypifier::oplsaa().source_forcefield(), "OPLS-AA");
-        round_trips(
-            GaffTypifier::new(GaffParameterSet::Gaff).source_forcefield(),
-            "GAFF",
-        );
-        round_trips(
-            GaffTypifier::new(GaffParameterSet::Gaff2).source_forcefield(),
-            "GAFF2",
-        );
+        round_trips(GaffTypifier::new().source_forcefield(), "GAFF");
+        round_trips(Gaff2Typifier::new().source_forcefield(), "GAFF2");
         for set in [
             AtdParameterSet::Bcc,
             AtdParameterSet::Abcg2,

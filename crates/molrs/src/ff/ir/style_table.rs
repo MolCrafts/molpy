@@ -20,9 +20,9 @@ pub const ANNOTATION_COLUMNS: [&str; 7] = [
     "doi",
 ];
 
-/// The provenance columns of an estimated term (the GAFF and OPLS
-/// estimators' [`Provenance`](crate::ff::typifier::Provenance)): `estimated`
-/// (the flag, `1.0`), `estimate_penalty` (number), `estimate_method` and
+/// The provenance columns of an estimated term
+/// ([`Provenance`](crate::ff::typifier::Provenance)): `estimated` (the flag,
+/// `1.0`), `estimate_penalty` (number, only where scored), `estimate_method` and
 /// `estimate_analog` (text). They say how a row's numbers were found, not
 /// what they are: like an annotation, they price nothing.
 pub const PROVENANCE_COLUMNS: [&str; 4] = [

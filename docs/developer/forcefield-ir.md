@@ -264,7 +264,7 @@ order; the core gives `0.003384791688934619`).
 |---|---|---|
 | LAMMPS data / `improper_coeff` | I, J, K, L | as written |
 | GROMACS funct 4 (periodic), funct 2 (harmonic) | i, j, k, l (GROMACS prices φ(i,j,k,l); pdb2gmx lists a CHARMM improper centre first, an AMBER one centre third) | as written |
-| AMBER prmtop, frcmod, GAFF typifier | i, j, K, l (centre third) | as written |
+| AMBER prmtop, frcmod, GAFF typifier; OPLS-AA typifier | i, j, K, l (centre third) | as written |
 | chamber prmtop `CHARMM_IMPROPERS` (`improper harmonic`) | I (centre), J, K, L | as written |
 | OpenMM `<Improper class1 … class4>`, `ordering` default / `amber` | c1 = centre; OpenMM prices φ(c2, c3, c1, c4) | (c2, c3, c1, c4); the writer writes the inverse |
 | OpenMM, `ordering="charmm"`, no wildcard | OpenMM prices φ(c1, c2, c3, c4) | as written |
@@ -993,10 +993,9 @@ it is the same file.
 
 ## GAFF and GAFF2
 
-`GaffTypifier` (Python `mp.ff.typifier.GaffTypifier(parameter_set=
-"gaff" | "gaff2")`) matches a molecule whose atoms carry GAFF types —
-`AtdTypifier` with the same `parameter_set` stamps them — against the
-`gaff.dat` / `gaff2.dat` tables compiled into the core (GAFF 1.81, GAFF2 2.2.30,
+`GaffTypifier` and `Gaff2Typifier` match a molecule whose atoms carry GAFF
+types — `AtdTypifier` with `parameter_set="gaff"` / `"gaff2"` stamps them —
+against the `gaff.dat` / `gaff2.dat` tables compiled into the core (GAFF 1.81, GAFF2 2.2.30,
 AmberTools 26.1), and writes the IR: `atom full` (mass), `pair lj/cut`
 (σ = 2·R\*/2^(1/6), ε), `pair coul/cut` at AMBER's 332.0522173,
 `bond harmonic` and `angle harmonic` (`k = K`, θ₀ in degrees),
@@ -1004,9 +1003,11 @@ AmberTools 26.1), and writes the IR: `atom full` (mass), `pair lj/cut`
 centre third) and `special_bonds` ½ / ⅚ (SCNB 2, SCEE 1.2). Charges are not
 a GAFF parameter: a charge model writes `atoms.charge`.
 
-What the table lacks is estimated as AmberTools estimates it, and each
-estimate carries `estimated`, `estimate_penalty`, `estimate_method` and
-`estimate_analog`:
+A term takes its own row or a wildcard row. What neither covers is refused
+(`missing="error"`, the default), left without a type (`"skip"`), given the row
+an `Analogy` names, or, with `missing=Parmchk()`, estimated as AmberTools
+estimates it. Each estimate carries `estimated`, `estimate_penalty` (not for an
+`Analogy`), `estimate_method` and `estimate_analog`. `Parmchk()`:
 
 - **Torsions** follow parmchk2's `chk_torsion`: equivalent-type rows, the
   wildcard row `X-j-k-X` (a parameter, not an estimate), equivalent-type
@@ -1142,7 +1143,7 @@ mol, _ = mp.conformer.Conformer(add_hydrogens=True, seed=42).generate(
     mp.io.smiles.read_smiles("CCO").to_atomistic()
 )
 labelled = mp.ff.typifier.AtdTypifier(parameter_set="gaff2").typify(mol)
-gaff2 = mp.ff.typifier.GaffTypifier(parameter_set="gaff2")
+gaff2 = mp.ff.typifier.Gaff2Typifier()
 frame = gaff2.typify(labelled).to_frame()
 gaff2.forcefield().materialize_params(frame, prefix="gaff2_")
 frame["bonds"]["gaff2_k"], frame["atoms"]["gaff2_sigma"]
@@ -1159,7 +1160,7 @@ frame["bonds"]["gaff2_k"], frame["atoms"]["gaff2_sigma"]
 | chamber prmtop | `RK` | `TK`, rad→deg (`angle charmm`) | rad→deg | AMBER order; `CHARMM_IMPROPERS` centre first |
 | AMBER frcmod (writer) | `RK = k` | `TK = k`, deg | deg | AMBER order |
 | GAFF / GAFF2 tables | `K` | `K`, deg | deg | AMBER order |
-| OPLS-AA table (GROMACS `oplsaa.ff`) | `k_b/2` | `k_θ/2`, deg | — | — |
+| OPLS-AA table (GROMACS `oplsaa.ff`) | `k_b/2` | `k_θ/2`, deg | — | `improper_*` macros and `aminoacids.rtp`: centre third |
 
 Each engine fixes its Coulomb constant, and each reader states its engine's
 on the Coulomb style (`coulomb`, kcal·Å/(mol·e²)); no writer writes one, so

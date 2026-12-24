@@ -251,7 +251,7 @@ Assembly assigns no force-field types. Each finished chain is an ordinary `mp.At
 ```python
 from molpy.ff.typifier import OplsAaTypifier
 
-typifier = OplsAaTypifier(strict=True)
+typifier = OplsAaTypifier()
 typed_chains = [typifier.typify(chain) for chain in atomistic_chains]
 ff = typifier.forcefield()
 print(f"typed {len(typed_chains)} chains, {sum(c.n_atoms for c in typed_chains)} atoms")

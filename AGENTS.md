@@ -103,7 +103,7 @@ you touch or depend on is prioritized or hard-stopped, never ignored:
   `import molpy as mp` and `mp.<sub>.<Name>`.
 - External tools sit under `mp.tool` (e.g. `molpy.tool.ambertools`), never at
   the package top level. GAFF typing is native (`AtdTypifier` +
-  `GaffTypifier`); AmberTools runs only what only it does (sqm for AM1-BCC,
+  `GaffTypifier` / `Gaff2Typifier`); AmberTools runs only what only it does (sqm for AM1-BCC,
   the antechamber / tleap pipeline typifiers).
 - Engine export of a style comes from its registration (`lammps = …` on the
   style declaration), read by the core writers.

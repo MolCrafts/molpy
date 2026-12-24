@@ -34,8 +34,9 @@ Type TFSI natively with AM1-BCC charges, build GAFF PEO chains from one antecham
 
 A small molecule takes the native route, in a builder system as on its own:
 `AtdTypifier` stamps antechamber's GAFF2 atom types, `mp.ff.charge.Am1BccModel`
-assigns AM1-BCC charges with sqm as its one program, and `GaffTypifier`
-assigns the bonded terms from `gaff2.dat` (see
+assigns AM1-BCC charges with sqm as its one program, and `Gaff2Typifier`
+assigns the bonded terms from `gaff2.dat`, with `missing=Parmchk()`
+estimating the ones it lacks as parmchk2 does (see
 [Force Field Typification](06_typifier.md)). Against AmberTools these are the
 types and parameter values tleap gives the same molecule, and antechamber
 `-c bcc`'s charges to within sqm's rounding (0.001 e). The PEO chain needs
@@ -46,9 +47,9 @@ The two force fields merge. `ForceField.merge` compares what each
 style prices (defaults filled in, within a relative 1e-6), and native GAFF
 names its terms and rounds its estimates as tleap's prmtop does, so a type or
 term the chain and TFSI share (`c3`) is one definition.
-Every GAFF entry point takes `parameter_set` (`"gaff"` or `"gaff2"`); it has
-no default, so name the same set for every
-component.
+Use one GAFF generation for every component: `Gaff2Typifier` goes with
+`parameter_set="gaff2"` on `AtdTypifier` and `AmberPolymerBuilder`,
+`GaffTypifier` with `"gaff"`.
 
 A polymer is not typed as one molecule. You build one oligomer in which the head, chain and tail monomers are already bonded, and you say how prepgen cuts it (`AmberCut`: the atoms each residue omits, and the atom across each junction). `AmberPolymerBuilder` then runs antechamber and parmchk2 on that oligomer, prepgen for each cut, and tleap `sequence`. Li⁺ gets a force field you define. The three force fields are merged, molpack places the molecules at the target density, and `LammpsEngine` writes the LAMMPS deck.
 
@@ -60,7 +61,7 @@ coordinates, so the anion is embedded first.
 ```python
 from pathlib import Path
 import molpy as mp
-from molpy.ff.typifier import AtdTypifier, GaffTypifier
+from molpy.ff.typifier import AtdTypifier, Gaff2Typifier, Parmchk
 
 output_dir = Path("13_output")
 output_dir.mkdir(exist_ok=True)
@@ -88,7 +89,7 @@ for atom, charge in zip(tfsi.atoms, charges):
     atom["charge"] = float(charge)
 print(round(float(charges.sum()), 3))  # -0.998
 
-tfsi_gaff = GaffTypifier(parameter_set="gaff2")
+tfsi_gaff = Gaff2Typifier(missing=Parmchk())
 tfsi = tfsi_gaff.typify(tfsi)  # a typed copy: bonded terms from gaff2.dat
 tfsi_ff = tfsi_gaff.forcefield()  # the parameters of the types just assigned
 ```
@@ -97,11 +98,12 @@ The anion carries −0.998 e, not −1: sqm prints its Mulliken charges to three
 decimals, and neither the BCC correction nor antechamber renormalises
 (antechamber `-c bcc` gives the same charges). Four of TFSI's terms
 (`s6-ne-sy`, `f-c3-sy`, `o-s6-ne-sy`, `c3-s6-ne-sy`) are not in `gaff2.dat`;
-`GaffTypifier` estimates them as parmchk2 does and marks them `estimated`.
+`Parmchk()` estimates them as parmchk2 does and marks them `estimated`.
+Without it, `Gaff2Typifier()` refuses the anion and names the four.
 
 ## Li⁺ needs no charge calculation — you define its force field
 
-Li⁺ has no bonded terms and no partial charges to compute, and GAFF has no lithium type (`GaffTypifier` refuses it: `gaff2.dat has no exact parameter for 1 term(s): MASS Li`). Build the atom with its type and charge, and define the force field it uses.
+Li⁺ has no bonded terms and no partial charges to compute, and GAFF has no lithium type (`Gaff2Typifier` refuses it: `gaff2.dat has no parameters for 1 term(s): MASS Li`). Build the atom with its type and charge, and define the force field it uses.
 
 **Li⁺ nonbond parameters** — Åqvist (1990), J. Phys. Chem. 94, 8021–8024, DOI: 10.1021/j100384a009.
 These were fitted to hydration free energies and are the standard choice for polymer electrolyte simulations with GAFF.
@@ -289,7 +291,7 @@ print(sorted(deck))  # ['data', 'input', 'settings']
 ```
 
 `LammpsEngine().simulate(system, ff, simulation, workdir=output_dir / "lammps")`
-runs it and returns the equilibrated frame. The four terms `GaffTypifier`
+runs it and returns the equilibrated frame. The four terms
 estimated for TFSI (it marks them `estimated`, with the penalty, method and
 analog) export like any other: every writer skips the provenance and writes
 the parameters.
@@ -305,7 +307,7 @@ read back from tleap's prmtop, is kept for what it alone does:
 - **Parameters of your own on top of the leaprc**: `TleapTypifier(forcefield=...)`
   writes them as a frcmod that tleap loads after `leaprc.<parameter_set>`,
   over a graph whose atoms already carry AMBER types and charges.
-  `GaffTypifier` takes no extra parameters, and `merge` refuses a type it
+  The native typifiers take no extra parameters, and `merge` refuses a type it
   would redefine.
 - **An antechamber charge method other than AM1-BCC / ABCG2**:
   `AntechamberTypifier(charge_method=...)` passes it to antechamber `-c`.
@@ -322,7 +324,7 @@ read back from tleap's prmtop, is kept for what it alone does:
 | `ValueError: … still has N ports` | `TleapTypifier` was given a template. A polymer goes through `AmberPolymerBuilder` |
 | Polymer assembly fails | The site graph is one path of at least two sites, and every bead type has an oligomer and a cut for the residue that site uses |
 | `ValueError: … both name tleap residue …` | Two cuts give the same `resname`; every residue name is distinct across the library |
-| Force field merge conflict | Every component names the same `parameter_set`; a type you define yourself (Li⁺) does not reuse a GAFF type name |
+| Force field merge conflict | Every component uses the same GAFF generation; a type you define yourself (Li⁺) does not reuse a GAFF type name |
 | Packing fails | Increase box size or reduce molecule count |
 
 See also: [Force Field Typification](06_typifier.md), [Tool](../api/tool.md).

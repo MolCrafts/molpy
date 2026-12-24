@@ -6372,14 +6372,29 @@ class Mmff94sTypifier(Typifier[Atomistic]):
 class OplsAaTypifier(Typifier[Atomistic]):
     """OPLS-AA atom types and bonded parameters; ``source`` is an OpenMM XML
     file (a path) or its content (``bytes`` / ``molpy.io.Text``; a plain
-    ``str`` is refused), ``None`` for the embedded table."""
+    ``str`` is refused), ``None`` for the embedded table. ``clp()`` is the
+    embedded table with CL&P's ions. ``missing`` says what is done with a
+    bond, angle or dihedral no row covers: ``"error"`` names them all,
+    ``"skip"`` leaves them without a type, an :class:`Analogy` borrows the rows
+    it names.
+
+    A trigonal centre gets one improper, centre third, where the table has a row
+    for it; one without a row (an amine N) gets none, which is not a missing
+    term. Impropers already on the molecule are replaced."""
 
     def __new__(
         cls,
         source: os.PathLike[str] | bytes | Text | None = None,
         *,
-        strict: bool = True,
+        missing: Literal["error", "skip"] | Analogy = "error",
     ) -> Self: ...
+    @staticmethod
+    def clp(*, missing: Literal["error", "skip"] | Analogy = "error") -> OplsAaTypifier:
+        """CL&P's ions laid over OPLS-AA: ionic liquids, their salts, and
+        molecules that carry an ionic group.
+
+        ``missing=Analogy.clp()`` lends published rows to the terms CL&P does
+        not publish. An ion outside the tables raises ``ValueError``."""
 
 type AtdParameterSet = Literal["bcc", "abcg2", "gas", "gaff", "gaff2", "amber", "sybyl"]
 
@@ -6407,32 +6422,63 @@ class AtdTypifier(Typifier[Atomistic]):
     @property
     def bond_orders(self) -> BondOrderSource: ...
 
-type GaffParameterSet = Literal["gaff", "gaff2"]
+@final
+class Parmchk:
+    """Estimate the bonded terms GAFF lacks as AmberTools' ``parmchk2`` does,
+    with no program run. An estimate above ``max_penalty`` is refused, one equal
+    to it accepted; ``None`` accepts any."""
+
+    def __new__(cls, *, max_penalty: float | None = None) -> Self: ...
+    @property
+    def max_penalty(self) -> float | None: ...
+
+@final
+class Analogy:
+    """Give missing bonded terms the parameters of rows you name: ``borrow`` maps
+    a missing type name to the type name it takes them from, both of the same
+    force field. Nothing is searched or scored, so a borrowed term's type has no
+    ``estimate_penalty``."""
+
+    def __new__(cls, borrow: dict[str, str]) -> Self: ...
+    @staticmethod
+    def clp() -> Analogy:
+        """The published rows lent to the terms CL&P does not publish, for
+        :meth:`OplsAaTypifier.clp`."""
 
 class GaffTypifier(Typifier[Atomistic]):
-    """GAFF / GAFF2 bonded terms and parameters for a molecule whose atoms
-    already carry GAFF types (``AtdTypifier`` with the same ``parameter_set``).
+    """GAFF (``gaff.dat``) bonded terms and parameters for a molecule whose atoms
+    already carry GAFF types (``AtdTypifier(parameter_set="gaff")``).
 
     Angles and dihedrals are regenerated from the bond graph, impropers built
-    as tleap builds them (wherever tleap finds a row, or ``parmchk2`` an
-    estimate at a centre ``PARMCHK.DAT`` flags as planar; tleap's atom order,
-    centre third); each term is an exact ``gaff.dat`` / ``gaff2.dat`` row, a wildcard row, or a
-    ``parmchk2``-style estimate whose type carries ``estimated``,
-    ``estimate_penalty``, ``estimate_method`` and ``estimate_analog``. The
-    four price nothing: every engine writer (LAMMPS, GROMACS, OpenMM, frcmod)
-    passes them over, and ``ForceField.merge`` ignores them.
-    ``parameter_set`` is required; there is no default.
+    as tleap builds them (its atom order, centre third). Each term is a row of
+    its own atom types or a wildcard row; ``missing`` says what is done with one
+    that has neither: ``"error"`` names them all, ``"skip"`` leaves them without
+    a type, :class:`Parmchk` estimates them as ``parmchk2`` does, an
+    :class:`Analogy` borrows the rows it names. The type of an estimated term
+    carries ``estimated``, ``estimate_method``, ``estimate_analog`` and, where
+    scored, ``estimate_penalty``. They price nothing: every engine writer
+    (LAMMPS, GROMACS, OpenMM, frcmod) passes them over, and
+    ``ForceField.merge`` ignores them.
 
     Raises
     ------
     ValueError
-        An unknown ``parameter_set``; from :meth:`typify`, an untyped atom, a
-        type the table does not declare, or terms nothing covers (all listed).
+        An :class:`Analogy` borrowing a row the table does not have; from
+        :meth:`typify`, an untyped atom, a type the table does not declare, or
+        terms ``missing`` refuses (all listed).
     """
 
-    def __new__(cls, *, parameter_set: GaffParameterSet) -> Self: ...
-    @property
-    def parameter_set(self) -> GaffParameterSet: ...
+    def __new__(
+        cls, *, missing: Literal["error", "skip"] | Parmchk | Analogy = "error"
+    ) -> Self: ...
+
+class Gaff2Typifier(Typifier[Atomistic]):
+    """GAFF 2 (``gaff2.dat``): as :class:`GaffTypifier`, for the atom types
+    ``AtdTypifier(parameter_set="gaff2")`` stamps."""
+
+    def __new__(
+        cls, *, missing: Literal["error", "skip"] | Parmchk | Analogy = "error"
+    ) -> Self: ...
 
 class JoungCheathamTypifier(Typifier[Atomistic]):
     """Assign types, masses and charges to free monovalent ions for a water model."""
