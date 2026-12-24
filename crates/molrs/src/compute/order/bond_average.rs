@@ -41,11 +41,6 @@ pub(crate) trait BondBasis {
     /// basis (zero length, or zero in-plane length); `out` is then untouched.
     fn evaluate(&self, disp: Vec3, out: &mut [Complex]) -> bool;
 
-    /// `(−1)^order`: the factor a component picks up when the bond reverses.
-    fn parity(&self) -> F {
-        if self.order() & 1 == 0 { 1.0 } else { -1.0 }
-    }
-
     /// Average over a half-shell table, crediting each pair to both ends.
     /// Bond reversal multiplies the second contribution by the basis parity.
     /// Particles without a usable direction retain an all-zero row.
@@ -70,7 +65,8 @@ pub(crate) trait BondBasis {
             });
         }
         let m_count = self.n_components();
-        let parity = self.parity();
+        let order = self.order();
+        let parity = if order & 1 == 0 { 1.0 } else { -1.0 };
 
         let mut values = Array2::from_elem((n, m_count), Complex::ZERO);
         // None distinguishes an isolated particle from one with only zero weights.
@@ -132,7 +128,7 @@ pub(crate) trait BondBasis {
             row.mapv_inplace(|v| v.scale(inv));
         }
         Ok(QlmTable {
-            order: self.order(),
+            order,
             planar: self.planar(),
             values,
         })

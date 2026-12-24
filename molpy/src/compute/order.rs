@@ -215,14 +215,11 @@ impl PySteinhardt {
         neighbors: PyRef<'_, PyNeighbors>,
         weights: Option<ArrayArg1<'_, f64>>,
     ) -> Result<PySteinhardtResult> {
-        let out = {
-            let input = SteinhardtInput {
-                neighbors: &neighbors.inner,
-                weights: weights.as_ref().map(|w| w.as_array()),
-            };
-            py.detach(|| self.inner.compute(input))
-        }?;
-        Ok(out.into())
+        let input = SteinhardtInput {
+            neighbors: &neighbors.inner,
+            weights: weights.as_ref().map(|w| w.as_array()),
+        };
+        Ok(py.detach(|| self.inner.compute(input))?.into())
     }
 }
 
@@ -259,14 +256,11 @@ impl PyHexatic {
         neighbors: PyRef<'_, PyNeighbors>,
         weights: Option<ArrayArg1<'_, f64>>,
     ) -> Result<PyHexaticResult> {
-        let out = {
-            let input = HexaticInput {
-                neighbors: &neighbors.inner,
-                weights: weights.as_ref().map(|w| w.as_array()),
-            };
-            py.detach(|| self.inner.compute(input))
-        }?;
-        Ok(out.into())
+        let input = HexaticInput {
+            neighbors: &neighbors.inner,
+            weights: weights.as_ref().map(|w| w.as_array()),
+        };
+        Ok(py.detach(|| self.inner.compute(input))?.into())
     }
 }
 
