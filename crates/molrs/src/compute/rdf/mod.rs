@@ -331,8 +331,7 @@ mod tests {
         assert!(expected.contains("dist_sq"));
     }
 
-    /// A NaN distance used to land in bin 0; it is an error, and the frame
-    /// leaves the running state untouched.
+    /// Reject the entire frame even after a valid coincident pair.
     #[test]
     fn non_finite_distance_rejects_the_frame() {
         let pair = |d2: F| NeighborPair {
@@ -341,12 +340,8 @@ mod tests {
             dist_sq: d2,
             disp: [0.0; 3],
         };
-        let good = Neighbors::from_pairs(
-            [pair(1.0)],
-            NeighborColumns::DIST_SQ,
-            QueryMode::SelfQuery { n_points: 2 },
-        )
-        .with_simbox(cube(10.0));
+        let points = ndarray::array![[0., 0., 0.], [1., 0., 0.]];
+        let good = self_neighbors(points.view(), &cube(10.0), 4.0);
         let rdf = Rdf::new(4, 4.0, 0.0).unwrap();
         let mut acc = rdf.accumulator();
         acc.push(&good).unwrap();
