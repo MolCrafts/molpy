@@ -85,3 +85,13 @@ class TestWriteDcd:
         frames = list(mp.io.dcd.DcdReader(path))
         assert len(frames) == 2
         assert frames[0]["atoms"].n_rows == 3
+
+    def test_a_lammps_timestep_survives(self, water_frame, tmp_path):
+        path = tmp_path / "out.dcd"
+        with mp.io.dcd.DcdWriter(path) as writer:
+            for step in (4_000_000, 4_010_000, 4_020_000):
+                water_frame.meta["timestep"] = step
+                writer.write(water_frame)
+        frames = mp.io.dcd.DcdReader(path)
+        steps = [int(frame.meta["timestep"]) for frame in frames]
+        assert steps == [4_000_000, 4_010_000, 4_020_000]

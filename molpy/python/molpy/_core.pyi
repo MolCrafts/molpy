@@ -4451,7 +4451,11 @@ class LammpsDumpWriter:
 
 @final
 class DcdWriter:
-    """Writer of a DCD file, one frame per :meth:`write`."""
+    """Writer of a DCD file, one frame per :meth:`write`.
+
+    The first two frames' ``meta["timestep"]`` set the file's first step and its
+    constant frame interval; a later frame off that interval raises ``OSError``.
+    """
 
     def __new__(cls, sink: _IoSink) -> Self: ...
     def write(self, frame: Frame) -> None: ...
