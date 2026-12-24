@@ -128,7 +128,7 @@ crate::compute::spec::compute_spec! {
 mod tests {
     use super::*;
     use crate::compute::fixtures::neighbors_of;
-    use crate::compute::order::bond_average::{BondAverage, BondAverageInput, SphericalHarmonic};
+    use crate::compute::order::bond_average::q6;
     use crate::core::Cell;
     use molrs::core::SimBox;
 
@@ -155,12 +155,7 @@ mod tests {
     }
 
     fn coordination(power: F, nl: &Neighbors) -> ContinuousCoordinationResult {
-        let qlm = BondAverage::new(SphericalHarmonic::new(6))
-            .compute(BondAverageInput {
-                neighbors: nl,
-                weights: None,
-            })
-            .unwrap();
+        let qlm = q6(nl);
         ContinuousCoordination::new(power)
             .unwrap()
             .compute(ContinuousCoordinationInput {

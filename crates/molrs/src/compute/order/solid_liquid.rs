@@ -164,7 +164,7 @@ crate::compute::spec::compute_spec! {
 mod tests {
     use super::*;
     use crate::compute::fixtures::neighbors_of;
-    use crate::compute::order::bond_average::{BondAverage, BondAverageInput, SphericalHarmonic};
+    use crate::compute::order::bond_average::q6;
     use crate::core::Cell;
     use molrs::core::SimBox;
 
@@ -188,15 +188,6 @@ mod tests {
 
     fn nlist_from_frame(frame: &Snapshot, cutoff: F) -> Neighbors {
         neighbors_of(&frame.positions, &frame.simbox, cutoff)
-    }
-
-    fn q6(nl: &Neighbors) -> QlmTable {
-        BondAverage::new(SphericalHarmonic::new(6))
-            .compute(BondAverageInput {
-                neighbors: nl,
-                weights: None,
-            })
-            .unwrap()
     }
 
     fn classify(sl: SolidLiquid, nl: &Neighbors) -> SolidLiquidResult {

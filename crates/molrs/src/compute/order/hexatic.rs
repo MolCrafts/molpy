@@ -5,7 +5,7 @@ use molrs::core::Neighbors;
 use molrs::op::F;
 use ndarray::ArrayView1;
 
-use super::bond_average::{BondAverage, BondAverageInput, PlanarHarmonic};
+use super::bond_average::{BondBasis, PlanarHarmonic};
 use crate::compute::{Compute, ComputeError};
 
 /// Hexatic order parameter calculator.
@@ -108,10 +108,7 @@ impl Compute for Hexatic {
     /// table. Invalid weights give [`ComputeError::DimensionMismatch`],
     /// [`ComputeError::NonFinite`] or [`ComputeError::OutOfRange`].
     fn compute(&self, input: HexaticInput<'_>) -> Result<HexaticResult, ComputeError> {
-        let table = BondAverage::new(PlanarHarmonic { k: self.k }).compute(BondAverageInput {
-            neighbors: input.neighbors,
-            weights: input.weights,
-        })?;
+        let table = PlanarHarmonic { k: self.k }.average(input.neighbors, input.weights)?;
         Ok(HexaticResult {
             k: self.k,
             psi: table.values().column(0).to_vec(),
@@ -406,21 +403,12 @@ mod tests {
         let frame = hex_environment(20.0);
         let nl = nlist_from_frame(&frame, 1.2);
         let hx = Hexatic::new(6).unwrap();
-        let solo = hx
-            .compute(HexaticInput {
-                neighbors: &nl,
-                weights: None,
-            })
-            .unwrap();
-        let par = Batch(hx)
-            .compute(vec![
-                HexaticInput {
-                    neighbors: &nl,
-                    weights: None,
-                };
-                2
-            ])
-            .unwrap();
+        let input = HexaticInput {
+            neighbors: &nl,
+            weights: None,
+        };
+        let solo = hx.compute(input).unwrap();
+        let par = Batch(hx).compute(vec![input; 2]).unwrap();
         assert_eq!(par.len(), 2);
         assert_eq!(par[0].psi, solo.psi);
         assert_eq!(par[1].psi, solo.psi);

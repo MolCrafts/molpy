@@ -4,7 +4,7 @@ use molrs::core::Neighbors;
 use molrs::op::F;
 use ndarray::{Array2, ArrayView1, ArrayView2, s};
 
-use super::bond_average::{BondAverage, BondAverageInput, QlmTable, SphericalHarmonic};
+use super::bond_average::{BondBasis, QlmTable, SphericalHarmonic};
 use crate::compute::{Compute, ComputeError, FeatureMatrix};
 
 /// Steinhardt order-parameter calculator.
@@ -147,10 +147,7 @@ impl Compute for Steinhardt {
         let nlist = input.neighbors;
         let mut tables = Vec::with_capacity(self.l.len());
         for &l in &self.l {
-            let raw = BondAverage::new(SphericalHarmonic::new(l)).compute(BondAverageInput {
-                neighbors: nlist,
-                weights: input.weights,
-            })?;
+            let raw = SphericalHarmonic::new(l).average(nlist, input.weights)?;
             tables.push(if self.average {
                 raw.neighbor_average(nlist)?
             } else {
@@ -504,12 +501,7 @@ mod tests {
     fn qlm_table_is_the_bond_average() {
         let frame = octahedron(20.0);
         let nl = nlist_from_frame(&frame, 1.2);
-        let qlm_raw = BondAverage::new(SphericalHarmonic::new(6))
-            .compute(BondAverageInput {
-                neighbors: &nl,
-                weights: None,
-            })
-            .unwrap();
+        let qlm_raw = crate::compute::order::bond_average::q6(&nl);
 
         // Plain (non-averaged) Steinhardt exposes the same q_lm.
         let s = Steinhardt::new(&[6]).unwrap();
@@ -880,10 +872,7 @@ mod tests {
 
         // Deliberately not `expect_err`: the Ok payload is the whole q_ℓm
         // buffer, and dumping it buries the one thing the failure says.
-        let Err(err) = BondAverage::new(SphericalHarmonic::new(6)).compute(BondAverageInput {
-            neighbors: &nl,
-            weights: None,
-        }) else {
+        let Err(err) = SphericalHarmonic::new(6).average(&nl, None) else {
             panic!("the bond average must refuse a cross-query table outright, but returned Ok");
         };
         assert!(
