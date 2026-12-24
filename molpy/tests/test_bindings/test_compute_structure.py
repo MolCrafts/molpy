@@ -35,6 +35,25 @@ def table(box, points):
 
 
 class TestRdf:
+    def test_coincident_distinct_particles(self, box):
+        points = np.array([[0.0, 0, 0], [0, 0, 0], [1.25, 0, 0]])
+        search = mp.core.NeighborList(2.0)
+        search.build(points, box)
+        cross = mp.core.NeighborQuery(box, points[1:], 2.0).query(points[:1])
+        rdf = mp.compute.Rdf(4, 2.0, 0.0)
+        self_counts = [1, 0, 2, 0]
+        self_coordination = [2 / 3, 2 / 3, 2, 2]
+        for source, counts, coordination in (
+            (search, self_counts, self_coordination),
+            (search.neighbors(), self_counts, self_coordination),
+            (cross, [1, 0, 1, 0], [1, 1, 2, 2]),
+        ):
+            acc = rdf.accumulator()
+            acc.push(source)
+            result = acc.finish()
+            np.testing.assert_array_equal(result.n_r, counts)
+            np.testing.assert_array_equal(result.coordination(), coordination)
+
     def test_folds_one_pair_source_per_frame_of_either_kind(self, box, points, table):
         engine = mp.core.NeighborList(2.5)
         engine.build(points, box)

@@ -131,9 +131,9 @@ $$
 
 $n(R)$ is the average number of atoms within radius $R$. Evaluate it at the
 first minimum of $g(r)$ — the natural boundary of the first shell — and you get
-the coordination number. There is no `coordination` field on the result object;
-you build this integral yourself, and the recipe is
-[four lines, below](#computing-it).
+the coordination number. For a binned RDF starting at zero,
+[`result.coordination()`](#coordination-at-bin-edges) gives this number at
+each upper bin edge by summing the observed counts.
 
 <figure id="fig-rdf-coordination" class="molcrafts-figure" markdown>
 <div class="molcrafts-figure__body molcrafts-figure__body--chart">
@@ -242,34 +242,36 @@ print(np.allclose(averaged.rdf, result.rdf))   # -> True
 `finish()` does not consume the accumulator: read it mid-run to watch the
 curve converge, then keep pushing.
 
-The result object carries `bin_centers`, `bin_edges`, `rdf`, the cumulative
-pair count `n_r`, and the bookkeeping (`n_frames`, `n_points`, `volume`) needed
-to normalize anything yourself. For a 2-D system pass `dimensionality=2` to the
-constructor, so the shells are rings rather than spheres.
+The result gives the raw pair count in each bin as `n_r`, summed over all
+frames. A self-query counts each unordered pair once and excludes the particle
+itself. A cross-query counts each directed pair supplied by the search.
+Distinct particles can occupy the same position. Their separation is zero,
+so they contribute to the first bin when `r_min=0`. That bin has the full
+volume of a sphere with radius `bin_edges[1]`. For a two-dimensional system,
+pass `dimensionality=2` to use ring areas.
 
-### Coordination number, in four lines
+### Coordination at bin edges
 
-Nothing on the result gives you $n(R)$ directly, so build the integral
-$n(R) = 4\pi\rho\int_0^R r^2 g(r)\,\mathrm{d}r$ from the returned arrays. The
-density you need is already there, as `n_points / volume`:
+`result.coordination()` sums `n_r` through each bin and divides by the total
+number of query particles across frames. For self-queries it doubles the
+counts first because each pair contributes a neighbour to both particles.
+The method requires `r_min=0` so that the innermost counts are available.
+Using the counts avoids the error of approximating shell volumes at bin
+centres, which is largest in relative terms in the first bin.
+
+Each value counts neighbours strictly closer than the corresponding upper
+edge. For this crystal the three radii below coincide with bin edges.
 
 ```python
-r, g = result.bin_centers, result.rdf
-rho = result.n_points / result.volume
-shell = 4 * np.pi * rho * r**2 * g
-n_of_r = np.cumsum(shell * (r[1] - r[0]))
-
-print(round(float(np.interp(4.5, r, n_of_r)), 1))   # -> 12.0
-print(round(float(np.interp(6.0, r, n_of_r)), 1))   # -> 18.0
-print(round(float(np.interp(7.0, r, n_of_r)), 1))   # -> 42.0
+upper = result.bin_edges[1:]
+n_of_r = result.coordination()
+for radius in (4.5, 6.0, 7.0):
+    print(n_of_r[np.searchsorted(upper, radius)])   # 12.0, 18.0, 42.0
 ```
 
-Those are the FCC shells exactly: 12 nearest neighbours, then 6 more, then 24
-more — 12, 18, 42. Because the crystal's $g(r)$ is a set of isolated spikes,
-$n(R)$ is a staircase, and any $R$ in the flat region between two shells gives
-the same integer. Run the identical four lines on the argon liquid and you get
-the 12.2 quoted above; the only difference is that the liquid's steps are
-rounded, so *where* you evaluate matters.
+The first FCC shell contains 12 neighbours, the next adds 6 and the third
+adds 24. Between shells the count stays constant. The liquid's steps are
+rounded, so the choice of radius matters.
 
 The argon curve in Figure 1 is the same calculation on a longer trajectory:
 

@@ -98,9 +98,7 @@ impl RdfAccumulator {
     #[inline]
     fn bin_chunk(axis: Axis, chunk: &[F], counts: &mut [u64]) -> Result<(), usize> {
         for (k, &d2) in chunk.iter().enumerate() {
-            // A coincident pair (d² = 0) has no shell and is skipped; a NaN
-            // goes on to `Axis::index`, which rejects it.
-            if !(d2 > 0.0 || d2.is_nan()) {
+            if d2 < 0.0 && d2.is_finite() {
                 continue;
             }
             match axis.index(d2.sqrt()) {
