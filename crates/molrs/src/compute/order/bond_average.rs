@@ -186,9 +186,13 @@ impl BondBasis for SphericalHarmonic {
         };
         let cos_theta = theta.cos();
         let center = self.l as usize;
+        // Advance exp(i m φ) by one unit rotation per order.
+        let rotation = Complex::from_polar(1.0, phi);
+        let mut phase = Complex::ONE;
         for (m, &norm) in self.normalization.iter().enumerate() {
             let amplitude = norm * legendre_plm(self.l, m as u32, cos_theta);
-            let value = Complex::from_polar(amplitude, m as F * phi);
+            let value = phase.scale(amplitude);
+            phase = phase * rotation;
             out[center + m] = value;
             if m > 0 {
                 // Y(l, -m) = (-1)^m conj(Y(l, m)).
