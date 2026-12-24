@@ -155,7 +155,7 @@ mod tests {
     }
 
     fn coordination(power: F, nl: &Neighbors) -> ContinuousCoordinationResult {
-        let qlm = BondAverage::new(SphericalHarmonic { l: 6 })
+        let qlm = BondAverage::new(SphericalHarmonic::new(6))
             .compute(BondAverageInput {
                 neighbors: nl,
                 weights: None,

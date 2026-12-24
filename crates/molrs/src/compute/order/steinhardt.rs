@@ -147,7 +147,7 @@ impl Compute for Steinhardt {
         let nlist = input.neighbors;
         let mut tables = Vec::with_capacity(self.l.len());
         for &l in &self.l {
-            let raw = BondAverage::new(SphericalHarmonic { l }).compute(BondAverageInput {
+            let raw = BondAverage::new(SphericalHarmonic::new(l)).compute(BondAverageInput {
                 neighbors: nlist,
                 weights: input.weights,
             })?;
@@ -504,7 +504,7 @@ mod tests {
     fn qlm_table_is_the_bond_average() {
         let frame = octahedron(20.0);
         let nl = nlist_from_frame(&frame, 1.2);
-        let qlm_raw = BondAverage::new(SphericalHarmonic { l: 6 })
+        let qlm_raw = BondAverage::new(SphericalHarmonic::new(6))
             .compute(BondAverageInput {
                 neighbors: &nl,
                 weights: None,
@@ -880,7 +880,7 @@ mod tests {
 
         // Deliberately not `expect_err`: the Ok payload is the whole q_ℓm
         // buffer, and dumping it buries the one thing the failure says.
-        let Err(err) = BondAverage::new(SphericalHarmonic { l: 6 }).compute(BondAverageInput {
+        let Err(err) = BondAverage::new(SphericalHarmonic::new(6)).compute(BondAverageInput {
             neighbors: &nl,
             weights: None,
         }) else {

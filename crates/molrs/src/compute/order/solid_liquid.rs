@@ -191,7 +191,7 @@ mod tests {
     }
 
     fn q6(nl: &Neighbors) -> QlmTable {
-        BondAverage::new(SphericalHarmonic { l: 6 })
+        BondAverage::new(SphericalHarmonic::new(6))
             .compute(BondAverageInput {
                 neighbors: nl,
                 weights: None,

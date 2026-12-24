@@ -14,7 +14,7 @@
 //! from a half-shell neighbour table; [`QlmTable`] holds it and derives the
 //! rotational invariants and the bond coherence the solid/liquid kernels read.
 
-use molrs::core::{Complex, FOUR_PI, Neighbors, wigner_3j, ylm_all};
+use molrs::core::{Complex, FOUR_PI, Neighbors, legendre_plm, wigner_3j, ylm_normalization};
 use molrs::op::{F, Vec3};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
@@ -48,14 +48,20 @@ pub(crate) trait BondBasis {
 }
 
 /// The 3-D spherical harmonics `Y_ℓm`, `m = −ℓ … ℓ`, of the bond direction
-/// (Condon–Shortley phase, physics normalisation; [`ylm_all`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// (Condon–Shortley phase, physics normalisation; [`molrs::core::ylm_all`]).
+#[derive(Debug, Clone)]
 pub(crate) struct SphericalHarmonic {
-    /// Degree `ℓ`.
-    pub l: u32,
+    l: u32,
+    normalization: Vec<F>,
 }
 
 impl SphericalHarmonic {
+    pub(crate) fn new(l: u32) -> Self {
+        // Only the Legendre polynomial and phase vary from bond to bond.
+        let normalization = (0..=l).map(|m| ylm_normalization(l, m)).collect();
+        Self { l, normalization }
+    }
+
     /// The polar and azimuthal angles `(θ, φ)` of a bond (radians):
     /// `θ = arccos(dz / r) ∈ [0, π]`, `φ = atan2(dy, dx) ∈ [−π, π]`. `None`
     /// for a zero-length bond, which has no direction.
@@ -86,7 +92,18 @@ impl BondBasis for SphericalHarmonic {
         let Some((theta, phi)) = Self::angles(disp) else {
             return false;
         };
-        ylm_all(self.l, theta, phi, out);
+        let cos_theta = theta.cos();
+        let center = self.l as usize;
+        for (m, &norm) in self.normalization.iter().enumerate() {
+            let amplitude = norm * legendre_plm(self.l, m as u32, cos_theta);
+            let value = Complex::from_polar(amplitude, m as F * phi);
+            out[center + m] = value;
+            if m > 0 {
+                // Y(l, -m) = (-1)^m conj(Y(l, m)).
+                let sign = if m & 1 == 0 { 1.0 } else { -1.0 };
+                out[center - m] = value.conj().scale(sign);
+            }
+        }
         true
     }
 }
@@ -466,7 +483,7 @@ mod tests {
     }
 
     fn q6(nl: &Neighbors) -> QlmTable {
-        BondAverage::new(SphericalHarmonic { l: 6 })
+        BondAverage::new(SphericalHarmonic::new(6))
             .compute(BondAverageInput {
                 neighbors: nl,
                 weights: None,
@@ -550,7 +567,7 @@ mod tests {
         .to_vec();
 
         let q = |shell: &[[F; 3]], cutoff: F, l: u32| {
-            BondAverage::new(SphericalHarmonic { l })
+            BondAverage::new(SphericalHarmonic::new(l))
                 .compute(BondAverageInput {
                     neighbors: &cluster(shell, cutoff),
                     weights: None,
@@ -762,7 +779,7 @@ mod tests {
             QueryMode::SelfQuery { n_points: 2 },
         );
         assert!(matches!(
-            BondAverage::new(SphericalHarmonic { l: 6 }).compute(BondAverageInput {
+            BondAverage::new(SphericalHarmonic::new(6)).compute(BondAverageInput {
                 neighbors: &nl,
                 weights: None
             }),

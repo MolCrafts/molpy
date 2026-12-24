@@ -72,13 +72,14 @@ impl Compute for LocalDescriptors {
         let disp = require_disp(input.neighbors)?;
         let mut features = Array2::<F>::zeros((disp.nrows(), 2 * n_sphs));
         let mut band = vec![Complex::ZERO; (2 * self.l_max + 1) as usize];
+        let bases: Vec<_> = (0..=self.l_max).map(SphericalHarmonic::new).collect();
         for (row, mut out) in disp.outer_iter().zip(features.outer_iter_mut()) {
             let bond = [row[0], row[1], row[2]];
             let mut sph = 0_usize;
-            for l in 0..=self.l_max {
-                let width = (2 * l + 1) as usize;
+            for basis in &bases {
+                let width = basis.n_components();
                 let values = &mut band[..width];
-                if !(SphericalHarmonic { l }).evaluate(bond, values) {
+                if !basis.evaluate(bond, values) {
                     break;
                 }
                 for v in values.iter() {
