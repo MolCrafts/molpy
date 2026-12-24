@@ -3,11 +3,10 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
-use molrs::core::RelationId;
 use molrs::core::TypeName;
 use molrs::core::keys;
 use molrs::core::schema::block_names::{ANGLES, BONDS, DIHEDRALS, IMPROPERS};
-use molrs::core::{Atomistic, NodeId, Props};
+use molrs::core::{Atomistic, NodeId, Props, Relation};
 
 use crate::core::NeighborKinds;
 use crate::core::constants::AMBER_COULOMB;
@@ -19,9 +18,10 @@ use crate::ff::params::{
     GAFF, GAFF2, PARMCHK, ParmAngleRow, ParmBondRow, ParmDihedralRow, ParmImproperRow,
     ParmNonbondedRow, ParmTable, ParmType,
 };
-use crate::ff::typifier::BondedTerm;
-use crate::ff::typifier::{Annotation, TypeAssignment, Typifier, TypingError};
-use crate::ff::typifier::{EmpiricalSet, Provenance};
+use crate::ff::typifier::estimate::{Estimate, Gap, Missing, Refusal, TypedMolecule};
+use crate::ff::typifier::specificity::AtomNames;
+use crate::ff::typifier::{Annotation, Annotations, TypeAssignment, Typifier, TypingError};
+use crate::ff::typifier::{BondedTerm, EmpiricalSet, Estimator, MissingPolicy, set_impropers};
 
 /// The non-bonded cutoff [`GaffTypifier`]'s force field declares, Å: the
 /// 10 Å `cut` AMBER's `sander` / `pmemd` runs are conventionally set at.
@@ -29,48 +29,21 @@ pub const GAFF_CUTOFF: f64 = 10.0;
 
 mod analog;
 mod improper;
+mod parmchk;
 mod torsion;
 
-/// Which AMBER `parm` force field to match against.
-///
-/// Pairs one-to-one with the atom-type table that produces the labels:
-/// [`AtdParameterSet::Gff`](crate::ff::typifier::AtdParameterSet::Gff) types a
-/// molecule for [`Gaff`](Self::Gaff), `Gff2` for [`Gaff2`](Self::Gaff2). Typing
-/// with one and parameterising with the other is a category error no signature
-/// can catch — `gaff2.dat` declares atom types (`cs`, `sq`, …) that `gaff.dat`
-/// has no row for at all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum GaffParameterSet {
+/// Which AMBER `parm` table a door matches against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GaffSet {
     /// `gaff.dat` — GAFF 1.81.
     Gaff,
     /// `gaff2.dat` — GAFF 2.
     Gaff2,
 }
 
-impl GaffParameterSet {
-    /// Both sets.
-    pub const ALL: [GaffParameterSet; 2] = [Self::Gaff, Self::Gaff2];
-
-    /// The set [`name`](Self::name) names.
-    ///
-    /// # Errors
-    ///
-    /// An unknown name; there is no default set.
-    pub fn from_name(name: &str) -> Result<Self, String> {
-        Self::ALL
-            .into_iter()
-            .find(|set| set.name() == name)
-            .ok_or_else(|| {
-                let known: Vec<&str> = Self::ALL.iter().map(|set| set.name()).collect();
-                format!(
-                    "unknown GAFF parameter set {name:?}; expected one of {}",
-                    known.join(", ")
-                )
-            })
-    }
-
+impl GaffSet {
     /// The compile-time table this set names.
-    pub fn table(self) -> ParmTable {
+    fn table(self) -> ParmTable {
         match self {
             Self::Gaff => GAFF,
             Self::Gaff2 => GAFF2,
@@ -79,7 +52,7 @@ impl GaffParameterSet {
 
     /// The name of this set's library, and so of every typing output seeded
     /// from it.
-    pub fn name(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             Self::Gaff => "gaff",
             Self::Gaff2 => "gaff2",
@@ -318,9 +291,9 @@ fn dihedral_params(rows: &[&ParmDihedralRow]) -> Vec<(String, f64)> {
 fn dihedral_params_for(
     rows: &[&ParmDihedralRow],
     authored: &[&str],
-    stored: &[String],
+    stored: &[impl AsRef<str>],
 ) -> Vec<(String, f64)> {
-    let stored_ref: Vec<&str> = stored.iter().map(String::as_str).collect();
+    let stored_ref: Vec<&str> = stored.iter().map(AsRef::as_ref).collect();
     let adjusted: Vec<ParmDihedralRow> = rows
         .iter()
         .map(|row| ParmDihedralRow {
@@ -332,50 +305,6 @@ fn dihedral_params_for(
     dihedral_params(&refs)
 }
 
-/// The four slot names of `row`, `X` where the file wrote a wildcard.
-fn row_slot_names(index: &TableIndex, row: &ParmDihedralRow) -> [&'static str; 4] {
-    [&row.i, &row.j, &row.k, &row.l].map(|slot| slot_name(&index.table, slot))
-}
-
-/// `value` as parmchk2 writes it into the frcmod, `%.<decimals>f`: the number
-/// tleap reads back and prices. An estimate is a frcmod row, so its
-/// parameters carry the frcmod's precision, not the analog's (`ne-s6` copies
-/// `ne-sy`'s r₀ = 1.6723 and the frcmod says `1.672`).
-fn as_printed(value: f64, decimals: usize) -> f64 {
-    format!("{value:.decimals$}")
-        .parse()
-        .expect("a formatted finite number parses")
-}
-
-/// `params` with each of `decimals`' keys [as parmchk2 prints it](as_printed).
-fn as_frcmod(params: &Params, decimals: &[(&str, usize)]) -> Params {
-    let mut out = params.clone();
-    for &(key, places) in decimals {
-        if let Some(value) = params.get(key).and_then(|v| v.as_num()) {
-            out.set(key, as_printed(value, places));
-        }
-    }
-    out
-}
-
-/// parmchk2's frcmod precision (`%8.2lf%8.3lf`): bond `k`, `r0`.
-const FRCMOD_BOND: [(&str, usize); 2] = [("k", 2), ("r0", 3)];
-/// parmchk2's frcmod precision (`%9.3lf%12.3lf`): angle `k`, θ₀.
-const FRCMOD_ANGLE: [(&str, usize); 2] = [("k", 3), ("theta0", 3)];
-/// parmchk2's frcmod precision (`%11.1lf%15.1lf%12.1lf`): improper `k`,
-/// phase, periodicity.
-const FRCMOD_IMPROPER: [(&str, usize); 3] = [("k", 1), ("phase", 1), ("periodicity", 1)];
-
-/// A torsion row as parmchk2 writes it into the frcmod
-/// (`%4d%9.3lf%14.3lf%16.3lf`: `IDIVF`, `PK`, phase, `PN`).
-fn torsion_as_frcmod(row: &ParmDihedralRow) -> ParmDihedralRow {
-    ParmDihedralRow {
-        barrier: as_printed(row.barrier, 3),
-        phase_deg: as_printed(row.phase_deg, 3),
-        ..*row
-    }
-}
-
 /// One `IMPROPER` row as candidate params. An improper's barrier is never divided.
 fn improper_params(row: &ParmImproperRow) -> [(&'static str, f64); 3] {
     [
@@ -385,12 +314,8 @@ fn improper_params(row: &ParmImproperRow) -> [(&'static str, f64); 3] {
     ]
 }
 
-/// A term of the molecule that neither an exact row nor parmchk2 covers.
-///
-/// Atom types are the GAFF labels of the term's atoms, in the molecule's own
-/// order. Every miss is collected before returning, so one call names every
-/// parameter the table is short of, rather than only the first.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// What the table lacks for a molecule.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum MissingTerm {
     /// The table declares no such atom type: it has no `MASS` row.
     Mass(String),
@@ -398,37 +323,40 @@ pub(crate) enum MissingTerm {
     /// the water types take their Lennard-Jones parameters from a water model,
     /// not from the force field.
     Nonbonded(String),
-    /// No `BOND` row for this pair of atom types.
-    Bond([String; 2]),
-    /// No `ANGLE` row for this triple (vertex in the middle).
-    Angle([String; 3]),
-    /// No `DIHE` row for this quartet.
-    Dihedral([String; 4]),
+    /// A bonded term the [`MissingPolicy`] refuses.
+    Bonded(Refusal),
 }
 
+/// The term under the name of its `.dat` section.
 impl std::fmt::Display for MissingTerm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Mass(t) => write!(f, "MASS {t}"),
             Self::Nonbonded(t) => write!(f, "NONBON {t}"),
-            Self::Bond(t) => write!(f, "BOND {}", t.join("-")),
-            Self::Angle(t) => write!(f, "ANGLE {}", t.join("-")),
-            Self::Dihedral(t) => write!(f, "DIHE {}", t.join("-")),
+            Self::Bonded(refused) => {
+                let section = match refused.term {
+                    BondedTerm::Bond(_) => "BOND",
+                    BondedTerm::Angle(_) => "ANGLE",
+                    BondedTerm::Dihedral(_) => "DIHE",
+                    BondedTerm::Improper(_) => "IMPROPER",
+                };
+                write!(f, "{section} {refused}")
+            }
         }
     }
 }
 
 /// Why a molecule could not be matched against a GAFF table. Reaches callers
 /// as its `Display` text, through [`Typifier::assign`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum GaffError {
     /// An atom carries no [`keys::TYPE`] label: the molecule was never typed.
     Untyped {
         /// The atom's 0-based index in graph atom order.
         atom: usize,
     },
-    /// Neither the table nor parmchk2 covers one or more of the
-    /// molecule's terms.
+    /// The table lacks one or more of the molecule's terms, and nothing the
+    /// caller allows fills them in.
     ///
     /// An atom type the table does not declare at all ([`MissingTerm::Mass`])
     /// short-circuits: every term touching it would be missing too, and listing
@@ -436,7 +364,7 @@ pub(crate) enum GaffError {
     Missing {
         /// The upstream table that was searched, e.g. `gaff.dat`.
         table: &'static str,
-        /// Every uncovered term, deduplicated, in a stable order.
+        /// Every such term, once, in a stable order.
         terms: Vec<MissingTerm>,
     },
     /// The graph could not be walked — a defect in the input.
@@ -468,7 +396,7 @@ impl std::fmt::Display for GaffError {
                 let listed: Vec<String> = terms.iter().map(ToString::to_string).collect();
                 write!(
                     f,
-                    "{table} has no exact parameter for {} term(s): {}",
+                    "{table} has no parameters for {} term(s): {}",
                     terms.len(),
                     listed.join(", ")
                 )
@@ -480,344 +408,162 @@ impl std::fmt::Display for GaffError {
 
 impl std::error::Error for GaffError {}
 
-/// The GAFF / GAFF2 typifier: matches a molecule whose atoms already carry GAFF
-/// atom types against one `parm` table.
-///
-/// Run it through [`Typing`](crate::ff::typifier::Typing); its output holds the
-/// types the molecules typed so far assigned, under the AMBER 1-4 weights its
-/// library declares.
-///
-/// # Example
-///
-/// Methane, end to end — perceive + type atoms, match terms, evaluate:
-///
-/// ```
-/// use molrs::core::Atomistic;
-/// use molrs::ff::compile::PotentialCompiler;
-/// use molrs::ff::typifier::Typing;
-/// use molrs::ff::typifier::{AtdParameterSet, AtdTypifier};
-/// use molrs::ff::typifier::{GaffParameterSet, GaffTypifier};
-/// use molrs::core::{Element, PropValue, keys};
-/// use molrs::props;
-///
-/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let mut mol = Atomistic::new();
-/// let c = mol.add_atom(props! {
-///     keys::ATOMIC_NUMBER => Element::C,
-///     keys::X => 0.000,
-///     keys::Y => 0.000,
-///     keys::Z => 0.000,
-/// })?;
-/// for (x, y, z) in [
-///     (0.629, 0.629, 0.629),
-///     (-0.629, -0.629, 0.629),
-///     (-0.629, 0.629, -0.629),
-///     (0.629, -0.629, -0.629),
-/// ] {
-///     let h = mol.add_atom(props! {
-///         keys::ATOMIC_NUMBER => Element::H,
-///         keys::X => x,
-///         keys::Y => y,
-///         keys::Z => z,
-///     })?;
-///     mol.add_bond(c, h, props! {})?;
-/// }
-///
-/// // ATD types the atoms (perceiving the BCC bond types on the way through) …
-/// let labelled = Typing::new(AtdTypifier::new(AtdParameterSet::Gff)).typify(&mol)?;
-/// // … and GAFF matches the bonded terms of the labelled molecule.
-/// let mut gaff = Typing::new(GaffTypifier::new(GaffParameterSet::Gaff));
-/// let typed = gaff.typify(&labelled)?;
-/// let ff = gaff.forcefield();
-///
-/// // Every bond's `type` is now the force field's NAME, not a perceived integer.
-/// let name = PropValue::Str("c3-hc".to_owned());
-/// for (_, bond) in typed.bonds() {
-///     assert_eq!(bond.props.get(keys::TYPE), Some(&name));
-/// }
-///
-/// // Typing generated the angles, dihedrals and special pairs with the types.
-/// let frame = typed.to_frame()?;
-/// assert!(frame.get("pairs").is_some());
-/// let potentials = PotentialCompiler::new(ff).compile(&frame)?;
-/// # Ok(())
-/// # }
-/// ```
-///
-/// [`GaffTypifier`] matches a molecule whose atoms already carry GAFF atom types
-/// (what [`AtdTypifier`](crate::ff::typifier::AtdTypifier) with
-/// [`AtdParameterSet::Gff`](crate::ff::typifier::AtdParameterSet::Gff) stamps, or
-/// labels written by any other means): it enumerates the molecule's bonded terms
-/// and looks every one of them up in the [`GAFF`] / [`GAFF2`] static table.
-/// Nothing is parsed: the tables are `&'static` Rust data (see
-/// [`crate::ff::params`]). Typing atoms is not this typifier's job; the caller
-/// composes the two:
-///
-/// ```ignore
-/// let labelled = Typing::new(AtdTypifier::new(AtdParameterSet::Gff)).typify(&mol)?;
-/// let mut gaff = Typing::new(GaffTypifier::new(GaffParameterSet::Gaff));
-/// let typed = gaff.typify(&labelled)?;
-/// ```
-///
-/// # Exact rows first, then parmchk2
-///
-/// A term is looked up first **only** against rows whose every slot is a
-/// concrete atom type. What no such row covers is estimated exactly as
-/// AmberTools' parmchk2 estimates it: bonds and angles by analogy, torsions
-/// by parmchk2's torsion search (whose estimate tleap prefers, then the wildcard row
-/// `X-j-k-X`), impropers by its improper search. A wildcard row that covers a term is
-/// a parameter, anything reached by analogy or formula is an estimate and says
-/// so (see `Typifier::assign` on [`GaffTypifier`]). A term parmchk2 cannot
-/// estimate either (it writes a zero marked `ATTN, need revision`) is missing,
-/// and every missing term is reported at once.
-///
-/// Matching a term in either orientation (`c3-c3-oh` covers `oh-c3-c3`) is not a
-/// fallback but the undirected nature of a bonded term, and the generator
-/// guarantees no table holds both a term and its reverse as separate rows.
-///
-/// Impropers are the one exception to "missing is an error": which atoms carry an improper, in which
-/// order, and at which barrier is decided by parmchk2's improper search and
-/// tleap's improper matching, and this typifier reproduces both exactly. An
-/// improper exists where tleap finds a row (the table's, or parmchk2's
-/// estimate at a centre `PARMCHK.DAT` flags as planar), and nowhere else.
-///
-/// # Units
-///
-/// The table holds what `gaff.dat` says; the kernels want molrs's convention,
-/// which is LAMMPS's and, for every bonded term, AMBER's own: un-halved `K`,
-/// degrees. The candidate library ([`Typifier::source_forcefield`]) is the boundary
-/// between the two, and the only place a value changes:
-///
-/// | upstream | molrs |
-/// |---|---|
-/// | `E = K(r−r₀)²` | `bond harmonic`, `k = K` |
-/// | `E = K(θ−θ₀)²`, θ₀ in degrees | `angle harmonic`, `k = K`, `theta0` in degrees |
-/// | phases in degrees | degrees |
-/// | one `PK` shared by `IDIVF` torsions | one `k` per torsion: `k = PK/IDIVF` |
-/// | R\*, half the LJ minimum separation | σ = 2·R\*/2^(1/6) |
-/// | an improper in AMBER's atom order, centre third | the same order (see [`improper::Periodic`](crate::ff::potential::improper::Periodic)) |
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GaffTypifier {
-    set: GaffParameterSet,
+/// The shared body of [`GaffTypifier`] and [`Gaff2Typifier`].
+#[derive(Debug)]
+struct GaffEngine {
+    set: GaffSet,
+    missing: Missing,
 }
 
-impl GaffTypifier {
-    /// A typifier over `set`'s table. The library it reads is shared per set,
-    /// so construction is free.
-    pub fn new(set: GaffParameterSet) -> Self {
-        Self { set }
+impl GaffEngine {
+    fn new(set: GaffSet) -> Self {
+        Self {
+            set,
+            missing: Missing::Error,
+        }
+    }
+
+    fn with_missing(self, policy: MissingPolicy) -> Result<Self, TypingError> {
+        let missing = match policy {
+            MissingPolicy::Error => Missing::Error,
+            MissingPolicy::Skip => Missing::Skip,
+            MissingPolicy::Estimate(Estimator::Parmchk(options)) => {
+                Missing::Estimate(Box::new(parmchk::ParmchkOver {
+                    set: self.set,
+                    options,
+                }))
+            }
+            MissingPolicy::Estimate(Estimator::Analogy(analogy)) => {
+                let types = self.set.table().masses.iter().map(|m| (m.atom_type, ""));
+                let rows = analogy
+                    .bind(self.set.forcefield(), AtomNames::new(types))
+                    .map_err(TypingError::malformed)?;
+                Missing::Estimate(Box::new(rows))
+            }
+        };
+        Ok(Self { missing, ..self })
     }
 
     /// The body of [`Typifier::assign`], with the typed error.
     fn match_terms(&self, graph: &mut Atomistic) -> Result<TypeAssignment, GaffError> {
         let index = TableIndex::new(self.set.table());
         let type_of = index.intern_atoms(graph)?;
-        let mut missed = Misses::default();
-
-        // Topology first, so every positional vector below is read off the
-        // graph `TypeAssignment::apply_to` stamps: angles and dihedrals regenerated
-        // from the bond graph, impropers rebuilt as AmberTools builds them.
-        graph
-            .generate_topology(true, true, false, true, true)
-            .map_err(malformed)?;
-        let mut improper_terms = add_impropers(graph, &index, &type_of)?;
-
-        let mut m = TypeAssignment::default();
-
-        // --- atoms: mass (atom/full) + Lennard-Jones (pair rows) ---
-        let used: BTreeSet<ParmType> = type_of.values().copied().collect();
-        for &ty in &used {
-            // Interning proved the MASS row exists. The NONBON row is a separate
-            // section and can be absent (gaff2's `ow` / `hw`).
-            if index.nonbonded(ty).is_none() {
-                missed.note(MissingTerm::Nonbonded(index.name_of(ty).to_owned()));
-            }
-        }
-        let library = self.set.forcefield();
-        m.nodes = graph
-            .atoms()
-            .map(|(id, _)| {
-                let name = index.name_of(type_of[&id]);
-                let mass = index.table.masses[usize::from(type_of[&id].0)].mass;
-                vec![(
-                    keys::TYPE.to_owned(),
-                    Annotation::Type {
-                        style: "full".to_owned(),
-                        name: name.to_owned(),
-                        endpoints: Vec::new(),
-                        params: Params::from_iter([("mass", mass)]),
-                    },
-                )]
-            })
-            .collect();
-
-        // parmchk2 walks the molecule in atom and bond order; its estimates for
-        // the bonds and angles the table lacks come first.
-        let order: Vec<NodeId> = graph.atoms().map(|(id, _)| id).collect();
-        let neighbours: Vec<Vec<NodeId>> = order
-            .iter()
-            .map(|&a| {
-                graph
-                    .neighbors(a, NeighborKinds::BONDS)
-                    .map(|(n, _)| n)
-                    .collect()
-            })
-            .collect();
         let names: HashMap<NodeId, &'static str> = type_of
             .iter()
             .map(|(&atom, &ty)| (atom, index.name_of(ty)))
             .collect();
-        let analogs = analog::Analogs::new(
-            &order,
-            &neighbours,
-            &names,
-            index.table,
-            &PARMCHK,
-            self.set.empirical().table(),
-        );
 
-        // --- bonds ---
-        let bonds: Vec<(NodeId, NodeId)> = graph
-            .bonds()
-            .map(|(_, b)| (b.nodes[0], b.nodes[1]))
+        // Topology first, so every positional vector below is read off the
+        // graph `TypeAssignment::apply_to` stamps: angles and dihedrals
+        // regenerated from the bond graph, impropers rebuilt as tleap does.
+        graph
+            .generate_topology(true, true, false, true, true)
+            .map_err(malformed)?;
+        let (order, neighbours) = neighbours_of(graph);
+        let walk = improper::Walk {
+            order: &order,
+            neighbours: &neighbours,
+            type_of: &names,
+        };
+
+        // What the table answers, and the terms it has no row of their own for.
+        let mut gaps = Gaps::default();
+        let bonds = resolve_block(graph.bonds().map(|(_, term)| term), &names, |t| {
+            index.bond_type(t, &mut gaps)
+        });
+        let angles = resolve_block(graph.angles().map(|(_, term)| term), &names, |t| {
+            index.angle_type(t, &mut gaps)
+        });
+        let dihedrals = resolve_block(graph.dihedrals().map(|(_, term)| term), &names, |t| {
+            index.dihedral_type(t, &mut gaps)
+        });
+        let impropers = gaps.list.len();
+        gaps.list
+            .extend(improper::gaps(&walk, index.table, &PARMCHK));
+
+        // An absent NONBON row is no bonded term: no policy fills it in.
+        let used: BTreeSet<ParmType> = type_of.values().copied().collect();
+        let mut lacking: Vec<MissingTerm> = used
+            .iter()
+            .filter(|&&ty| !index.nonbonded.contains(&ty))
+            .map(|&ty| MissingTerm::Nonbonded(index.name_of(ty).to_owned()))
             .collect();
-        for (i, j) in bonds {
-            let (ti, tj) = (type_of[&i], type_of[&j]);
-            let resolved = match index.bond(ti, tj) {
-                Some(row) => Some((
-                    oriented(BondedTerm::Bond(index.names([row.i, row.j]))),
-                    Bonded::matched(Params::from_iter(bond_params(row))),
-                )),
-                None => {
-                    let names = index.names([ti, tj]);
-                    match analogs.bond([index.name_of(ti), index.name_of(tj)]) {
-                        Some(estimate) => Some(Bonded::estimated(
-                            &BondedTerm::Bond(names),
-                            as_frcmod(&estimate.params, &FRCMOD_BOND),
-                            estimate.provenance.clone(),
-                        )),
-                        None => {
-                            missed.note(MissingTerm::Bond(names));
-                            None
-                        }
-                    }
-                }
-            };
-            m.link_mut(BONDS)
-                .push(Bonded::annotation("harmonic", resolved)?);
-        }
-
-        // --- angles ---
-        let angles: Vec<[NodeId; 3]> = graph
-            .angles()
-            .map(|(_, a)| [a.nodes[0], a.nodes[1], a.nodes[2]])
-            .collect();
-        for [i, j, k] in angles {
-            let (ti, tj, tk) = (type_of[&i], type_of[&j], type_of[&k]);
-            let resolved = match index.angle(ti, tj, tk) {
-                Some(row) => Some((
-                    oriented(BondedTerm::Angle(index.names([row.i, row.j, row.k]))),
-                    Bonded::matched(Params::from_iter(angle_params(row))),
-                )),
-                None => {
-                    let names = index.names([ti, tj, tk]);
-                    let types = [ti, tj, tk].map(|ty| index.name_of(ty));
-                    match analogs.angle(types) {
-                        Some(estimate) => Some(Bonded::estimated(
-                            &BondedTerm::Angle(names),
-                            as_frcmod(&estimate.params, &FRCMOD_ANGLE),
-                            estimate.provenance.clone(),
-                        )),
-                        None => {
-                            missed.note(MissingTerm::Angle(names));
-                            None
-                        }
-                    }
-                }
-            };
-            m.link_mut(ANGLES)
-                .push(Bonded::annotation("harmonic", resolved)?);
-        }
-
-        // --- dihedrals ---
-        // A torsion the exact index misses is not yet missing: parmchk2 may
-        // estimate it (a specific frcmod row, which tleap prefers), else the
-        // wildcard rows — most of the DIHE section — may cover it.
-        let torsions = torsion::Torsions::new(&order, &neighbours, &names, index.table, &PARMCHK);
-        let dihedrals: Vec<[NodeId; 4]> = graph
-            .dihedrals()
-            .map(|(_, d)| [d.nodes[0], d.nodes[1], d.nodes[2], d.nodes[3]])
-            .collect();
-        for atoms in dihedrals {
-            let quartet = atoms.map(|a| type_of[&a]);
-            let query_names = index.names(quartet);
-            let term = BondedTerm::Dihedral(query_names.clone());
-            // The type, and the phase on it, are this orientation. The graph
-            // quartet is moved to it after every term has resolved.
-            let stored: Vec<String> = term.endpoints().into_iter().map(str::to_owned).collect();
-            let resolved = match index.dihedral(quartet) {
-                Some(rows) => {
-                    let authored = row_slot_names(&index, rows[0]);
-                    Some((
-                        stored.clone(),
-                        Bonded::matched(Params::from_iter(dihedral_params_for(
-                            rows, &authored, &stored,
-                        ))),
-                    ))
-                }
-                None => {
-                    let canon = torsion::canonical(quartet.map(|ty| index.name_of(ty)));
-                    if let Some(estimate) = torsions.estimate(&canon) {
-                        let authored = row_slot_names(&index, estimate.rows[0]);
-                        let printed: Vec<ParmDihedralRow> = estimate
-                            .rows
-                            .iter()
-                            .map(|row| torsion_as_frcmod(row))
-                            .collect();
-                        let printed: Vec<&ParmDihedralRow> = printed.iter().collect();
-                        Some(Bonded::estimated(
-                            &term,
-                            Params::from_iter(dihedral_params_for(&printed, &authored, &stored)),
-                            estimate.provenance.clone(),
-                        ))
-                    } else if let Some(rows) = torsions.general(canon[1], canon[2]) {
-                        let authored = row_slot_names(&index, rows[0]);
-                        Some((
-                            stored.clone(),
-                            Bonded::matched(Params::from_iter(dihedral_params_for(
-                                &rows, &authored, &stored,
-                            ))),
-                        ))
-                    } else {
-                        missed.note(MissingTerm::Dihedral(query_names));
-                        None
-                    }
-                }
-            };
-            m.link_mut(DIHEDRALS)
-                .push(Bonded::annotation("periodic", resolved)?);
-        }
-
-        // --- impropers: positional against the rows `add_impropers` left ---
-        let improper_ids: Vec<RelationId> = graph.impropers().map(|(id, _)| id).collect();
-        for id in improper_ids {
-            m.link_mut(IMPROPERS)
-                .push(Bonded::annotation("periodic", improper_terms.remove(&id))?);
-        }
-
-        let terms = missed.into_terms();
-        if !terms.is_empty() {
+        let molecule = TypedMolecule {
+            graph,
+            type_of: &names,
+        };
+        let estimates = match self.missing.resolve(&molecule, &gaps.list) {
+            Ok(estimates) => estimates,
+            Err(refused) => {
+                lacking.extend(refused.into_iter().map(MissingTerm::Bonded));
+                Vec::new()
+            }
+        };
+        if !lacking.is_empty() {
             return Err(GaffError::Missing {
                 table: index.table.name,
-                terms,
+                terms: lacking,
             });
         }
 
-        // Every proper resolved, so its phase is the phase of the oriented
-        // type. Perception left the quartet at `j < k`; store that same
-        // orientation or the kernel prices φ with the wrong sign.
+        let nodes = graph
+            .atoms()
+            .map(|(id, _)| {
+                let ty = type_of[&id];
+                vec![(
+                    keys::TYPE.to_owned(),
+                    Annotation::Type {
+                        style: "full".to_owned(),
+                        name: index.name_of(ty).to_owned(),
+                        endpoints: Vec::new(),
+                        params: Params::from_iter([(
+                            "mass",
+                            index.table.masses[usize::from(ty.0)].mass,
+                        )]),
+                    },
+                )]
+            })
+            .collect();
+        let mut m = TypeAssignment {
+            nodes,
+            ..TypeAssignment::default()
+        };
+        for (block, found) in [(BONDS, bonds), (ANGLES, angles), (DIHEDRALS, dihedrals)] {
+            *m.link_mut(block) = found
+                .into_iter()
+                .map(|answer| {
+                    let bonded = match answer {
+                        Answer::Row(row) => Some(row),
+                        Answer::Gap { at, wildcard } => estimates[at].clone().or(wildcard),
+                    };
+                    annotations(bonded)
+                })
+                .collect::<Result<_, _>>()?;
+        }
+
+        // The estimated impropers are tleap's frcmod.
+        let frcmod: Vec<improper::Row> = gaps.list[impropers..]
+            .iter()
+            .zip(&estimates[impropers..])
+            .filter_map(|(gap, estimate)| match (&gap.term, estimate) {
+                (BondedTerm::Improper(types), Some(estimate)) => {
+                    Some(improper::Row::frcmod(types, estimate).map_err(malformed))
+                }
+                _ => None,
+            })
+            .collect::<Result<_, _>>()?;
+        let terms: Vec<_> = improper::impropers(&walk, &frcmod, index.table)
+            .into_iter()
+            .map(improper_annotation)
+            .collect::<Result<_, _>>()?;
+        *m.link_mut(IMPROPERS) = set_impropers(graph, terms).map_err(malformed)?;
+
+        // A proper's phase is the phase of the oriented type. Perception left
+        // the quartet at `j < k`; store that same orientation or the kernel
+        // prices φ with the wrong sign.
         store_propers_in_type_order(graph, &type_of, &index)?;
 
+        let library = self.set.forcefield();
         let used: HashSet<&str> = used.iter().map(|&ty| index.name_of(ty)).collect();
         m.declare_styles_of(library);
         m.add_pairs_among(library, &used);
@@ -825,138 +571,313 @@ impl GaffTypifier {
     }
 }
 
-impl Typifier for GaffTypifier {
-    /// Match the bonded terms of a molecule whose atoms carry GAFF types.
-    ///
-    /// Angles and dihedrals are regenerated from the bond graph onto `graph`;
-    /// impropers are rebuilt as parmchk2 + tleap build them (see the `improper` stage of this typifier),
-    /// in AMBER's central-atom-third order. Atom order and bond order are read
-    /// as antechamber reads a mol2 file's: they decide parmchk2's improper
-    /// estimates and tleap's atom order, as they do in AmberTools. Atoms get `type` as a
-    /// type under `atom/full` with the table's `mass`; every bond, angle,
-    /// dihedral and improper gets `type` as a type under `bond/harmonic`,
-    /// `angle/harmonic`, `dihedral/periodic` or `improper/periodic`. A term an
-    /// bond, angle or dihedral is named by [`BondedTerm::type_name`], its
-    /// types in [`TypeName::orient`]'s orientation (`c3-c3-oh-ho`, however
-    /// the covering `.dat` row is written). A proper is stored in that same
-    /// atom order, and its phase is the phase of that order
-    /// ([`TypeName::phase_for_stored_order`]: the covering row's phase, negated
-    /// when the row is written the other way; a half-turn stays `180`). An
-    /// improper is named by its types in AMBER's order; a dihedral's cosine
-    /// terms are numbered by periodicity, then phase, then `k`. A term estimated rather than covered by a row
-    /// has the same name, its params carry the provenance keys `estimated`,
-    /// `estimate_penalty`, `estimate_method` and `estimate_analog`, and its
-    /// numbers are the frcmod's, at the precision parmchk2 prints them. These
-    /// are the names and numbers the prmtop reader gives a prmtop tleap built
-    /// for the molecule, so the two force fields merge
-    /// ([`ForceField::merge`]). Styles: every library style, in library
-    /// order; `lj/cut` states `mixing = arithmetic`. Pairs: the library's
-    /// `lj/cut` rows of the atom types used.
-    ///
-    /// # The bond `type` is the force field's
-    ///
-    /// Perception keeps its answer in its own
-    /// [`BCC_BOND_TYPE`](molrs::core::keys::BCC_BOND_TYPE) prop, so the
-    /// bond's [`keys::TYPE`] is free for the force-field type *name* (`c3-hc`),
-    /// which `to_frame` writes to the `bonds` block's `type` column and every
-    /// bonded kernel resolves its parameters by.
-    ///
-    /// # Errors
-    ///
-    /// An atom that carries no [`keys::TYPE`]; a table that declares none of an
-    /// atom's type, or covers — exactly, by wildcard or by estimate — none of a
-    /// term, listing **every** such term; a graph that cannot be walked.
-    fn assign(&self, graph: &mut Atomistic) -> Result<TypeAssignment, TypingError> {
-        Ok(self.match_terms(graph)?)
-    }
-
-    /// The set's candidate library: every row of the table (wildcards
-    /// included) in molrs's units, the `atom/full`, `pair/lj/cut`,
-    /// `pair/coul/cut`, `bond/harmonic`, `angle/harmonic`, `dihedral/periodic`
-    /// and `improper/periodic` styles, and AMBER's special_bonds. Built once per
-    /// set.
-    fn source_forcefield(&self) -> &ForceField {
-        self.set.forcefield()
-    }
-}
-
-/// One bonded term of the molecule: its parameters, and — when they were estimated
-/// rather than looked up — what that cost.
+/// The two doors, one per table.
 ///
-/// The parameters are in the library's convention whether they came from a row
-/// of the table or from parmchk2's search: that is the point of the convention, and
-/// it is why one struct serves all four arities. The provenance rides with them
-/// rather than being reconstructed afterwards — an estimate that does not say so
-/// is not auditable.
-struct Bonded {
-    params: Params,
-    estimate: Option<Provenance>,
+/// The variant is the class, never a flag, as MMFF's is
+/// ([`mmff`](crate::ff::typifier::mmff)).
+macro_rules! gaff_front_door {
+    (
+        $(#[$doc:meta])*
+        $name:ident, $set:expr, $file:literal
+    ) => {
+        $(#[$doc])*
+        #[derive(Debug)]
+        pub struct $name(GaffEngine);
+
+        impl $name {
+            #[doc = concat!("A typifier over `", $file, "` that refuses a molecule the table does not cover.")]
+            ///
+            /// The library it reads is shared, so construction is free.
+            pub fn new() -> Self {
+                Self(GaffEngine::new($set))
+            }
+
+            /// Set what is done with a bonded term the table lacks: any
+            /// [`MissingPolicy`], or a
+            /// [`Parmchk`](crate::ff::typifier::Parmchk) or
+            /// [`Analogy`](crate::ff::typifier::Analogy) as they are.
+            ///
+            /// # Errors
+            ///
+            /// [`TypingError::Malformed`] for an
+            /// [`Analogy`](crate::ff::typifier::Analogy) that borrows a row the
+            /// table does not have, or names an atom type it does not declare.
+            pub fn with_missing(self, missing: impl Into<MissingPolicy>) -> Result<Self, TypingError> {
+                Ok(Self(self.0.with_missing(missing.into())?))
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+
+        impl Typifier for $name {
+            /// Match the bonded terms of a molecule whose atoms carry GAFF types.
+            ///
+            /// Angles and dihedrals are regenerated from the bond graph onto
+            /// `graph`; impropers are rebuilt as tleap builds them, in AMBER's
+            /// central-atom-third order. Atom order and bond order are read as
+            /// antechamber reads a mol2 file's: they decide tleap's atom order
+            /// and parmchk2's estimates, as they do in AmberTools.
+            ///
+            /// Atoms get `type` as a type under `atom/full` with the table's
+            /// `mass`; every bond, angle, dihedral and improper gets `type` as
+            /// a type under `bond/harmonic`, `angle/harmonic`,
+            /// `dihedral/periodic` or `improper/periodic`. A bond, angle or
+            /// dihedral is named by its atom types in
+            /// [`TypeName::orient`](molrs::core::TypeName::orient)'s
+            /// orientation (`c3-c3-oh-ho`, however the covering `.dat` row is
+            /// written). A proper is stored in that same atom order, and its
+            /// phase is the phase of that order: the covering row's, negated
+            /// when the row is written the other way; a half-turn stays `180`.
+            /// An improper is named by its types in AMBER's order; a dihedral's
+            /// cosine terms are numbered by periodicity, then phase, then `k`.
+            ///
+            /// An estimated term has the same name, its params carry the
+            /// provenance keys ([`Provenance`](crate::ff::typifier::Provenance)),
+            /// and parmchk2's numbers are the frcmod's, at the precision it
+            /// prints them. These are the names and numbers the prmtop reader
+            /// gives a prmtop tleap built for the molecule, so the two force
+            /// fields merge ([`ForceField::merge`]). Styles: every library
+            /// style, in library order; `lj/cut` states `mixing = arithmetic`.
+            /// Pairs: the library's `lj/cut` rows of the atom types used.
+            ///
+            /// # The bond `type` is the force field's
+            ///
+            /// Perception keeps its answer in its own
+            /// [`BCC_BOND_TYPE`](molrs::core::keys::BCC_BOND_TYPE) prop, so the
+            /// bond's [`keys::TYPE`] is free for the force-field type *name*
+            /// (`c3-hc`), which `to_frame` writes to the `bonds` block's `type`
+            /// column and every bonded kernel resolves its parameters by.
+            ///
+            /// # Errors
+            ///
+            /// An atom that carries no [`keys::TYPE`]; an atom type the table
+            /// does not declare or gives no Lennard-Jones row; a bonded term
+            /// the [`MissingPolicy`] refuses, listing **every** such term; a
+            /// graph that cannot be walked.
+            fn assign(&self, graph: &mut Atomistic) -> Result<TypeAssignment, TypingError> {
+                Ok(self.0.match_terms(graph)?)
+            }
+
+            /// The candidate library: every row of the table (wildcards
+            /// included) in molrs's units, the `atom/full`, `pair/lj/cut`,
+            /// `pair/coul/cut`, `bond/harmonic`, `angle/harmonic`,
+            /// `dihedral/periodic` and `improper/periodic` styles, and AMBER's
+            /// special_bonds. Built once per table.
+            fn source_forcefield(&self) -> &ForceField {
+                self.0.set.forcefield()
+            }
+        }
+    };
 }
 
-impl Bonded {
-    fn matched(params: Params) -> Self {
-        Self {
-            params,
-            estimate: None,
-        }
-    }
-
-    /// A term parmchk2 estimated: its [`BondedTerm::endpoints`], `params`
-    /// and the provenance.
-    fn estimated(term: &BondedTerm, params: Params, provenance: Provenance) -> (Vec<String>, Self) {
-        (
-            term.endpoints().into_iter().map(str::to_owned).collect(),
-            Self {
-                params,
-                estimate: Some(provenance),
-            },
-        )
-    }
-
-    /// The annotations of one term: `type` → the term's type under `style`,
-    /// on its endpoints and named by their [`TypeName::join`], with the
-    /// provenance keys written into its params when it was estimated. Nothing
-    /// for an unresolved term (a miss, which fails the match).
+gaff_front_door! {
+    /// The GAFF typifier: matches a molecule whose atoms already carry GAFF atom
+    /// types against `gaff.dat` (GAFF 1.81).
     ///
-    /// The name is the endpoints' alone, estimated or not: an estimate says
-    /// so in its params, never in its name, so a term has the name every
-    /// other source of the force field gives it (a prmtop of the same
-    /// molecule names `f-c3-sy` `f-c3-sy`). Where a later molecule estimates
-    /// a name differently, the output names that one `<name>@<n>`
-    /// ([`TypeAssignment::apply_to`]).
-    fn annotation(
-        style: &str,
-        resolved: Option<(Vec<String>, Self)>,
-    ) -> Result<Vec<(String, Annotation)>, GaffError> {
-        let Some((endpoints, term)) = resolved else {
-            return Ok(Vec::new());
-        };
-        let ends: Vec<&str> = endpoints.iter().map(String::as_str).collect();
-        let name = TypeName::join(&ends).map_err(malformed)?;
-        let Bonded {
-            mut params,
-            estimate,
-        } = term;
-        if let Some(provenance) = &estimate {
-            provenance.apply_to(&mut params);
+    /// The atom types are what [`AtdTypifier`](crate::ff::typifier::AtdTypifier)
+    /// with [`AtdParameterSet::Gff`](crate::ff::typifier::AtdParameterSet::Gff)
+    /// assigns, or labels written by any other means; typing atoms is not this
+    /// typifier's job. Run it through [`Typing`](crate::ff::typifier::Typing); its
+    /// output holds the types the molecules typed so far assigned, under the AMBER
+    /// 1-4 weights its library declares.
+    ///
+    /// # Example
+    ///
+    /// Methane, end to end — perceive + type atoms, match terms, evaluate:
+    ///
+    /// ```
+    /// use molrs::core::Atomistic;
+    /// use molrs::ff::compile::PotentialCompiler;
+    /// use molrs::ff::typifier::Typing;
+    /// use molrs::ff::typifier::{AtdParameterSet, AtdTypifier};
+    /// use molrs::ff::typifier::GaffTypifier;
+    /// use molrs::core::{Element, PropValue, keys};
+    /// use molrs::props;
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut mol = Atomistic::new();
+    /// let c = mol.add_atom(props! {
+    ///     keys::ATOMIC_NUMBER => Element::C,
+    ///     keys::X => 0.000,
+    ///     keys::Y => 0.000,
+    ///     keys::Z => 0.000,
+    /// })?;
+    /// for (x, y, z) in [
+    ///     (0.629, 0.629, 0.629),
+    ///     (-0.629, -0.629, 0.629),
+    ///     (-0.629, 0.629, -0.629),
+    ///     (0.629, -0.629, -0.629),
+    /// ] {
+    ///     let h = mol.add_atom(props! {
+    ///         keys::ATOMIC_NUMBER => Element::H,
+    ///         keys::X => x,
+    ///         keys::Y => y,
+    ///         keys::Z => z,
+    ///     })?;
+    ///     mol.add_bond(c, h, props! {})?;
+    /// }
+    ///
+    /// // ATD types the atoms (perceiving the BCC bond types on the way through) …
+    /// let labelled = Typing::new(AtdTypifier::new(AtdParameterSet::Gff)).typify(&mol)?;
+    /// // … and GAFF matches the bonded terms of the labelled molecule.
+    /// let mut gaff = Typing::new(GaffTypifier::new());
+    /// let typed = gaff.typify(&labelled)?;
+    /// let ff = gaff.forcefield();
+    ///
+    /// // Every bond's `type` is now the force field's NAME, not a perceived integer.
+    /// let name = PropValue::Str("c3-hc".to_owned());
+    /// for (_, bond) in typed.bonds() {
+    ///     assert_eq!(bond.props.get(keys::TYPE), Some(&name));
+    /// }
+    ///
+    /// // Typing generated the angles, dihedrals and special pairs with the types.
+    /// let frame = typed.to_frame()?;
+    /// assert!(frame.get("pairs").is_some());
+    /// let potentials = PotentialCompiler::new(ff).compile(&frame)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Terms the table lacks
+    ///
+    /// A term takes the row of its own atom types, in either orientation, or else
+    /// the wildcard row that covers it (`X-c3-c3-X`). What neither covers is
+    /// missing, and [`with_missing`](Self::with_missing) says what is done with it.
+    /// By default the molecule is refused and every missing term is named. With
+    /// [`Parmchk`](crate::ff::typifier::Parmchk) the terms are estimated, and the
+    /// result is what `antechamber` + `parmchk2` + `tleap` would build.
+    ///
+    /// An improper is missing where `PARMCHK.DAT` flags the central atom as planar
+    /// and tleap would find no row for it. Elsewhere an improper exists where tleap
+    /// finds a row, and nowhere else.
+    ///
+    /// The two answers differ on a few terms a wildcard row covers, because
+    /// parmchk2 looks for a closer row first: an ester's `c3-o-c-os` improper is
+    /// `X-X-c-o` (10.5 kcal/mol) from the table alone, and `c3-o-c-oh` (1.1) from
+    /// parmchk2.
+    ///
+    /// # Units
+    ///
+    /// The table holds what `gaff.dat` says; the kernels want molrs's convention,
+    /// which is LAMMPS's and, for every bonded term, AMBER's own: un-halved `K`,
+    /// degrees. The candidate library ([`Typifier::source_forcefield`]) is the boundary
+    /// between the two, and the only place a value changes:
+    ///
+    /// | upstream | molrs |
+    /// |---|---|
+    /// | `E = K(r−r₀)²` | `bond harmonic`, `k = K` |
+    /// | `E = K(θ−θ₀)²`, θ₀ in degrees | `angle harmonic`, `k = K`, `theta0` in degrees |
+    /// | phases in degrees | degrees |
+    /// | one `PK` shared by `IDIVF` torsions | one `k` per torsion: `k = PK/IDIVF` |
+    /// | R\*, half the LJ minimum separation | σ = 2·R\*/2^(1/6) |
+    /// | an improper in AMBER's atom order, centre third | the same order (see [`improper::Periodic`](crate::ff::potential::improper::Periodic)) |
+    GaffTypifier, GaffSet::Gaff, "gaff.dat"
+}
+
+gaff_front_door! {
+    /// The GAFF 2 typifier: `gaff2.dat`, for the atom types
+    /// [`AtdParameterSet::Gff2`](crate::ff::typifier::AtdParameterSet::Gff2)
+    /// assigns.
+    ///
+    /// Everything but the table is as in [`GaffTypifier`]. The two tables do
+    /// not share their atom types: `gaff2.dat` declares some (`cs`, `sq`, …)
+    /// that `gaff.dat` has no row for at all.
+    ///
+    /// ```
+    /// use molrs::ff::typifier::{Gaff2Typifier, Parmchk, Typifier};
+    ///
+    /// let typifier = Gaff2Typifier::new().with_missing(Parmchk::new()).unwrap();
+    /// assert_eq!(typifier.source_forcefield().name, "gaff2");
+    /// ```
+    Gaff2Typifier, GaffSet::Gaff2, "gaff2.dat"
+}
+
+/// The atoms of `graph` in order, and each one's neighbours in bond order.
+fn neighbours_of(graph: &Atomistic) -> (Vec<NodeId>, Vec<Vec<NodeId>>) {
+    let order: Vec<NodeId> = graph.atoms().map(|(id, _)| id).collect();
+    let neighbours = order
+        .iter()
+        .map(|&atom| {
+            graph
+                .neighbors(atom, NeighborKinds::BONDS)
+                .map(|(n, _)| n)
+                .collect()
+        })
+        .collect();
+    (order, neighbours)
+}
+
+/// How the table answers one bonded term.
+#[derive(Debug, Clone)]
+enum Answer {
+    /// The row of the term's own types.
+    Row(Estimate),
+    /// No such row: the term's place among the gaps, and the type a wildcard
+    /// row gives it.
+    Gap {
+        at: usize,
+        wildcard: Option<Estimate>,
+    },
+}
+
+/// The terms of a molecule with no row of their own types, each once.
+#[derive(Default)]
+struct Gaps {
+    list: Vec<Gap>,
+}
+
+impl Gaps {
+    fn answer(&mut self, term: BondedTerm, wildcard: Option<Estimate>) -> Answer {
+        self.list.push(Gap {
+            term,
+            wildcard: wildcard.is_some(),
+        });
+        Answer::Gap {
+            at: self.list.len() - 1,
+            wildcard,
         }
-        Ok(vec![(
-            keys::TYPE.to_owned(),
-            Annotation::Type {
-                style: style.to_owned(),
-                name: name.to_string(),
-                endpoints,
-                params,
-            },
-        )])
     }
 }
 
-/// A proper term's endpoints in the orientation its type is stored in
-/// ([`BondedTerm::endpoints`]: [`TypeName::orient`]'s), whichever way the
-/// `.dat` row that covers it is written (`ho-oh-c3-c3` is `c3-c3-oh-ho`).
-fn oriented(term: BondedTerm) -> Vec<String> {
-    term.endpoints().into_iter().map(str::to_owned).collect()
+/// The answer for every term of a block, in block order. Terms of the same
+/// types, read either way, share one.
+fn resolve_block(
+    terms: impl Iterator<Item = Relation>,
+    names: &HashMap<NodeId, &'static str>,
+    mut answer: impl FnMut(&[&'static str]) -> Answer,
+) -> Vec<Answer> {
+    let mut known: HashMap<Vec<&'static str>, Answer> = HashMap::new();
+    terms
+        .map(|term| {
+            let types: Vec<&'static str> = term.nodes.iter().map(|id| names[id]).collect();
+            let types = TypeName::orient(&types);
+            match known.get(&types) {
+                Some(found) => found.clone(),
+                None => {
+                    let found = answer(&types);
+                    known.insert(types, found.clone());
+                    found
+                }
+            }
+        })
+        .collect()
+}
+
+/// The annotations of one term: `type`, or nothing for a term left without one.
+fn annotations(bonded: Option<Estimate>) -> Result<Annotations, GaffError> {
+    bonded
+        .map(|bonded| {
+            Ok((
+                keys::TYPE.to_owned(),
+                bonded.annotation().map_err(malformed)?,
+            ))
+        })
+        .into_iter()
+        .collect()
 }
 
 /// Store each proper in the orientation its type name uses
@@ -984,66 +905,23 @@ fn store_propers_in_type_order(
     Ok(())
 }
 
-/// Rebuild the impropers of `graph` as AmberTools would (see [`improper`]) and
-/// resolve each one, by id.
-///
-/// Every improper is named by its four types in AMBER's order, centre third;
-/// one parmchk2 estimated (by analogy, or its default) carries the
-/// provenance keys and the frcmod's precision.
-fn add_impropers(
-    graph: &mut Atomistic,
-    index: &TableIndex,
-    type_of: &HashMap<NodeId, ParmType>,
-) -> Result<HashMap<RelationId, (Vec<String>, Bonded)>, GaffError> {
-    // Rebuild from scratch: a pre-existing improper would survive with a label
-    // this force field never defines.
-    let existing: Vec<_> = graph.improper_ids().collect();
-    graph.del_impropers(&existing).map_err(malformed)?;
-    let names: HashMap<NodeId, &'static str> = type_of
-        .iter()
-        .map(|(&atom, &ty)| (atom, index.name_of(ty)))
-        .collect();
-    let mut terms = HashMap::new();
-    for term in improper::impropers(graph, index.table, &PARMCHK, &names) {
-        let [i, j, k, l] = term.atoms;
-        let id = graph
-            .add_improper(i, j, k, l, Props::new())
-            .map_err(malformed)?;
-        let params = match term.estimate {
-            Some(_) => as_frcmod(&term.params, &FRCMOD_IMPROPER),
-            None => term.params,
-        };
-        let bonded = Bonded {
-            params,
-            estimate: term.estimate,
-        };
-        terms.insert(id, (term.types.to_vec(), bonded));
-    }
-    Ok(terms)
+/// One improper as the graph takes it: named by its four types in AMBER's
+/// order, centre third.
+fn improper_annotation(
+    term: improper::ImproperTerm,
+) -> Result<([NodeId; 4], Annotation), GaffError> {
+    let bonded = Estimate {
+        style: "periodic".to_owned(),
+        ends: term.types.to_vec(),
+        params: term.params,
+        provenance: term.estimate,
+    };
+    Ok((term.atoms, bonded.annotation().map_err(malformed)?))
 }
 
 fn malformed(e: impl std::fmt::Display) -> GaffError {
     GaffError::Malformed {
         detail: e.to_string(),
-    }
-}
-
-/// The missing terms of one molecule, deduplicated and kept in first-seen order.
-#[derive(Default)]
-struct Misses {
-    seen: BTreeSet<MissingTerm>,
-    terms: Vec<MissingTerm>,
-}
-
-impl Misses {
-    fn note(&mut self, term: MissingTerm) {
-        if self.seen.insert(term.clone()) {
-            self.terms.push(term);
-        }
-    }
-
-    fn into_terms(self) -> Vec<MissingTerm> {
-        self.terms
     }
 }
 
@@ -1062,20 +940,29 @@ struct TableIndex {
     table: ParmTable,
     /// Atom-type name -> its index. The only string keying in the whole path.
     names: HashMap<&'static str, ParmType>,
-    nonbonded: HashMap<ParmType, &'static ParmNonbondedRow>,
+    /// The types with a `NONBON` row.
+    nonbonded: HashSet<ParmType>,
     bonds: HashMap<[ParmType; 2], &'static ParmBondRow>,
     angles: HashMap<[ParmType; 3], &'static ParmAngleRow>,
     /// Every cosine term of a quartet, in file order.
     dihedrals: HashMap<[ParmType; 4], Vec<&'static ParmDihedralRow>>,
+    /// The first row of each wildcard torsion `X-j-k-X`, by its inner pair.
+    wildcards: HashMap<[ParmType; 2], usize>,
 }
 
 impl TableIndex {
     fn new(table: ParmTable) -> Self {
         let mut dihedrals: HashMap<[ParmType; 4], Vec<&'static ParmDihedralRow>> = HashMap::new();
-        for row in table.dihedrals {
-            // A wildcard row is the fallback matcher's business, not this one's.
-            if let (Some(i), Some(j), Some(k), Some(l)) = (row.i, row.j, row.k, row.l) {
-                dihedrals.entry([i, j, k, l]).or_default().push(row);
+        let mut wildcards = HashMap::new();
+        for (at, row) in table.dihedrals.iter().enumerate() {
+            match (row.i, row.j, row.k, row.l) {
+                (Some(i), Some(j), Some(k), Some(l)) => {
+                    dihedrals.entry([i, j, k, l]).or_default().push(row);
+                }
+                (None, Some(j), Some(k), None) => {
+                    wildcards.entry([j, k]).or_insert(at);
+                }
+                _ => {}
             }
         }
 
@@ -1087,10 +974,11 @@ impl TableIndex {
                 .enumerate()
                 .map(|(idx, row)| (row.atom_type, ParmType(idx as u8)))
                 .collect(),
-            nonbonded: table.nonbonded.iter().map(|r| (r.atom_type, r)).collect(),
+            nonbonded: table.nonbonded.iter().map(|r| r.atom_type).collect(),
             bonds: table.bonds.iter().map(|r| ([r.i, r.j], r)).collect(),
             angles: table.angles.iter().map(|r| ([r.i, r.j, r.k], r)).collect(),
             dihedrals,
+            wildcards,
         }
     }
 
@@ -1131,34 +1019,70 @@ impl TableIndex {
         self.table.name_of(ty)
     }
 
-    /// The type names of a term, for a [`MissingTerm`] or a [`BondedTerm`].
-    fn names<const N: usize>(&self, types: [ParmType; N]) -> [String; N] {
-        types.map(|ty| self.name_of(ty).to_owned())
+    /// The bond type of the atom types `t`, as the table answers it.
+    fn bond_type(&self, t: &[&'static str], gaps: &mut Gaps) -> Answer {
+        let [i, j] = self.types(t);
+        let row = self.bonds.get(&[i, j]).or_else(|| self.bonds.get(&[j, i]));
+        match row {
+            Some(row) => Answer::Row(from_row("harmonic", t, bond_params(row))),
+            None => gaps.answer(BondedTerm::proper(t), None),
+        }
     }
 
-    fn nonbonded(&self, ty: ParmType) -> Option<&'static ParmNonbondedRow> {
-        self.nonbonded.get(&ty).copied()
-    }
-
-    fn bond(&self, i: ParmType, j: ParmType) -> Option<&'static ParmBondRow> {
-        self.bonds
-            .get(&[i, j])
-            .or_else(|| self.bonds.get(&[j, i]))
-            .copied()
-    }
-
-    fn angle(&self, i: ParmType, j: ParmType, k: ParmType) -> Option<&'static ParmAngleRow> {
-        self.angles
+    /// The angle type of the atom types `t`, vertex in the middle.
+    fn angle_type(&self, t: &[&'static str], gaps: &mut Gaps) -> Answer {
+        let [i, j, k] = self.types(t);
+        let row = self
+            .angles
             .get(&[i, j, k])
-            .or_else(|| self.angles.get(&[k, j, i]))
-            .copied()
+            .or_else(|| self.angles.get(&[k, j, i]));
+        match row {
+            Some(row) => Answer::Row(from_row("harmonic", t, angle_params(row))),
+            None => gaps.answer(BondedTerm::proper(t), None),
+        }
     }
 
-    fn dihedral(&self, [i, j, k, l]: [ParmType; 4]) -> Option<&[&'static ParmDihedralRow]> {
-        self.dihedrals
+    /// The dihedral type of the atom types `t`: the row of all four, or the
+    /// wildcard row of the inner pair, either with its phases those of `t`.
+    fn dihedral_type(&self, t: &[&'static str], gaps: &mut Gaps) -> Answer {
+        let [i, j, k, l] = self.types(t);
+        let from_rows = |rows: &[&ParmDihedralRow]| {
+            let authored = [&rows[0].i, &rows[0].j, &rows[0].k, &rows[0].l]
+                .map(|slot| slot_name(&self.table, slot));
+            from_row("periodic", t, dihedral_params_for(rows, &authored, t))
+        };
+        let own = self
+            .dihedrals
             .get(&[i, j, k, l])
-            .or_else(|| self.dihedrals.get(&[l, k, j, i]))
-            .map(Vec::as_slice)
+            .or_else(|| self.dihedrals.get(&[l, k, j, i]));
+        if let Some(rows) = own {
+            return Answer::Row(from_rows(rows));
+        }
+        let wildcard = self
+            .wildcards
+            .get(&[j, k])
+            .or_else(|| self.wildcards.get(&[k, j]))
+            .map(|&first| from_rows(&torsion::chain(self.table, first)));
+        gaps.answer(BondedTerm::proper(t), wildcard)
+    }
+
+    /// The table's indices of `N` atom types it declares.
+    fn types<const N: usize>(&self, names: &[&'static str]) -> [ParmType; N] {
+        std::array::from_fn(|n| self.names[names[n]])
+    }
+}
+
+/// The type a table row gives the atom types `ends`.
+fn from_row<K: Into<String>>(
+    style: &str,
+    ends: &[&'static str],
+    params: impl IntoIterator<Item = (K, f64)>,
+) -> Estimate {
+    Estimate {
+        style: style.to_owned(),
+        ends: ends.iter().map(|&e| e.to_owned()).collect(),
+        params: Params::from_iter(params),
+        provenance: None,
     }
 }
 
@@ -1173,16 +1097,17 @@ mod tests {
     use crate::props;
     use molrs::core::Element;
     use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
 
     use molrs::core::Atomistic;
     use molrs::core::keys;
 
     use super::{
-        GaffParameterSet, GaffTypifier, angle_params, bond_params, try_candidate_forcefield,
+        Gaff2Typifier, GaffSet, GaffTypifier, angle_params, bond_params, try_candidate_forcefield,
     };
     use crate::ff::forcefield::ForceField;
     use crate::ff::ir::SpecialBonds;
-    use crate::ff::typifier::Typing;
+    use crate::ff::typifier::{Analogy, MissingPolicy, Parmchk, Typifier, Typing};
 
     // -- fixtures ----------------------------------------------------------------
 
@@ -1240,6 +1165,11 @@ mod tests {
         mol
     }
 
+    /// GAFF with parmchk2's estimates.
+    fn gaff_parmchk() -> Typing<GaffTypifier> {
+        Typing::new(GaffTypifier::new().with_missing(Parmchk::new()).unwrap())
+    }
+
     /// Per `(category, style)` of `ff`, the set of type names it defines;
     /// styles holding no type are left out.
     fn output_names(ff: &ForceField) -> BTreeMap<(String, String), BTreeSet<String>> {
@@ -1270,7 +1200,7 @@ mod tests {
     /// under, and nothing else.
     #[test]
     fn gaff_typing_hand_stamped_methane_outputs_exactly_its_types() {
-        let mut typing = Typing::new(GaffTypifier::new(GaffParameterSet::Gaff));
+        let mut typing = Typing::new(GaffTypifier::new());
         typing
             .typify(&methane([Some("hc"); 4]))
             .expect("hand-stamped methane is fully covered by gaff.dat");
@@ -1289,7 +1219,7 @@ mod tests {
     /// carries none cannot be matched and is an error, not a guess.
     #[test]
     fn gaff_typing_an_atom_without_a_type_is_an_error() {
-        let mut typing = Typing::new(GaffTypifier::new(GaffParameterSet::Gaff));
+        let mut typing = Typing::new(GaffTypifier::new());
         let result = typing.typify(&methane([Some("hc"), Some("hc"), Some("hc"), None]));
         assert!(
             result.is_err(),
@@ -1302,7 +1232,7 @@ mod tests {
     /// fresh `Typing` seeds from it carries them before any molecule is typed.
     #[test]
     fn gaff_typing_output_declares_the_amber_special_bonds() {
-        let typing = Typing::new(GaffTypifier::new(GaffParameterSet::Gaff));
+        let typing = Typing::new(GaffTypifier::new());
         let amber = SpecialBonds {
             lj: [0.0, 0.0, 0.5],
             coul: [0.0, 0.0, 1.0 / 1.2],
@@ -1313,7 +1243,7 @@ mod tests {
     /// GAFF's pair styles are at AMBER's conventional 10 Å.
     #[test]
     fn gaff_declares_the_amber_cutoff() {
-        let gaff = GaffTypifier::new(GaffParameterSet::Gaff2);
+        let gaff = Gaff2Typifier::new();
         for name in ["lj/cut", "coul/cut"] {
             let style = crate::ff::typifier::Typifier::source_forcefield(&gaff)
                 .get_style("pair", name)
@@ -1329,7 +1259,7 @@ mod tests {
     /// are reported together, not just the first.
     #[test]
     fn gaff_typing_a_table_miss_lists_every_missing_term() {
-        let mut typing = Typing::new(GaffTypifier::new(GaffParameterSet::Gaff2));
+        let mut typing = Typing::new(Gaff2Typifier::new());
         let err = typing
             .typify(&water())
             .expect_err("gaff2.dat has no NONBON row for ow or hw")
@@ -1347,12 +1277,12 @@ mod tests {
     /// length, `ATTN, need revision`. molrs reports it missing instead.
     #[test]
     fn a_bond_parmchk2_cannot_estimate_is_missing() {
-        let mut typing = Typing::new(GaffTypifier::new(GaffParameterSet::Gaff));
+        let mut typing = gaff_parmchk();
         let err = typing
             .typify(&diatomic(("H", "hc"), ("Br", "br")))
             .expect_err("parmchk2 has no analog for hc-br")
             .to_string();
-        assert!(err.contains("BOND hc-br"), "{err}");
+        assert!(err.contains("BOND br-hc"), "{err}");
     }
 
     /// Caffeine under GAFF (antechamber's types, its bond order): parmchk2
@@ -1416,7 +1346,7 @@ mod tests {
                 (13, 23),
             ],
         );
-        let mut typing = Typing::new(GaffTypifier::new(GaffParameterSet::Gaff));
+        let mut typing = gaff_parmchk();
         typing.typify(&caffeine).expect("caffeine types");
         let angles = params_of(typing.forcefield(), "angle");
         let estimated: Vec<_> = angles
@@ -1451,7 +1381,7 @@ mod tests {
     /// drawn from it reach every consumer in one convention.
     #[test]
     fn bond_params_keep_ambers_force_constant() {
-        let row = &GaffParameterSet::Gaff.table().bonds[0];
+        let row = &GaffSet::Gaff.table().bonds[0];
         let params = bond_params(row);
         assert_eq!(params[0].0, "k", "the canonical key is `k`, not `k0`");
         assert_eq!(params[0].1, row.force_constant);
@@ -1463,7 +1393,7 @@ mod tests {
     /// result and names this test.
     #[test]
     fn candidate_forcefield_defines_without_conflict() {
-        for set in [GaffParameterSet::Gaff, GaffParameterSet::Gaff2] {
+        for set in [GaffSet::Gaff, GaffSet::Gaff2] {
             assert_eq!(
                 try_candidate_forcefield(set.table()).err(),
                 None,
@@ -1475,7 +1405,7 @@ mod tests {
 
     #[test]
     fn angle_params_keep_the_constant_and_the_degrees() {
-        let row = &GaffParameterSet::Gaff.table().angles[0];
+        let row = &GaffSet::Gaff.table().angles[0];
         let params = angle_params(row);
         assert_eq!(params[0].0, "k");
         assert_eq!(params[0].1, row.force_constant);
@@ -1511,14 +1441,8 @@ mod tests {
             .collect()
     }
 
-    /// Ethylene's two sp2 carbons: parmchk2 (AmberTools 26.1) writes
-    /// `c2-ha-c2-ha 1.1 Same as X -X -ca-ha, penalty score= 47.1` under GAFF and
-    /// `c2-ha-c2-ha 10.5 Same as X -X -cc-X , penalty score= 40.3` under GAFF2,
-    /// whose 2.2.30 table added the `X -X -cc-X` row; tleap gives each carbon
-    /// that improper.
-    #[test]
-    fn ethylene_impropers_are_parmchk2s_estimates() {
-        let ethylene = molecule(
+    fn ethylene() -> Atomistic {
+        molecule(
             &[
                 ("C", "c2"),
                 ("C", "c2"),
@@ -1528,23 +1452,35 @@ mod tests {
                 ("H", "ha"),
             ],
             &[(0, 1), (0, 2), (0, 3), (1, 4), (1, 5)],
-        );
-        for (set, k, analog, penalty) in [
-            (GaffParameterSet::Gaff, 1.1, "X-X-ca-ha", 47.1),
-            (GaffParameterSet::Gaff2, 10.5, "X-X-cc-X", 40.3),
+        )
+    }
+
+    /// Ethylene's two sp2 carbons: parmchk2 (AmberTools 26.1) writes
+    /// `c2-ha-c2-ha 1.1 Same as X -X -ca-ha, penalty score= 47.1` under GAFF and
+    /// `c2-ha-c2-ha 10.5 Same as X -X -cc-X , penalty score= 40.3` under GAFF2,
+    /// whose 2.2.30 table added the `X -X -cc-X` row; tleap gives each carbon
+    /// that improper.
+    #[test]
+    fn ethylene_impropers_are_parmchk2s_estimates() {
+        let gaff = GaffTypifier::new().with_missing(Parmchk::new()).unwrap();
+        let gaff2 = Gaff2Typifier::new().with_missing(Parmchk::new()).unwrap();
+        for (typifier, k, analog, penalty) in [
+            (
+                Arc::new(gaff) as Arc<dyn Typifier + Send + Sync>,
+                1.1,
+                "X-X-ca-ha",
+                47.1,
+            ),
+            (Arc::new(gaff2), 10.5, "X-X-cc-X", 40.3),
         ] {
-            let mut typing = Typing::new(GaffTypifier::new(set));
-            let typed = typing.typify(&ethylene).expect("ethylene types");
-            assert_eq!(typed.impropers().count(), 2, "{}", set.name());
+            let mut typing = Typing::new(typifier);
+            let typed = typing.typify(&ethylene()).expect("ethylene types");
+            let set = &typing.forcefield().name;
+            assert_eq!(typed.impropers().count(), 2, "{set}");
             let impropers = params_of(typing.forcefield(), "improper");
-            assert_eq!(impropers.len(), 1, "{}: {impropers:?}", set.name());
+            assert_eq!(impropers.len(), 1, "{set}: {impropers:?}");
             let params = impropers.values().next().unwrap();
-            assert_eq!(
-                params.get("k").and_then(|v| v.as_num()),
-                Some(k),
-                "{}",
-                set.name()
-            );
+            assert_eq!(params.get("k").and_then(|v| v.as_num()), Some(k), "{set}");
             assert_eq!(
                 params.get("estimate_analog").and_then(|v| v.as_text()),
                 Some(analog)
@@ -1553,7 +1489,7 @@ mod tests {
                 .get("estimate_penalty")
                 .and_then(|v| v.as_num())
                 .unwrap();
-            assert!((got - penalty).abs() < 1e-9, "{}: {got}", set.name());
+            assert!((got - penalty).abs() < 1e-9, "{set}: {got}");
         }
     }
 
@@ -1573,7 +1509,7 @@ mod tests {
             &[(0, 1), (1, 2), (2, 3)],
         );
         for mol in [reversed, forward] {
-            let mut typing = Typing::new(GaffTypifier::new(GaffParameterSet::Gaff));
+            let mut typing = Typing::new(GaffTypifier::new());
             let typed = typing
                 .typify(&mol)
                 .expect("ho-oh-c3-c3 is a gaff.dat torsion");
@@ -1630,12 +1566,8 @@ mod tests {
         );
     }
 
-    /// Guanidinium: parmchk2 writes `nh-cz-nh-hn 4 2.700 180.000 2.000 same as
-    /// X -c2-nh-X , penalty score=462.5` — `cz` stands in for the `c2` of a
-    /// wildcard row through `cz`'s own `CORR c2` line.
-    #[test]
-    fn guanidinium_torsion_is_parmchk2s_corresponding_wildcard_row() {
-        let guanidinium = molecule(
+    fn guanidinium() -> Atomistic {
+        molecule(
             &[
                 ("C", "cz"),
                 ("N", "nh"),
@@ -1659,9 +1591,16 @@ mod tests {
                 (3, 8),
                 (3, 9),
             ],
-        );
-        let mut typing = Typing::new(GaffTypifier::new(GaffParameterSet::Gaff));
-        typing.typify(&guanidinium).expect("guanidinium types");
+        )
+    }
+
+    /// Guanidinium: parmchk2 writes `nh-cz-nh-hn 4 2.700 180.000 2.000 same as
+    /// X -c2-nh-X , penalty score=462.5` — `cz` stands in for the `c2` of a
+    /// wildcard row through `cz`'s own `CORR c2` line.
+    #[test]
+    fn guanidinium_torsion_is_parmchk2s_corresponding_wildcard_row() {
+        let mut typing = gaff_parmchk();
+        typing.typify(&guanidinium()).expect("guanidinium types");
         let dihedrals = params_of(typing.forcefield(), "dihedral");
         let estimated: Vec<_> = dihedrals
             .iter()
@@ -1684,5 +1623,127 @@ mod tests {
             Some(2.0)
         );
         assert_eq!(params.get("phase1").and_then(|v| v.as_num()), Some(180.0));
+    }
+
+    // -- what is done with a missing term ---------------------------------------
+
+    /// `gaff.dat` alone lacks two things of guanidinium: the `cz-nh` torsion and
+    /// the impropers at its planar atoms. All are named, none is guessed.
+    #[test]
+    fn missing_terms_are_all_named_and_none_is_estimated_by_default() {
+        let error = Typing::new(GaffTypifier::new())
+            .typify(&guanidinium())
+            .unwrap_err()
+            .to_string();
+        for term in [
+            "DIHE hn-nh-cz-nh",
+            "IMPROPER nh-nh-cz-nh",
+            "IMPROPER cz-hn-nh-hn",
+        ] {
+            assert!(error.contains(term), "{term}: {error}");
+        }
+    }
+
+    /// The torsion's penalty is 462.5, the impropers' lower: a limit of 462.5
+    /// accepts the molecule, one just below refuses the torsion only, naming
+    /// what it cost and what it was copied from.
+    #[test]
+    fn max_penalty_refuses_what_is_above_it() {
+        let typify = |limit: f64| {
+            let parmchk = Parmchk::with_max_penalty(limit).unwrap();
+            Typing::new(GaffTypifier::new().with_missing(parmchk).unwrap()).typify(&guanidinium())
+        };
+        assert!(typify(462.5).is_ok());
+        let error = typify(462.4).unwrap_err().to_string();
+        for part in ["DIHE hn-nh-cz-nh", "462.5", "X-c2-nh-X"] {
+            assert!(error.contains(part), "{part}: {error}");
+        }
+        assert!(!error.contains("IMPROPER"), "{error}");
+        assert!(Parmchk::with_max_penalty(f64::NAN).is_err());
+        assert!(Parmchk::with_max_penalty(-1.0).is_err());
+    }
+
+    /// Benzene's torsions and impropers have only wildcard rows (`X-ca-ca-X`,
+    /// `X-X-ca-ha`). Those are parameters: the table covers the molecule, and
+    /// nothing is marked, with or without an estimator.
+    #[test]
+    fn a_wildcard_row_is_a_parameter() {
+        let ring = (0..6).map(|i| (i, (i + 1) % 6));
+        let bonds: Vec<_> = ring.chain((0..6).map(|i| (i, i + 6))).collect();
+        let benzene = molecule(&[[("C", "ca"); 6], [("H", "ha"); 6]].concat(), &bonds);
+        for mut typing in [Typing::new(GaffTypifier::new()), gaff_parmchk()] {
+            let typed = typing.typify(&benzene).unwrap();
+            assert_eq!(typed.impropers().count(), 6);
+            for (category, name, key, value) in [
+                ("dihedral", "ca-ca-ca-ca", "k1", 14.5 / 4.0),
+                ("improper", "ca-ca-ca-ha", "k", 1.1),
+            ] {
+                let params = params_of(typing.forcefield(), category);
+                assert_eq!(
+                    params[name].get(key).and_then(|v| v.as_num()),
+                    Some(value),
+                    "{name}"
+                );
+                assert!(params.values().all(|p| p.get("estimated").is_none()));
+            }
+        }
+    }
+
+    /// A skipped term has no type; the molecule is typed around it.
+    #[test]
+    fn a_skipped_term_has_no_type() {
+        let gaff = GaffTypifier::new()
+            .with_missing(MissingPolicy::Skip)
+            .unwrap();
+        let typed = Typing::new(gaff)
+            .typify(&diatomic(("H", "hc"), ("Br", "br")))
+            .unwrap();
+        assert!(
+            typed
+                .bonds()
+                .all(|(_, b)| b.props.get(keys::TYPE).is_none())
+        );
+        assert!(typed.atoms().all(|(_, a)| a.get_str(keys::TYPE).is_some()));
+    }
+
+    /// `gaff.dat` writes `c3-br` as `209.0 1.978`. Declared for `br-hc`, it is
+    /// that bond's row, marked, unscored, and under the bond's own name.
+    #[test]
+    fn a_declared_row_is_borrowed_whichever_way_it_is_written() {
+        let row = params_of(GaffTypifier::new().source_forcefield(), "bond")["br-c3"].clone();
+        for pair in [("br-hc", "c3-br"), ("hc-br", "br-c3")] {
+            let borrow = Analogy::new([pair]).unwrap();
+            let mut typing = Typing::new(GaffTypifier::new().with_missing(borrow).unwrap());
+            typing.typify(&diatomic(("H", "hc"), ("Br", "br"))).unwrap();
+            let bonds = params_of(typing.forcefield(), "bond");
+            let params = bonds.values().next().unwrap();
+            for key in ["k", "r0"] {
+                assert_eq!(params.get(key), row.get(key), "{pair:?} {key}");
+            }
+            assert_eq!(
+                params.get("estimate_analog").and_then(|v| v.as_text()),
+                Some("br-c3")
+            );
+            assert!(params.get("estimate_penalty").is_none());
+        }
+        let absent = Analogy::new([("hc-br", "hc-cl")]).unwrap();
+        assert!(GaffTypifier::new().with_missing(absent).is_err());
+    }
+
+    /// An improper borrows by its centre, third, and its peripherals in any
+    /// order.
+    #[test]
+    fn an_improper_borrows_an_improper_row() {
+        let borrow = Analogy::new([("ha-ha-c2-c2", "X-X-ca-ha")]).unwrap();
+        let mut typing = Typing::new(GaffTypifier::new().with_missing(borrow).unwrap());
+        let typed = typing.typify(&ethylene()).unwrap();
+        assert_eq!(typed.impropers().count(), 2);
+        let impropers = params_of(typing.forcefield(), "improper");
+        let params = impropers.values().next().unwrap();
+        assert_eq!(params.get("k").and_then(|v| v.as_num()), Some(1.1));
+        assert_eq!(
+            params.get("estimate_analog").and_then(|v| v.as_text()),
+            Some("X-X-ca-ha")
+        );
     }
 }

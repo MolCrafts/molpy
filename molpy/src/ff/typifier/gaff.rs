@@ -1,100 +1,113 @@
-//! Python binding for the GAFF / GAFF2 typifier (`molrs::ff::typifier::gaff`).
+//! Python binding for the GAFF and GAFF2 typifiers (`molrs::ff::typifier::gaff`).
 //!
-//! `GaffTypifier` matches the bonded terms of a molecule whose atoms already carry
-//! GAFF atom types — what `AtdTypifier(parameter_set="gaff")` / `"gaff2"` stamps —
-//! against the compiled `gaff.dat` / `gaff2.dat` table, estimating what the table
-//! does not cover the way `parmchk2` does. Typing atoms is the ATD typifier's job;
-//! the two compose, as in Rust:
+//! `GaffTypifier` and `Gaff2Typifier` match the bonded terms of a molecule whose
+//! atoms already carry GAFF atom types — what `AtdTypifier(parameter_set="gaff")` /
+//! `"gaff2"` stamps — against the compiled `gaff.dat` / `gaff2.dat` table. Typing
+//! atoms is the ATD typifier's job; the two compose, as in Rust:
 //!
 //! ```text
 //! labelled = AtdTypifier(parameter_set="gaff2").typify(mol)
-//! typed = GaffTypifier(parameter_set="gaff2").typify(labelled)
+//! typed = Gaff2Typifier(missing=Parmchk()).typify(labelled)
 //! ```
-//!
-//! The parameter set is named, never defaulted, and spelled like the ATD table
-//! that types for it (antechamber's `-at` flag): typing with one table and
-//! parameterising with the other is the category error the shared spelling makes
-//! visible.
 
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use molrs::ff::typifier::{GaffParameterSet, GaffTypifier};
+use molrs::ff::typifier::{Gaff2Typifier, GaffTypifier};
 
-use super::PyTypifier;
+use super::missing::PyMissing;
+use super::{PyTypifier, typing_err};
 
-/// GAFF / GAFF2 bonded-term typifier — ``molpy.ff.typifier.GaffTypifier``.
-///
-/// Matches a molecule whose atoms already carry GAFF atom types (``keys.TYPE``,
-/// as :class:`AtdTypifier` with the same ``parameter_set`` stamps them) against
-/// the AMBER ``gaff.dat`` / ``gaff2.dat`` table compiled into molrs. Angles and
-/// dihedrals are regenerated from the bond graph; impropers are built as
-/// tleap builds them, wherever tleap finds a row (or ``parmchk2`` an estimate,
-/// at the centres ``PARMCHK.DAT`` flags as planar) for a triple of an atom's
-/// neighbours, in the atom order tleap gives them (centre third). Every term
-/// is looked up first against the table's exact rows, then against its
-/// wildcard rows, then estimated as ``parmchk2`` estimates it; an estimated
-/// term's type carries the provenance
-/// params ``estimated``, ``estimate_penalty``, ``estimate_method`` and
-/// ``estimate_analog``. They price nothing: every engine writer passes them
-/// over (the frcmod writer as the row's comment) and ``ForceField.merge``
-/// ignores them.
-///
-/// The output (:meth:`forcefield`) holds the styles ``atom full``,
-/// ``pair lj/cut``, ``pair coul/cut`` (AMBER's Coulomb constant),
-/// ``bond harmonic``, ``angle harmonic``, ``dihedral periodic`` and
-/// ``improper periodic`` with AMBER's 1-4 weights (1/2 Lennard-Jones,
-/// 1/1.2 Coulomb), in the force-field IR's units. Charges are not a GAFF
-/// parameter: set ``atoms.charge`` with a charge model (:class:`BccModel`,
-/// :class:`GasteigerModel`) before pricing Coulomb.
-///
-/// Parameters
-/// ----------
-/// parameter_set : str
-///     ``"gaff"`` (GAFF 1.81, ``gaff.dat``) or ``"gaff2"`` (``gaff2.dat``).
-///     Required; it must name the table the atoms were typed with.
-///
-/// Raises
-/// ------
-/// ValueError
-///     If ``parameter_set`` names no set; from :meth:`typify`, when an atom has
-///     no type, a type the table does not declare, or a term neither the table
-///     nor the estimator covers (every such term is listed).
-///
-/// Examples
-/// --------
-/// >>> labelled = molpy.ff.typifier.AtdTypifier(parameter_set="gaff2").typify(mol)
-/// >>> gaff = molpy.ff.typifier.GaffTypifier(parameter_set="gaff2")
-/// >>> frame = gaff.typify(labelled).to_frame()
-/// >>> pots = molpy.ff.PotentialCompiler(gaff.forcefield()).compile(frame)
-#[pyclass(module = "molpy.ff.typifier", name = "GaffTypifier", extends = PyTypifier, subclass)]
-#[derive(Debug)]
-pub struct PyGaffTypifier {
-    parameter_set: GaffParameterSet,
+/// Bind one GAFF door.
+macro_rules! gaff_typifier {
+    (
+        $(#[$doc:meta])*
+        $py_ty:ident, $core:ty, $name:literal
+    ) => {
+        $(#[$doc])*
+        #[pyclass(module = "molpy.ff.typifier", name = $name, extends = PyTypifier, subclass)]
+        #[derive(Debug)]
+        pub struct $py_ty;
+
+        #[pymethods]
+        impl $py_ty {
+            #[new]
+            #[pyo3(
+                signature = (*, missing = PyMissing::default()),
+                text_signature = "(*, missing='error')"
+            )]
+            fn new(missing: PyMissing) -> PyResult<(Self, PyTypifier)> {
+                let typifier = <$core>::new().with_missing(missing.0).map_err(typing_err)?;
+                Ok((Self, PyTypifier::native(typifier)))
+            }
+
+            fn __repr__(&self) -> String {
+                concat!($name, "()").to_owned()
+            }
+        }
+    };
 }
 
-#[pymethods]
-impl PyGaffTypifier {
-    /// Bind the typifier to the table `parameter_set` names.
-    #[new]
-    #[pyo3(signature = (*, parameter_set))]
-    fn new(parameter_set: &str) -> PyResult<(Self, PyTypifier)> {
-        let parameter_set =
-            GaffParameterSet::from_name(parameter_set).map_err(PyValueError::new_err)?;
-        Ok((
-            Self { parameter_set },
-            PyTypifier::native(GaffTypifier::new(parameter_set)),
-        ))
-    }
+gaff_typifier! {
+    /// GAFF bonded-term typifier (``gaff.dat``, GAFF 1.81) —
+    /// ``molpy.ff.typifier.GaffTypifier``.
+    ///
+    /// Matches a molecule whose atoms already carry GAFF atom types
+    /// (``keys.TYPE``, as ``AtdTypifier(parameter_set="gaff")`` stamps them)
+    /// against the AMBER table compiled into molrs. Angles and dihedrals are
+    /// regenerated from the bond graph; impropers are built as tleap builds
+    /// them, in its atom order (centre third).
+    ///
+    /// A term takes the row of its own atom types, or else the wildcard row
+    /// that covers it. What neither covers is missing: by default the molecule
+    /// is refused and every such term named. An improper is missing where
+    /// ``PARMCHK.DAT`` flags the centre as planar and tleap would find no row.
+    ///
+    /// The output (:meth:`forcefield`) holds the styles ``atom full``,
+    /// ``pair lj/cut``, ``pair coul/cut`` (AMBER's Coulomb constant),
+    /// ``bond harmonic``, ``angle harmonic``, ``dihedral periodic`` and
+    /// ``improper periodic`` with AMBER's 1-4 weights (1/2 Lennard-Jones,
+    /// 1/1.2 Coulomb), in the force-field IR's units. Charges are not a GAFF
+    /// parameter: set ``atoms.charge`` with a charge model (:class:`BccModel`,
+    /// :class:`GasteigerModel`) before pricing Coulomb.
+    ///
+    /// Parameters
+    /// ----------
+    /// missing : {"error", "skip"} or Parmchk or Analogy, default "error"
+    ///     What is done with a missing term: refuse the molecule, leave the
+    ///     term without a type, estimate it as parmchk2 does
+    ///     (:class:`Parmchk`), or borrow a row you name (:class:`Analogy`). An
+    ///     estimated term's type carries ``estimated``, ``estimate_method``,
+    ///     ``estimate_analog`` and, where scored, ``estimate_penalty``; they
+    ///     price nothing, so every engine writer passes them over (the frcmod
+    ///     writer as the row's comment) and ``ForceField.merge`` ignores them.
+    ///
+    /// Raises
+    /// ------
+    /// ValueError
+    ///     An :class:`Analogy` borrowing a row the table does not have; from
+    ///     :meth:`typify`, an atom without a type, a type the table does not
+    ///     declare, or a term ``missing`` refuses (every such term is listed).
+    ///
+    /// Examples
+    /// --------
+    /// >>> labelled = molpy.ff.typifier.AtdTypifier(parameter_set="gaff").typify(mol)
+    /// >>> gaff = molpy.ff.typifier.GaffTypifier(missing=molpy.ff.typifier.Parmchk())
+    /// >>> frame = gaff.typify(labelled).to_frame()
+    /// >>> pots = molpy.ff.PotentialCompiler(gaff.forcefield()).compile(frame)
+    PyGaffTypifier, GaffTypifier, "GaffTypifier"
+}
 
-    /// The name of the table this typifier matches against: ``"gaff"`` or
-    /// ``"gaff2"``.
-    #[getter]
-    fn parameter_set(&self) -> &'static str {
-        self.parameter_set.name()
-    }
-
-    fn __repr__(&self) -> String {
-        format!("GaffTypifier(parameter_set='{}')", self.parameter_set())
-    }
+gaff_typifier! {
+    /// GAFF 2 bonded-term typifier (``gaff2.dat``) —
+    /// ``molpy.ff.typifier.Gaff2Typifier``.
+    ///
+    /// As :class:`GaffTypifier`, for the atom types
+    /// ``AtdTypifier(parameter_set="gaff2")`` stamps. The variant is the class,
+    /// never a flag; ``gaff2.dat`` declares atom types ``gaff.dat`` does not.
+    ///
+    /// Parameters
+    /// ----------
+    /// missing : {"error", "skip"} or Parmchk or Analogy, default "error"
+    ///     As for :class:`GaffTypifier`.
+    PyGaff2Typifier, Gaff2Typifier, "Gaff2Typifier"
 }

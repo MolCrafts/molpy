@@ -1051,6 +1051,10 @@ struct WriterMeta {
     nset_offset: u64,
     byte_order: ByteOrder,
     marker_size: MarkerSize,
+    /// The first frame's `timestep` (ISTART).
+    first_step: i32,
+    /// Timesteps between frames (NSAVC), known from the second frame on.
+    stride: Option<i32>,
 }
 
 /// DCD trajectory writer.
@@ -1058,6 +1062,11 @@ struct WriterMeta {
 /// Writes NAMD-compatible files: little-endian, 4-byte Fortran markers,
 /// CHARMM v24 header, cosine-encoded box angles. Does not support writing
 /// 4D dynamics or fixed atoms — both produce `ErrorKind::Unsupported`.
+///
+/// A DCD file states its time axis once, as a first timestep and a constant
+/// interval: they come from the `timestep` of the first two frames, and a later
+/// frame off that axis is refused. A frame without a `timestep` counts as 0
+/// when it is first and as on the axis afterwards (interval 1 unless stated).
 ///
 /// Requires `Seek` so the NSET field can be patched after each frame.
 pub struct DcdWriter<W: Write + Seek> {
@@ -1129,11 +1138,7 @@ fn write_dcd_frame<W: Write + Seek>(
             .get("title")
             .and_then(|value| value.as_str())
             .unwrap_or(WRITER_TITLE_DEFAULT);
-        let istart: i32 = frame
-            .meta_ref()
-            .get("timestep")
-            .and_then(|value| value.as_i32())
-            .unwrap_or(0);
+        let istart = frame_timestep(frame)?.unwrap_or(0);
         let nset_offset =
             write_header_stub(&mut state.writer, natoms_in_frame, has_box, title, istart)?;
         state.meta = Some(WriterMeta {
@@ -1142,6 +1147,8 @@ fn write_dcd_frame<W: Write + Seek>(
             nset_offset,
             byte_order: ByteOrder::Le,
             marker_size: MarkerSize::Four,
+            first_step: istart,
+            stride: None,
         });
     }
     let meta = state.meta.as_ref().expect("meta set");
@@ -1158,16 +1165,56 @@ fn write_dcd_frame<W: Write + Seek>(
         ));
     }
 
+    let stride = frame_stride(meta, state.nset, frame_timestep(frame)?)?;
+
     write_frame_payload(&mut state.writer, meta, frame)?;
     state.nset = state.nset.saturating_add(1);
 
-    // Patch NSET in place.
+    // Patch NSET, and NSAVC two words on, in place.
     let end_pos = state.writer.stream_position()?;
     state.writer.seek(SeekFrom::Start(meta.nset_offset))?;
-    let bytes = state.nset.to_le_bytes();
-    state.writer.write_all(&bytes)?;
+    state.writer.write_all(&state.nset.to_le_bytes())?;
+    if let Some(stride) = stride {
+        state.writer.seek(SeekFrom::Start(meta.nset_offset + 8))?;
+        state.writer.write_all(&stride.to_le_bytes())?;
+    }
     state.writer.seek(SeekFrom::Start(end_pos))?;
+    state.meta = state.meta.take().map(|meta| WriterMeta { stride, ..meta });
     Ok(())
+}
+
+/// The `timestep` a frame's meta states, in any integer form the readers give
+/// it (the DCD reader's is text); an error when a DCD header cannot hold it.
+fn frame_timestep(frame: &impl FrameAccess) -> std::io::Result<Option<i32>> {
+    let Some(value) = frame.meta_ref().get("timestep") else {
+        return Ok(None);
+    };
+    value
+        .as_i64()
+        .or_else(|| value.as_i32().map(i64::from))
+        .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+        .and_then(|step| i32::try_from(step).ok())
+        .map(Some)
+        .ok_or_else(|| invalid_data("DCD timestep must be a 32-bit integer"))
+}
+
+/// The file's frame interval once frame `n`, at `step`, is written.
+fn frame_stride(meta: &WriterMeta, n: u32, step: Option<i32>) -> std::io::Result<Option<i32>> {
+    let Some(step) = step.filter(|_| n > 0) else {
+        return Ok(meta.stride);
+    };
+    let elapsed = i64::from(step) - i64::from(meta.first_step);
+    let per_frame = elapsed / i64::from(n);
+    let stride = meta.stride.map_or(per_frame, i64::from);
+    if stride * i64::from(n) != elapsed {
+        return Err(invalid_data(format!(
+            "DCD holds one constant frame interval: frame {n} is at timestep {step}, expected {}",
+            i64::from(meta.first_step) + stride * i64::from(n)
+        )));
+    }
+    i32::try_from(stride)
+        .map(Some)
+        .map_err(|_| invalid_data("DCD frame interval does not fit in 32 bits"))
 }
 
 /// Write a stub header. Returns the byte offset of the NSET field so it can
@@ -2263,6 +2310,63 @@ mod tests {
         let mut reader = DcdReader::new(Cursor::new(bytes));
         let frame = reader.read_frame(0).unwrap().unwrap();
         assert_eq!(frame.meta.get("delta").and_then(|v| v.as_str()), Some("1"));
+    }
+
+    /// A frame at `step`, as the LAMMPS dump reader gives it.
+    fn frame_at(step: i64) -> Frame {
+        let mut frame = two_atom_frame(step as f64, true);
+        frame.meta.insert("timestep", step);
+        frame
+    }
+
+    fn timesteps(bytes: Vec<u8>) -> Vec<String> {
+        let mut reader = DcdReader::new(Cursor::new(bytes));
+        (0..reader.len().unwrap())
+            .map(|i| {
+                let frame = reader.read_frame(i).unwrap().unwrap();
+                frame
+                    .meta
+                    .get("timestep")
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn timesteps_survive_a_write_and_a_rewrite() {
+        let frames = [4_000_000, 4_010_000, 4_020_000].map(frame_at);
+        let bytes = write_dcd_mem(&frames);
+        let want = ["4000000", "4010000", "4020000"];
+        assert_eq!(timesteps(bytes.clone()), want);
+
+        let mut reader = DcdReader::new(Cursor::new(bytes));
+        let again: Vec<Frame> = (0..3)
+            .map(|i| reader.read_frame(i).unwrap().unwrap())
+            .collect();
+        assert_eq!(timesteps(write_dcd_mem(&again)), want);
+    }
+
+    #[test]
+    fn a_frame_off_the_constant_interval_is_refused_and_not_written() {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = DcdWriter::new(&mut cursor);
+            for step in [0, 10, 20] {
+                writer.write(&frame_at(step)).unwrap();
+            }
+            assert!(writer.write(&frame_at(40)).is_err());
+            writer.write(&frame_at(30)).unwrap();
+        }
+        assert_eq!(timesteps(cursor.into_inner()), ["0", "10", "20", "30"]);
+    }
+
+    #[test]
+    fn a_timestep_beyond_the_header_field_is_refused() {
+        let mut writer = DcdWriter::new(Cursor::new(Vec::new()));
+        assert!(writer.write(&frame_at(3_000_000_000)).is_err());
     }
 
     /// Twelve atoms make a box record the size of a coordinate record, so

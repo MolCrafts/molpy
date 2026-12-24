@@ -499,7 +499,7 @@ impl Search<'_> {
                     theta0,
                 },
                 Provenance {
-                    penalty,
+                    penalty: Some(penalty),
                     method: EstimateMethod::Empirical,
                     analog: analog.join("-"),
                 },

@@ -97,7 +97,7 @@ impl Rows {
 }
 
 /// The cosine terms of the torsion whose first row is `first`.
-fn chain(table: ParmTable, first: usize) -> Vec<&'static ParmDihedralRow> {
+pub(super) fn chain(table: ParmTable, first: usize) -> Vec<&'static ParmDihedralRow> {
     let mut out = vec![&table.dihedrals[first]];
     let mut at = first;
     while table.dihedrals[at].more_terms {
@@ -107,12 +107,8 @@ fn chain(table: ParmTable, first: usize) -> Vec<&'static ParmDihedralRow> {
     out
 }
 
-/// One molecule's torsions as parmchk2 and tleap resolve what the table's
-/// specific rows miss: parmchk2's estimates, by canonical name, and the
-/// table's wildcard rows.
+/// parmchk2's estimates of one molecule's torsions, by canonical name.
 pub(super) struct Torsions {
-    table: ParmTable,
-    rows: Rows,
     estimates: HashMap<[&'static str; 4], TorsionEstimate>,
 }
 
@@ -172,27 +168,12 @@ impl Torsions {
                 }
             }
         }
-        Self {
-            table,
-            rows: search.rows,
-            estimates,
-        }
+        Self { estimates }
     }
 
     /// parmchk2's estimate for the torsion canonically named `name`.
     pub(super) fn estimate(&self, name: &[&'static str; 4]) -> Option<&TorsionEstimate> {
         self.estimates.get(name)
-    }
-
-    /// The wildcard row `X-b-c-X` (either way), as its rows.
-    pub(super) fn general(
-        &self,
-        b: &'static str,
-        c: &'static str,
-    ) -> Option<Vec<&'static ParmDihedralRow>> {
-        self.rows
-            .find([X, b, c, X])
-            .map(|first| chain(self.table, first))
     }
 }
 

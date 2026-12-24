@@ -589,7 +589,7 @@ fn typed_frame(typed: &molrs::core::Atomistic) -> Frame {
 fn typed_molecules_price_at_the_reference_energies() {
     use crate::ff::typifier::mmff::Mmff94Typifier;
     use crate::ff::typifier::{AtdParameterSet, AtdTypifier};
-    use crate::ff::typifier::{GaffParameterSet, GaffTypifier};
+    use crate::ff::typifier::{GaffTypifier, Parmchk};
     use crate::ff::typifier::{OplsAaTypifier, Typing, UffTypifier};
 
     let mol = acetanilide("CC(=O)Nc1ccccc1");
@@ -597,7 +597,7 @@ fn typed_molecules_price_at_the_reference_energies() {
     let labelled = Typing::new(AtdTypifier::new(AtdParameterSet::Gff))
         .typify(&mol)
         .unwrap();
-    let mut gaff = Typing::new(GaffTypifier::new(GaffParameterSet::Gaff));
+    let mut gaff = Typing::new(GaffTypifier::new().with_missing(Parmchk::new()).unwrap());
     let typed = gaff.typify(&labelled).unwrap();
     let ff = gaff.forcefield();
     assert_energies(
@@ -626,6 +626,10 @@ fn typed_molecules_price_at_the_reference_energies() {
             ("angle/harmonic", 2.828467617797212),
             ("bond/harmonic", 8.89620781373482),
             ("dihedral/opls", 0.006529522050728192),
+            // GROMACS's `improper_*` macros on the carbonyl C, the amide N and
+            // the six ring C, k(1 + cos(2φ − 180°)) summed by hand; `gmx`
+            // 2026.3 (mixed precision) prices the same topology 0.0432064 kJ/mol.
+            ("improper/periodic", 0.010326639149294015),
             ("pair/coul/cut", -15.716061914696931),
             ("pair/lj/cut", 11.997170104249419),
         ],

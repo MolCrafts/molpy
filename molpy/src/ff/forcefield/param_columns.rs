@@ -59,7 +59,7 @@ impl PyForceField {
     ///
     /// Examples
     /// --------
-    /// >>> gaff = molpy.ff.typifier.GaffTypifier(parameter_set="gaff2")
+    /// >>> gaff = molpy.ff.typifier.Gaff2Typifier()
     /// >>> frame = gaff.typify(labelled).to_frame()
     /// >>> gaff.forcefield().materialize_params(frame, prefix="gaff2_")
     /// {'bonds': ['gaff2_k', 'gaff2_r0'], 'angles': [...], ..., 'atoms': ['gaff2_epsilon', 'gaff2_mass', 'gaff2_sigma']}

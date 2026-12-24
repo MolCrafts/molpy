@@ -2,7 +2,7 @@
 
 use crate::ff::params::OplsRuleRow;
 
-/// The 160 molrs-owned OPLS-AA typing rules, in the order of their atom types.
+/// The 165 molrs-owned OPLS-AA typing rules, in the order of their atom types.
 ///
 /// These rules are **not** GROMACS's: GROMACS `oplsaa.ff` carries no typing
 /// rules at all. They are molrs's own, and `cargo mrs-gen-opls` never reads or
@@ -43,7 +43,7 @@ use crate::ff::params::OplsRuleRow;
 ///    (opls_917, N-methylaniline's ring carbon, depends on it: it reads an
 ///    opls_901 N, and opls_901 must admit the aromatic neighbour).
 /// 4. **Monatomic ions.** Written `X0`: opls_401 `[Cl;X0]`, opls_406
-///    `[Li;X0]`.
+///    `[Li;X0]`, opls_407 `[Na;X0]`.
 /// 5. **Preconditions.** Hydrogens are explicit atoms; `r<n>` is the size of
 ///    the atom's *smallest* ring (RDKit/Daylight), not any chordless cycle.
 ///
@@ -63,6 +63,9 @@ use crate::ff::params::OplsRuleRow;
 ///   `-[#6](-[#1])-[#1]`) and opls_928 (R with 1 H) are disjoint, so they are
 ///   never candidates on the same atom. R is sp3 (`X4`) because the
 ///   description sends C3 to the alkane types opls_135–139.
+/// - **Added:** opls_407 (Na+); opls_902 (tertiary amine N, on three sp3
+///   carbons) with its carbons opls_905 (CH3) and opls_908 (CH2); opls_907
+///   (CH2 of a secondary amine). opls_911 reads opls_907 as well.
 /// - **Dropped term:** opls_542 (pyrrole N) does not end in a bare `H`, which
 ///   the foyer rule bonded to a ring carbon rather than to N; the ring
 ///   `[n;X3;r5]1:[c;X3;r5]:…:1` alone identifies it.
@@ -158,6 +161,7 @@ pub const OPLSAA_TYPING: &[OplsRuleRow] = &[
     OplsRuleRow { name: "opls_282", def: "[#1]-[#6]-[C;%opls_277,%opls_280,%opls_465;!%opls_267]", overrides: &["opls_140", "opls_144"] }, // AA H on C-alpha in ketone & aldehyde
     OplsRuleRow { name: "opls_401", def: "[Cl;X0]", overrides: &[] }, // Cl- JACS 106, 903 (1984)
     OplsRuleRow { name: "opls_406", def: "[Li;X0]", overrides: &[] }, // Li+
+    OplsRuleRow { name: "opls_407", def: "[Na;X0]", overrides: &[] }, // Na+
     OplsRuleRow { name: "opls_465", def: "[C;X3](=[O;X1])-[O;X2]", overrides: &["opls_277"] }, // AA C: esters - for R on C=O, use #280-#282
     OplsRuleRow { name: "opls_466", def: "[O;X1]=[C;%opls_465]-[O;%opls_467]", overrides: &["opls_278"] }, // AA =O: esters
     OplsRuleRow { name: "opls_467", def: "[O;X2](-[C;%opls_465])-[!#1]", overrides: &["opls_180"] }, // AA -OR: ester
@@ -219,12 +223,16 @@ pub const OPLSAA_TYPING: &[OplsRuleRow] = &[
     OplsRuleRow { name: "opls_779", def: "[#1]-[C;%opls_776]", overrides: &["opls_185", "opls_140"] }, // propylene carbonate H in CH3
     OplsRuleRow { name: "opls_900", def: "[N;X3](-[#1])(-[#1])-[#6]", overrides: &[] }, // N primary amines
     OplsRuleRow { name: "opls_901", def: "[N;X3](-[#1])(-[#6;!%opls_235;!%opls_543])-[#6;!%opls_235;!%opls_543]", overrides: &[] }, // N secondary amines, aziridine N1
+    OplsRuleRow { name: "opls_902", def: "[N;X3](-[C;X4])(-[C;X4])-[C;X4]", overrides: &[] }, // N tertiary amines
     OplsRuleRow { name: "opls_903", def: "[C;X4](-[#1])(-[#1])(-[#1])-[N;%opls_900]", overrides: &["opls_906"] }, // CH3(N) primary aliphatic amines, H(C) is #911
     OplsRuleRow { name: "opls_904", def: "[C;X4](-[#1])(-[#1])(-[#1])-[N;%opls_901]", overrides: &["opls_906"] }, // CH3(N) secondary aliphatic amines, H(C) is #911
+    OplsRuleRow { name: "opls_905", def: "[C;X4](-[#1])(-[#1])(-[#1])-[N;%opls_902]", overrides: &[] }, // CH3(N) tertiary aliphatic amines, H(C) is #911
     OplsRuleRow { name: "opls_906", def: "[C;X4](-[N;%opls_900])(-[#1])-[#1]", overrides: &["opls_136"] }, // CH2(N) primary aliphatic amines, H(C) is #911
+    OplsRuleRow { name: "opls_907", def: "[C;X4](-[N;%opls_901])(-[#6])(-[#1])-[#1]", overrides: &[] }, // CH2(N) secondary aliphatic amines, H(C) is #911
+    OplsRuleRow { name: "opls_908", def: "[C;X4](-[N;%opls_902])(-[#6])(-[#1])-[#1]", overrides: &[] }, // CH2(N) tertiary aliphatic amines, H(C) is #911
     OplsRuleRow { name: "opls_909", def: "[#1]-[N;%opls_900]", overrides: &[] }, // H(N) primary amines
     OplsRuleRow { name: "opls_910", def: "[#1]-[N;%opls_901]", overrides: &[] }, // H(N) secondary amines
-    OplsRuleRow { name: "opls_911", def: "[#1]-[C;%opls_903,%opls_904,%opls_905,%opls_906,%opls_908]", overrides: &["opls_140"] }, // H(C) for C bonded to N in amines, diamines (aziridine H2,H3)
+    OplsRuleRow { name: "opls_911", def: "[#1]-[C;%opls_903,%opls_904,%opls_905,%opls_906,%opls_907,%opls_908]", overrides: &["opls_140"] }, // H(C) for C bonded to N in amines, diamines (aziridine H2,H3)
     OplsRuleRow { name: "opls_917", def: "[c;X3;r6]-[N;%opls_901]", overrides: &["opls_145"] }, // C(NH2) N-methylaniline
     OplsRuleRow { name: "opls_925", def: "[C;X2](#[#6])-[#1]", overrides: &[] }, // alkyne RC%CH terminal C acetylene
     OplsRuleRow { name: "opls_926", def: "[#1]-[C;%opls_925]", overrides: &[] }, // alkyne RC%CH terminal H

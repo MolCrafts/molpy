@@ -1,8 +1,7 @@
 # Resources
 
 Locators for the data files bundled with MolPy — built-in force fields
-(`tip3p.xml`, an OpenMM XML; `clp.xml`, the CL&P typing force field read by
-`mp.ff.typifier.OplsAaTypifier(path)`) and other packaged assets. The CL&Pol
+(`tip3p.xml`, an OpenMM XML) and other packaged assets. The CL&Pol
 Drude table is built in (`mp.builder.DrudeBuilder().polarizability`). These helpers
 return filesystem paths you can hand to a reader; they do not parse anything
 themselves. Available via `import molpy as mp`
@@ -10,7 +9,8 @@ themselves. Available via `import molpy as mp`
 
 OPLS-AA is not a bundled file: it is built in and comes from
 `mp.ff.typifier.OplsAaTypifier()` — `.source_forcefield()` returns every OPLS-AA type,
-`.forcefield()` only the types assigned by the last `.typify(...)`.
+`.forcefield()` only the types assigned by the last `.typify(...)`. CL&P is built
+in the same way: `mp.ff.typifier.OplsAaTypifier.clp()`.
 
 ## Quick reference
 
