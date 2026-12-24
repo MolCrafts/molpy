@@ -80,13 +80,14 @@ impl Steinhardt {
         Ok(Self { inner })
     }
 
-    /// `{ neighbors }`.
+    /// `{ neighbors, weights? }`.
     pub fn compute(&self, data: &JsValue) -> Result<SteinhardtResult, JsError> {
         let data = Fields::new(data, "Steinhardt")?;
         let neighbors = data.neighbors("neighbors")?;
+        let weights = data.opt_reals("weights")?;
         let input = mc::SteinhardtInput {
             neighbors: &neighbors,
-            weights: None,
+            weights: weights.as_ref().map(|w| w.view()),
         };
         Ok(self.inner.compute(input)?.into())
     }
@@ -107,13 +108,14 @@ impl Hexatic {
         })
     }
 
-    /// `{ neighbors }`.
+    /// `{ neighbors, weights? }`.
     pub fn compute(&self, data: &JsValue) -> Result<HexaticResult, JsError> {
         let data = Fields::new(data, "Hexatic")?;
         let neighbors = data.neighbors("neighbors")?;
+        let weights = data.opt_reals("weights")?;
         let input = mc::HexaticInput {
             neighbors: &neighbors,
-            weights: None,
+            weights: weights.as_ref().map(|w| w.view()),
         };
         Ok(self.inner.compute(input)?.into())
     }

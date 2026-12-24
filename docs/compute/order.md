@@ -204,6 +204,11 @@ Each particle with usable bonds needs positive total weight. Directionless
 bonds contribute to neither sum, and particles without usable bonds have
 zero local harmonics. Omitting `weights` gives every bond unit weight.
 
+`Steinhardt` and `Hexatic` use the displacements stored in `neighbors`.
+For a periodic system, supply minimum-image vectors. Recomputing them from
+single-precision coordinates can change the bond angles, especially when
+the box is large compared with a bond.
+
 For example, give the bond along $x$ three times the weight of the one
 along $y$. Both $q_\ell$ and $w_\ell$ use these harmonics. With
 `average=True`, the second pass gives the central particle and each
