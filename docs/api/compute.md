@@ -28,6 +28,11 @@ with the core `mp.core.NeighborList` (`nl.build(frame.coords, frame.box)`,
 then `nl.neighbors()`); a built `NeighborList` can also be handed over as is,
 and the kernel streams its pairs without materialising a table.
 
+For [weighted bond order](../compute/order.md#giving-bonds-different-weights),
+`Steinhardt.compute` and `Hexatic.compute` take `neighbors=` and optional
+`weights=`, a one-dimensional `float64` array aligned with the rows of the
+half-shell `Neighbors` table. The default is equal weighting.
+
 ## A raw curve, then a fit, then your prefactor
 
 Every time correlation runs on one engine, `Correlator`. The chemistry-named

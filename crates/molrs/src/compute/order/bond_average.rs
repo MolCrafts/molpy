@@ -4,7 +4,7 @@
 //! For each particle `i` with neighbours `j`, the average
 //!
 //! ```text
-//!   q_c(i) = (1/N_i) Σ_{j ∈ neigh(i)} B_c(r̂_ij)
+//!   q_c(i) = Σ_j w_ij B_c(r̂_ij) / Σ_j w_ij   (default w_ij = 1)
 //! ```
 //!
 //! of a [`BondBasis`] `B` evaluated on the bond directions is the table every
@@ -16,7 +16,7 @@
 
 use molrs::core::{Complex, FOUR_PI, Neighbors, wigner_3j, ylm_all};
 use molrs::op::{F, Vec3};
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use crate::compute::{Compute, ComputeError, require_disp, require_self_query};
 
@@ -141,22 +141,46 @@ impl<B: BondBasis> BondAverage<B> {
     }
 }
 
+/// Per-snapshot inputs shared by the planar and spherical bases.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BondAverageInput<'a> {
+    pub neighbors: &'a Neighbors,
+    pub weights: Option<ArrayView1<'a, F>>,
+}
+
 impl<B: BondBasis> Compute for BondAverage<B> {
-    type Input<'a> = &'a Neighbors;
+    type Input<'a> = BondAverageInput<'a>;
     type Output = QlmTable;
 
     /// # Errors
     /// [`ComputeError::BadShape`] for a table without `disp` or a cross-query
     /// table (it would credit every bond twice); [`ComputeError::OutOfRange`]
-    /// for a pair index past the table's point count.
-    fn compute(&self, nlist: &Neighbors) -> Result<QlmTable, ComputeError> {
+    /// for a pair index past the table's point count, negative weight or
+    /// zero total on usable bonds. A wrong weight count is
+    /// [`ComputeError::DimensionMismatch`], a nonfinite weight
+    /// [`ComputeError::NonFinite`].
+    fn compute(&self, input: BondAverageInput<'_>) -> Result<QlmTable, ComputeError> {
+        let BondAverageInput {
+            neighbors: nlist,
+            weights,
+        } = input;
         let disp = require_disp(nlist)?;
         let n = require_self_query(nlist)?;
+        if let Some(w) = weights
+            && w.len() != nlist.n_pairs()
+        {
+            return Err(ComputeError::DimensionMismatch {
+                expected: nlist.n_pairs(),
+                got: w.len(),
+                what: "weights against neighbor pairs",
+            });
+        }
         let m_count = self.basis.n_components();
         let parity = self.basis.parity();
 
         let mut values = Array2::from_elem((n, m_count), Complex::ZERO);
-        let mut count = vec![0_u32; n];
+        // None distinguishes an isolated particle from one with only zero weights.
+        let mut totals = vec![None; n];
         let mut buf = vec![Complex::ZERO; m_count];
         for (k, (&i, &j)) in nlist
             .query_point_indices()
@@ -165,24 +189,56 @@ impl<B: BondBasis> Compute for BondAverage<B> {
             .enumerate()
         {
             let (i, j) = pair_index(i, j, n, k)?;
+            let weight = weights.map_or(1.0, |w| w[k]);
+            if !weight.is_finite() {
+                return Err(ComputeError::NonFinite {
+                    where_: "weights",
+                    index: k,
+                });
+            }
+            if weight < 0.0 {
+                return Err(ComputeError::OutOfRange {
+                    field: "weights",
+                    value: format!("pair {k}: {weight} is negative"),
+                });
+            }
             if !self
                 .basis
                 .evaluate([disp[[k, 0]], disp[[k, 1]], disp[[k, 2]]], &mut buf)
             {
                 continue;
             }
-            for (m, &b) in buf.iter().enumerate() {
-                values[[i, m]] += b;
-                values[[j, m]] += b.scale(parity);
+            for (particle, sign) in [(i, 1.0), (j, parity)] {
+                let (scale, total) = totals[particle].get_or_insert((weight, 0.0));
+                if weight == 0.0 {
+                    continue;
+                }
+                // Keep both sums in units of the largest usable weight seen
+                // at this end, even for subnormal or near-maximum weights.
+                let mut row = values.row_mut(particle);
+                if weight > *scale {
+                    let factor = *scale / weight;
+                    row.mapv_inplace(|v| v.scale(factor));
+                    *total *= factor;
+                    *scale = weight;
+                }
+                let relative = weight / *scale;
+                *total += relative;
+                for (value, b) in row.iter_mut().zip(&buf) {
+                    *value += b.scale(sign * relative);
+                }
             }
-            count[i] += 1;
-            count[j] += 1;
         }
-        for (mut row, &c) in values.outer_iter_mut().zip(&count) {
-            if c > 0 {
-                let inv = 1.0 / c as F;
-                row.mapv_inplace(|v| v.scale(inv));
+        for (i, (mut row, total)) in values.outer_iter_mut().zip(totals).enumerate() {
+            let Some((_, total)) = total else { continue };
+            if total == 0.0 {
+                return Err(ComputeError::OutOfRange {
+                    field: "weights",
+                    value: format!("particle {i} needs positive total weight"),
+                });
             }
+            let inv = total.recip();
+            row.mapv_inplace(|v| v.scale(inv));
         }
         Ok(QlmTable {
             order: self.basis.order(),
@@ -411,7 +467,10 @@ mod tests {
 
     fn q6(nl: &Neighbors) -> QlmTable {
         BondAverage::new(SphericalHarmonic { l: 6 })
-            .compute(nl)
+            .compute(BondAverageInput {
+                neighbors: nl,
+                weights: None,
+            })
             .unwrap()
     }
 
@@ -492,7 +551,10 @@ mod tests {
 
         let q = |shell: &[[F; 3]], cutoff: F, l: u32| {
             BondAverage::new(SphericalHarmonic { l })
-                .compute(&cluster(shell, cutoff))
+                .compute(BondAverageInput {
+                    neighbors: &cluster(shell, cutoff),
+                    weights: None,
+                })
                 .unwrap()
                 .ql()[0]
         };
@@ -525,7 +587,10 @@ mod tests {
         .unwrap();
         let nl = neighbors_of(&positions, &simbox, 1.2);
         let table = BondAverage::new(PlanarHarmonic { k: 6 })
-            .compute(&nl)
+            .compute(BondAverageInput {
+                neighbors: &nl,
+                weights: None,
+            })
             .unwrap();
         assert!(table.is_planar());
         assert_eq!(table.values().ncols(), 1);
@@ -563,6 +628,125 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn weighted_order_on_orthogonal_bonds() {
+        use crate::compute::{Steinhardt, SteinhardtInput};
+        let nl = cluster(&[[1., 0., 0.], [0., 1., 0.]], 1.1);
+        let calc = Steinhardt::new(&[4, 6]).unwrap().with_wl(true);
+        let input = SteinhardtInput {
+            neighbors: &nl,
+            weights: Some(ArrayView1::from(&[3., 1.])),
+        };
+        let raw = calc.compute(input).unwrap();
+        let averaged = calc.clone().with_average(true).compute(input).unwrap();
+        let normalized = calc.with_wl_normalize(true).compute(input).unwrap();
+        for (c, p) in [3. / 8., -5. / 16.].into_iter().enumerate() {
+            // Addition theorem with P_l(0) for the two perpendicular directions.
+            let q2 = (10. + 6. * p) / 16.;
+            assert!((raw.ql()[[0, c]].powi(2) - q2).abs() < 1e-12);
+            // The two leaves contribute one pure direction each, giving
+            // coefficients (3/4 + 1)/3 and (1/4 + 1)/3 after averaging.
+            let avg2 = (49. + 25. + 70. * p) / 144.;
+            assert!((averaged.ql()[[0, c]].powi(2) - avg2).abs() < 1e-12);
+            let norm2 = q2 * (2 * raw.l[c] + 1) as F / FOUR_PI;
+            let w = raw.wl().unwrap()[[0, c]];
+            assert!(w.abs() > 1e-6);
+            assert!((normalized.wl().unwrap()[[0, c]] - w / norm2.powf(1.5)).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn planar_weights_preserve_phase_parity_and_skip_directionless_bonds() {
+        let nl = Neighbors::from_pairs(
+            [[1., 0., 0.], [0., 1., 0.], [1., 1., 0.], [0., 0., 0.]]
+                .into_iter()
+                .enumerate()
+                .map(|(k, disp)| NeighborPair {
+                    i: 0,
+                    j: k as u32 + 1,
+                    dist_sq: disp[0] * disp[0] + disp[1] * disp[1],
+                    disp,
+                }),
+            NeighborColumns::FULL,
+            QueryMode::SelfQuery { n_points: 6 },
+        );
+        let weights = [3., 1., 2., 100.];
+        let hx = BondAverage::new(PlanarHarmonic { k: 6 });
+        let input = BondAverageInput {
+            neighbors: &nl,
+            weights: Some(ArrayView1::from(&weights)),
+        };
+        let psi = hx.compute(input).unwrap();
+        // exp(6i theta) is 1, -1 and -i on these directions.
+        assert!((psi.values[[0, 0]] - Complex::new(1. / 3., -1. / 3.)).norm() < 1e-12);
+        assert_eq!(psi.values[[1, 0]], Complex::ONE);
+        assert_eq!(psi.values[[4, 0]], Complex::ZERO);
+        assert_eq!(psi.values[[5, 0]], Complex::ZERO);
+        let odd = BondAverage::new(PlanarHarmonic { k: 3 })
+            .compute(input)
+            .unwrap();
+        assert_eq!(odd.values[[1, 0]].re, -1.);
+        let plain = hx
+            .compute(BondAverageInput {
+                weights: None,
+                ..input
+            })
+            .unwrap();
+        let unit = hx
+            .compute(BondAverageInput {
+                weights: Some(ArrayView1::from(&[1.; 4])),
+                ..input
+            })
+            .unwrap();
+        assert_eq!(plain.values, unit.values);
+        let scaled = hx
+            .compute(BondAverageInput {
+                weights: Some(ArrayView1::from(&weights.map(|w| w * 8.))),
+                ..input
+            })
+            .unwrap();
+        assert_eq!(psi.values, scaled.values);
+    }
+
+    #[test]
+    fn weights_are_checked_per_pair_and_per_particle() {
+        let nl = neighbors_of(
+            &[[2., 2., 0.], [3., 2., 0.], [2., 3., 0.]],
+            &open_box(10.),
+            1.5,
+        );
+        let hx = BondAverage::new(PlanarHarmonic { k: 6 });
+        let run = |w: &[F]| {
+            hx.compute(BondAverageInput {
+                neighbors: &nl,
+                weights: Some(ArrayView1::from(w)),
+            })
+        };
+        assert!(matches!(
+            run(&[1.]),
+            Err(ComputeError::DimensionMismatch { .. })
+        ));
+        for bad in [F::NAN, F::INFINITY] {
+            assert!(matches!(
+                run(&[1., bad, 1.]),
+                Err(ComputeError::NonFinite { index: 1, .. })
+            ));
+        }
+        assert!(matches!(
+            run(&[1., -1., 1.]),
+            Err(ComputeError::OutOfRange { .. })
+        ));
+        assert!(matches!(
+            run(&[1., 0., 0.]),
+            Err(ComputeError::OutOfRange { .. })
+        ));
+        assert!(run(&[1., 0., 1.]).is_ok());
+        let unit = run(&[1.; 3]).unwrap();
+        for weight in [F::MAX, F::from_bits(1)] {
+            assert_eq!(run(&[weight; 3]).unwrap().values, unit.values);
+        }
+    }
+
     /// A pair index past the table's declared point count is an error, not
     /// an out-of-bounds panic.
     #[test]
@@ -578,7 +762,10 @@ mod tests {
             QueryMode::SelfQuery { n_points: 2 },
         );
         assert!(matches!(
-            BondAverage::new(SphericalHarmonic { l: 6 }).compute(&nl),
+            BondAverage::new(SphericalHarmonic { l: 6 }).compute(BondAverageInput {
+                neighbors: &nl,
+                weights: None
+            }),
             Err(ComputeError::OutOfRange { .. })
         ));
     }

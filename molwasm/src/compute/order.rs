@@ -86,6 +86,7 @@ impl Steinhardt {
         let neighbors = data.neighbors("neighbors")?;
         let input = mc::SteinhardtInput {
             neighbors: &neighbors,
+            weights: None,
         };
         Ok(self.inner.compute(input)?.into())
     }
@@ -112,6 +113,7 @@ impl Hexatic {
         let neighbors = data.neighbors("neighbors")?;
         let input = mc::HexaticInput {
             neighbors: &neighbors,
+            weights: None,
         };
         Ok(self.inner.compute(input)?.into())
     }

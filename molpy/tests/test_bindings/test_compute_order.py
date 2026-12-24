@@ -86,6 +86,25 @@ class TestOrder:
         assert result.psi.dtype == np.complex128
         assert result.psi.shape == (len(points),)
 
+    def test_weighted_bond_order(self):
+        nb = mp.core.Neighbors(
+            True, 3, 3, [0, 0], [1, 2], disp=[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+        )
+        weights = np.array([3.0, 0.0, 1.0])[::2]
+        order = mp.compute.Steinhardt([4, 6], average=True, wl=True)
+        result = order.compute(neighbors=nb, weights=weights)
+        assert result.wl.shape == result.ql.shape == (3, 2)
+        assert result.ql[0, 0] ** 2 == pytest.approx((74 + 70 * 3 / 8) / 144)
+        hexatic = mp.compute.Hexatic(6)
+        psi = hexatic.compute(neighbors=nb, weights=weights).psi
+        np.testing.assert_allclose(psi, [0.5, 1, -1], atol=1e-14, rtol=0)
+        for calc in (order, hexatic):
+            for invalid in ([1.0], [1.0, -1.0], [np.nan, 1.0], [0.0, 1.0]):
+                with pytest.raises(ValueError, match="weights"):
+                    calc.compute(neighbors=nb, weights=np.array(invalid))
+            with pytest.raises(TypeError, match="1-D float64"):
+                calc.compute(neighbors=nb, weights=weights[:, None])
+
     def test_nematic_aligned(self):
         directors = np.tile([0.0, 0.0, 1.0], (5, 1))
         result = mc.Nematic().compute(directors=directors)

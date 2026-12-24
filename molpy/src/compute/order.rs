@@ -2,7 +2,7 @@
 //! `QlmTable`, `Steinhardt`, `Hexatic`, `SolidLiquid`,
 //! `ContinuousCoordination`, `Nematic` and `Cubatic`.
 
-use crate::array::ArrayArg2;
+use crate::array::{ArrayArg1, ArrayArg2};
 use molrs::compute::{
     Compute, ContinuousCoordination, ContinuousCoordinationInput, ContinuousCoordinationResult,
     Cubatic, CubaticInput, CubaticResult, Hexatic, HexaticInput, HexaticResult, Nematic,
@@ -172,7 +172,7 @@ py_result! {
 /// average, wl, wl_normalize : bool, optional
 ///     Neighbour-averaged ``q_l``; also ``w_l``; normalize ``w_l``.
 ///
-/// ``compute(neighbors=)`` over a half-shell self-query ``Neighbors``.
+/// ``compute(neighbors=..., weights=None)`` over a half-shell self-query ``Neighbors``.
 #[pyclass(module = "molpy.compute", name = "Steinhardt", frozen)]
 pub(crate) struct PySteinhardt {
     inner: Steinhardt,
@@ -201,15 +201,24 @@ impl PySteinhardt {
         Ok(Self { inner })
     }
 
-    #[pyo3(signature = (*, neighbors))]
+    /// Average bond harmonics over a half-shell self-query table.
+    ///
+    /// Args:
+    ///     neighbors: Pairs with displacement vectors.
+    ///     weights: Optional 1-D float64 array in pair order. Weights must be
+    ///         finite and nonnegative with positive total per particle with
+    ///         usable bonds. Defaults to unit weights.
+    #[pyo3(signature = (*, neighbors, weights = None))]
     fn compute(
         &self,
         py: Python<'_>,
         neighbors: PyRef<'_, PyNeighbors>,
+        weights: Option<ArrayArg1<'_, f64>>,
     ) -> Result<PySteinhardtResult> {
         let out = {
             let input = SteinhardtInput {
                 neighbors: &neighbors.inner,
+                weights: weights.as_ref().map(|w| w.as_array()),
             };
             py.detach(|| self.inner.compute(input))
         }?;
@@ -221,7 +230,7 @@ described!(PySteinhardt, Steinhardt);
 
 /// The k-atic bond order ``ψ_k`` of a 2-D system (``molrs::compute::Hexatic``).
 ///
-/// ``compute(neighbors=)``.
+/// ``compute(neighbors=..., weights=None)``.
 #[pyclass(module = "molpy.compute", name = "Hexatic", frozen)]
 pub(crate) struct PyHexatic {
     inner: Hexatic,
@@ -236,15 +245,24 @@ impl PyHexatic {
         })
     }
 
-    #[pyo3(signature = (*, neighbors))]
+    /// Average bond harmonics over a half-shell self-query table.
+    ///
+    /// Args:
+    ///     neighbors: Pairs with displacement vectors.
+    ///     weights: Optional 1-D float64 array in pair order. Weights must be
+    ///         finite and nonnegative with positive total per particle with
+    ///         usable bonds. Defaults to unit weights.
+    #[pyo3(signature = (*, neighbors, weights = None))]
     fn compute(
         &self,
         py: Python<'_>,
         neighbors: PyRef<'_, PyNeighbors>,
+        weights: Option<ArrayArg1<'_, f64>>,
     ) -> Result<PyHexaticResult> {
         let out = {
             let input = HexaticInput {
                 neighbors: &neighbors.inner,
+                weights: weights.as_ref().map(|w| w.as_array()),
             };
             py.detach(|| self.inner.compute(input))
         }?;

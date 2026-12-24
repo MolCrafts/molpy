@@ -137,7 +137,7 @@ order to label individual atoms.
 
 ## Computing it
 
-A Steinhardt calculation needs one thing: the neighbour table of one
+A Steinhardt calculation starts from the neighbour table of one
 configuration. Positions and the box are read from the frame and handed to a
 `NeighborList`; the table it produces is the data the compute consumes. The
 degrees to evaluate are configuration, so they go into the constructor, as a
@@ -188,6 +188,37 @@ The per-atom rows also make the result a feature matrix: it can be handed
 directly to `Pca` or `Kmeans` as their `features`, which is how the
 [Decomposition](decomposition.md) page separates phases without labelling
 anything by hand.
+
+### Giving bonds different weights
+
+When a bond represents a shared interface, its area can measure how much
+that neighbour contributes. Supply one finite, nonnegative `float64` weight
+per row of the half-shell table. Both ends use the same weight. The local
+harmonic becomes
+
+$$
+q_{\ell m}(i) = \frac{\sum_j w_{ij}Y_{\ell m}(\hat r_{ij})}{\sum_j w_{ij}}.
+$$
+
+Each particle with usable bonds needs positive total weight. Directionless
+bonds contribute to neither sum, and particles without usable bonds have
+zero local harmonics. Omitting `weights` gives every bond unit weight.
+
+For example, give the bond along $x$ three times the weight of the one
+along $y$. Both $q_\ell$ and $w_\ell$ use these harmonics. With
+`average=True`, the second pass gives the central particle and each
+neighbour an equal vote, even across a zero-weight bond.
+
+```python
+pairs = mp.core.Neighbors(
+    True, 3, 3, [0, 0], [1, 2], disp=[[1., 0., 0.], [0., 1., 0.]]
+)
+weights = np.array([3., 1.])
+weighted = mp.compute.Steinhardt([4, 6], average=True, wl=True).compute(
+    neighbors=pairs, weights=weights
+)
+print(weighted.ql[0], weighted.wl[0])
+```
 
 ### Classifying atoms one by one
 
@@ -318,6 +349,16 @@ print(psi.dtype, round(float(np.abs(psi).mean()), 3))  # -> complex128 1.0
 `psi` is complex: its modulus is the local order and its phase the local
 orientation of the hexagons, which is what you correlate in space to tell a
 hexatic from a crystal.
+
+For planar bonds, `weights` averages the complex phases with the same
+per-particle normalization. Only nonzero in-plane displacements contribute.
+The two perpendicular bonds above have opposite sixfold phases, so the
+central value is $(3-1)/(3+1)=0.5$.
+
+```python
+psi = mp.compute.Hexatic(6).compute(neighbors=pairs, weights=weights).psi
+print(round(float(psi[0].real), 2))  # -> 0.5
+```
 
 ## When it goes wrong
 
