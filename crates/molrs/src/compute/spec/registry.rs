@@ -3,6 +3,7 @@
 use std::sync::LazyLock;
 
 use crate::compute::ElapsedMsd;
+use crate::compute::HelixGeometry;
 use crate::compute::SiteRdf;
 use crate::compute::{
     AngularSeparationGlobal, AngularSeparationNeighbor, BinaryTransport, BondOrientationalOrder,
@@ -86,6 +87,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         PairPresence::spec(),
         VanHove::spec(),
         HBonds::spec(),
+        HelixGeometry::spec(),
         // order and environment
         Steinhardt::spec(),
         Hexatic::spec(),

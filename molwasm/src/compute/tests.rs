@@ -182,6 +182,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         PairPresence,
         VanHove,
         HBonds,
+        HelixGeometry,
         Steinhardt,
         Hexatic,
         SolidLiquid,
@@ -410,6 +411,7 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     );
     holds_spec_defaults(ok(VanHove::new(&axis, vec![1, 2], None, None, None)), &[]);
     holds_spec_defaults(ok(HBonds::new(None, None, None, None)), &[]);
+    holds_spec_defaults(ok(HelixGeometry::new(None)), &[]);
 
     holds_spec_defaults(ok(Steinhardt::new(vec![6], None, None, None)), &[]);
     holds_spec_defaults(ok(Hexatic::new(6)), &[]);
@@ -1081,4 +1083,28 @@ fn hbond_topology_sites() {
     assert!(HBonds::donor_hydrogen_pairs(&graph, &h).is_err());
     graph.add_bonds(&[0, 1, 0, 2]).unwrap();
     assert_eq!(ok(HBonds::donor_hydrogen_pairs(&graph, &h)), [0, 1, 0, 2]);
+}
+
+#[wasm_bindgen_test]
+fn helix_geometry_splits_gaps_and_uses_reference() {
+    let points = (0..10)
+        .flat_map(|i| {
+            let [x, y] = [[1., 0.], [0., 1.], [-1., 0.], [0., -1.]][i % 4];
+            [x, y, i as F]
+        })
+        .collect();
+    let data = object(vec![
+        ("positions", shaped(points, &[1, 10, 3])),
+        (
+            "residue_indices",
+            naturals(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 11]),
+        ),
+    ]);
+    let helix = ok(HelixGeometry::new(Some(vec![0., 0., -2.])));
+    let result = ok(helix.compute(&data));
+    assert_eq!(result.inner.local_axes.dim(), (1, 6, 3));
+    assert_eq!(result.inner.global_tilts[[0, 0]], 0.);
+    assert!(HelixGeometry::new(Some(vec![0.; 3])).is_err());
+    Reflect::set(&data, &"residue_indices".into(), &naturals(&[0; 10])).unwrap();
+    assert!(helix.compute(&data).is_err());
 }

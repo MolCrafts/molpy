@@ -104,6 +104,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "PairPresence": {"r0": 1.0, "exclude_self": True},
     "VanHove": {"axis": Axis(0.0, 2.0, 10), "lags": [1, 2]},
     "HBonds": {},
+    "HelixGeometry": {},
     # order and environment
     "Steinhardt": {"l": [6]},
     "Hexatic": {"k": 6},
