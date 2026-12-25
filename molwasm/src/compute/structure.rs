@@ -2,8 +2,8 @@
 //! `molrs::compute::{rdf, density, diffraction}`.
 //!
 //! `Rdf` is a frame-form compute: `compute` takes an array of per-frame
-//! `{ pairs }` objects and folds them one at a time, so every frame is
-//! normalised by its own box (the one its `Neighbors` table carries).
+//! `{ pairs }` objects and folds them one at a time, using the mean volume
+//! of the boxes carried by the neighbor tables.
 //!
 //! ```js
 //! const nl = new NeighborList(6.0);
@@ -85,6 +85,37 @@ impl Rdf {
         let mut accumulator = self.inner.accumulator();
         for frame in records(frames, "Rdf")? {
             let pairs = Fields::new(&frame, "Rdf")?.neighbors("pairs")?;
+            accumulator.push(&*pairs)?;
+        }
+        Ok(accumulator.finish()?.into())
+    }
+}
+
+output! {
+    /// Per-site counts, radial distributions and mean cumulative counts.
+    SiteRdfResult => mc::SiteRdfResult
+}
+
+/// Radial distributions by directed (query, reference) site pair.
+#[wasm_bindgen]
+pub struct SiteRdf {
+    inner: mc::SiteRdf,
+}
+
+#[wasm_bindgen]
+impl SiteRdf {
+    #[wasm_bindgen(constructor)]
+    pub fn new(n_bins: usize, r_max: F, r_min: F) -> Result<SiteRdf, JsError> {
+        Ok(Self {
+            inner: mc::SiteRdf::new(n_bins, r_max, r_min)?,
+        })
+    }
+
+    /// One directed cross-query table per frame, with stable site order.
+    pub fn compute(&self, frames: &JsValue) -> Result<SiteRdfResult, JsError> {
+        let mut accumulator = self.inner.accumulator();
+        for frame in records(frames, "SiteRdf")? {
+            let pairs = Fields::new(&frame, "SiteRdf")?.neighbors("pairs")?;
             accumulator.push(&*pairs)?;
         }
         Ok(accumulator.finish()?.into())
@@ -353,6 +384,7 @@ impl MassDensity {
 
 described!(
     Rdf => mc::Rdf,
+    SiteRdf => mc::SiteRdf,
     CorrelationFunction => mc::CorrelationFunction,
     MassDensity => mc::MassDensity,
     LocalDensity => mc::LocalDensity,

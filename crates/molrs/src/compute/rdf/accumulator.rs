@@ -5,7 +5,7 @@ use molrs::op::F;
 use ndarray::Array1;
 
 use super::{Rdf, RdfResult};
-use crate::compute::{Accumulate, Axis, ComputeError, Histogram, require_dist_sq};
+use crate::compute::{Accumulate, Axis, ComputeError, Histogram};
 
 /// Streaming g(r) accumulator (bounded memory), obtained from a configured
 /// [`Rdf`] through [`Stream::accumulator`](crate::compute::Stream::accumulator).
@@ -138,18 +138,7 @@ impl Accumulate for RdfAccumulator {
                 got: format!("{} (frame {})", pairing(self_query), self.n_frames),
             });
         }
-        let simbox = source.simbox().ok_or_else(|| ComputeError::BadShape {
-            expected: "a pair source searched in a SimBox (its volume normalizes g(r))".into(),
-            got: "a source with no box — attach one with Neighbors::with_simbox".into(),
-        })?;
-        let volume = simbox.volume();
-        if !(volume.is_finite() && volume > 0.0) {
-            return Err(ComputeError::OutOfRange {
-                field: "Rdf::volume",
-                value: volume.to_string(),
-            });
-        }
-        require_dist_sq(source)?;
+        let volume = super::frame_volume(source)?;
         let histogram = self.bin(source)?;
 
         self.histogram.merge(&histogram);

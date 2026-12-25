@@ -2,6 +2,7 @@
 
 use std::sync::LazyLock;
 
+use crate::compute::SiteRdf;
 use crate::compute::{
     AngularSeparationGlobal, AngularSeparationNeighbor, BinaryTransport, BondOrientationalOrder,
     CenterOfMass, CloseContacts, Cluster, CombinedDistribution, ComputeSpec, ConductivitySumRule,
@@ -66,6 +67,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         RamanSpectrum::spec(),
         // binned and gridded structure
         Rdf::spec(),
+        SiteRdf::spec(),
         CorrelationFunction::spec(),
         MassDensity::spec(),
         LocalDensity::spec(),

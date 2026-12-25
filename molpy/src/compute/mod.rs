@@ -50,6 +50,7 @@ mod pmft;
 mod porosity;
 mod rdf;
 mod shape;
+mod site_rdf;
 mod spectroscopy;
 mod time_series;
 mod voronoi;
@@ -66,6 +67,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     dielectric::register(m)?;
     spectroscopy::register(m)?;
     rdf::register(m)?;
+    site_rdf::register(m)?;
     density::register(m)?;
     distribution::register(m)?;
     diffraction::register(m)?;

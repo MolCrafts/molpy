@@ -180,6 +180,7 @@ fn cases() -> Result<Vec<Case>, ComputeError> {
         case(PolarizabilityParts::new()),
         case(RamanSpectrum::new()),
         case(Rdf::new(10, 5.0, 0.0)?),
+        case(SiteRdf::new(10, 5.0, 0.0)?),
         case(CorrelationFunction::new(10, 5.0, 0.0)?),
         case(MassDensity::new()),
         case(LocalDensity::new(2.0)?),

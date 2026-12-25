@@ -165,6 +165,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         PolarizabilityParts,
         RamanSpectrum,
         Rdf,
+        SiteRdf,
         CorrelationFunction,
         MassDensity,
         LocalDensity,
@@ -348,6 +349,7 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     holds_spec_defaults(PolarizabilityParts::new(), &[]);
     holds_spec_defaults(ok(RamanSpectrum::new(None, None, None, None)), &[]);
 
+    holds_spec_defaults(ok(SiteRdf::new(10, 3.0, 0.0)), &[]);
     holds_spec_defaults(ok(Rdf::new(10, 3.0, 0.0, None)), &[]);
     holds_spec_defaults(ok(CorrelationFunction::new(10, 3.0, 0.0)), &[]);
     holds_spec_defaults(ok(LocalDensity::new(3.0, None)), &[]);
@@ -631,6 +633,31 @@ fn dielectric_and_spectroscopy_take_partitions_and_flat_rows() {
     let alpha: Vec<F> = (0..24).map(|i| i as F).collect();
     let parts = ok(PolarizabilityParts::new().compute(&object(vec![("alpha", reals(&alpha))])));
     assert_eq!(parts.inner.isotropic.nrows(), 4);
+}
+
+#[wasm_bindgen_test]
+fn site_rdf_keeps_directed_sites() {
+    let sites = [[0., 0., 0.], [1.25, 0., 0.]];
+    let search = crate::core::NeighborQuery::new(&frame(&sites, 8., true), 2.).unwrap();
+    let tables = list(
+        [0., 4.]
+            .map(|x| {
+                let pairs = search.query(&frame(&[[x, 0., 0.]], 8., true)).unwrap();
+                object(vec![("pairs", pairs.into())])
+            })
+            .into(),
+    );
+    let rdf = ok(SiteRdf::new(4, 2., 0.));
+    let result = ok(rdf.compute(&tables));
+    assert_eq!(result.inner.n_r.dim(), (1, 2, 4));
+    assert_eq!(result.inner.n_r[[0, 0, 0]], 1.);
+    assert_eq!(result.inner.cdf[[0, 1, 2]], 0.5);
+    assert!(!get(&ok(result.to_json()), "cdf").is_undefined());
+    let half = list(vec![object(vec![(
+        "pairs",
+        neighbors(&sites, 8., 2.).into(),
+    )])]);
+    assert!(message(rdf.compute(&half)).contains("NeighborQuery.query"));
 }
 
 #[wasm_bindgen_test]
