@@ -129,13 +129,15 @@ impl Accumulate for LabDensityAccumulator {
             });
         };
         let [x, y, z] = self.config.axes;
+        let (_, ny, nz) = self.counts.dim();
+        let counts = self.counts.as_slice_mut().expect("row-major histogram");
         for row in positions.rows() {
             // A miss on any axis excludes the point from the entire grid.
             if let Some(i) = x.index_closed(row[0])?
                 && let Some(j) = y.index_closed(row[1])?
                 && let Some(k) = z.index_closed(row[2])?
             {
-                self.counts[[i, j, k]] += 1;
+                counts[(i * ny + j) * nz + k] += 1;
             }
         }
         self.n_frames = n_frames;
