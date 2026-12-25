@@ -211,12 +211,11 @@ impl Grid {
             members.sort_by_key(|&(k, _)| k);
             let mut count = 0;
             for group in members.chunk_by(|a, b| a.0 == b.0) {
-                let mut mass = 0.;
-                let mut charge = 0.;
+                let mass = compound_sum(group, frame.masses);
+                let charge = compound_sum(group, frame.charges);
+                // MDAnalysis uses einsum for the numerator, in member order.
                 let mut sum = [0.; 3];
                 for &(_, i) in group {
-                    mass += frame.masses[i];
-                    charge += frame.charges[i];
                     for (d, x) in position(i).into_iter().enumerate() {
                         sum[d] += frame.masses[i] * F::from(x);
                     }
@@ -281,6 +280,29 @@ impl Grid {
         self.n_frames += 1;
         Ok(())
     }
+}
+
+// Match NumPy's contiguous pairwise sum for MDAnalysis compound weights.
+// The order affects both charge cancellation and the side of a slab edge
+// on which the center lands. Gather through the partition without copying.
+fn compound_sum(group: &[(u64, usize)], weights: ArrayView1<'_, F>) -> F {
+    if group.len() > 128 {
+        let (left, right) = group.split_at(group.len() / 2 / 8 * 8);
+        return compound_sum(left, weights) + compound_sum(right, weights);
+    }
+    let (blocks, tail) = group.as_chunks::<8>();
+    let mut lanes = [0.; 8];
+    for block in blocks {
+        for (lane, &(_, i)) in lanes.iter_mut().zip(block) {
+            *lane += weights[i];
+        }
+    }
+    let [a, b, c, d, e, f, g, h] = lanes;
+    let mut sum = ((a + b) + (c + d)) + ((e + f) + (g + h));
+    for &(_, i) in tail {
+        sum += weights[i];
+    }
+    sum
 }
 
 fn merge(total: &mut [[F; 2]], block: &[[F; 2]]) {
@@ -488,6 +510,28 @@ mod tests {
         let r = LinearDensity::new(2.).unwrap().compute(&[grouped]).unwrap();
         assert_eq!(r.mass_density[[0, 2]], 8. / norm);
         assert_eq!(r.charge_density[[0, 2]], -2. / norm);
+    }
+
+    #[test]
+    fn fractional_compound_weights_at_slab_edge() {
+        let cell = SimBox::new(Cell::Lengths([4.; 3]), [0.; 3], [true; 3]).unwrap();
+        let positions = Array2::ones((8, 3));
+        let masses = Array1::from_elem(8, 0.1);
+        let charges = array![0.1, 0.1, 0.1, 0.1, -0.1, -0.1, -0.1, -0.1];
+        let labels = vec![0u64; 8];
+        let frame = LinearDensityFrame {
+            positions: positions.view(),
+            simbox: &cell,
+            masses: masses.view(),
+            charges: charges.view(),
+            partition: Some(&labels),
+        };
+        let r = LinearDensity::new(1.).unwrap().compute(&[frame]).unwrap();
+        // Eight sequential additions of 0.1 fall one ulp below the pairwise
+        // mass 0.8, so the computed center lies just below the edge at 1.
+        let norm = 6.02214129e23 * 1e-24 * 16.;
+        assert_eq!(r.mass_density.row(0), array![0.8 / norm, 0., 0., 0.]);
+        assert!(r.charge_density.iter().all(|&q| q == 0.));
     }
 
     #[test]

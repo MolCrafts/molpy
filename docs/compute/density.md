@@ -305,7 +305,12 @@ trajectory grid. Moments use double precision.
 
 To follow residues, segments or fragments, pass their unsigned labels as
 `partition` on every frame. Each compound translates as a unit according
-to its mass center. Supply intact compounds if you want centers of whole
+to its mass center. As in MDAnalysis, compound masses and charges use
+pairwise summation, while the weighted coordinates accumulate in member
+order. Rounding can place a center just below a mathematical slab edge.
+The computed center determines the slab.
+
+Supply intact compounds if you want centers of whole
 molecules, since the calculation uses selected coordinates as supplied
 without minimum-image reconstruction. Each selected compound must have
 positive total mass. For trajectories already in memory, `compute` accepts

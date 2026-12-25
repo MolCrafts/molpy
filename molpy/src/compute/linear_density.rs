@@ -22,6 +22,9 @@ py_result! {
 
 /// Mass and charge profiles of atoms or compound mass centers.
 ///
+/// Compound masses and charges use pairwise summation. Weighted coordinates
+/// accumulate in member order, which can affect binning at slab edges.
+///
 /// Args:
 ///     bin_size: Requested slab width in Å (default 0.25).
 #[pyclass(module = "molpy.compute", name = "LinearDensity", frozen)]
