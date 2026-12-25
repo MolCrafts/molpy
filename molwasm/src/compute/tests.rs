@@ -216,6 +216,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         Pca,
         Kmeans,
         FreeVolume,
+        Sasa,
         PoreSizeDistribution,
     ];
     #[cfg(feature = "voronoi")]
@@ -456,6 +457,7 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     holds_spec_defaults(ok(Pca::new(2, None)), &[]);
     holds_spec_defaults(ok(Kmeans::new(2, None, None)), &[]);
     holds_spec_defaults(ok(FreeVolume::new(0.0, None, None)), &[]);
+    holds_spec_defaults(ok(Sasa::new(None, None)), &[]);
     holds_spec_defaults(ok(PoreSizeDistribution::new(0.5, None)), &[]);
 
     #[cfg(feature = "voronoi")]
@@ -1170,6 +1172,40 @@ fn errors_are_the_core_compute_error() {
         ("channel", JsValue::from(0)),
     ])));
     assert!(err.contains("TimeCorrelation"), "{err}");
+}
+
+#[wasm_bindgen_test]
+fn sasa_keeps_unselected_blockers() {
+    for count in [
+        1.5,
+        f64::NAN,
+        f64::INFINITY,
+        js_sys::Number::MAX_SAFE_INTEGER,
+    ] {
+        assert!(Sasa::new(None, Some(count)).is_err());
+    }
+    let calc = ok(Sasa::new(Some(0.0), Some(1.0)));
+    let input = object(vec![
+        ("positions", shaped(vec![0., 0., 0., 1., 0., 0.], &[2, 3])),
+        ("radii", reals(&[1., 1.])),
+        ("residues", naturals(&[1, 0])),
+        ("selection", list(vec![true.into(), false.into()])),
+    ]);
+    let result = ok(ok(calc.compute(&input)).to_json());
+    let areas = get(&result, "areas");
+    assert_eq!(get(&areas, "0").as_f64(), Some(-1.0));
+    assert_eq!(get(&areas, "1").as_f64(), Some(0.0));
+    for key in ["selection", "residues"] {
+        let original = get(&input, key);
+        Reflect::set(&input, &key.into(), &true.into()).unwrap();
+        assert!(calc.compute(&input).is_err());
+        // A second read of either optional property throws.
+        let getter = Closure::once_into_js(move || original);
+        let descriptor = object(vec![("get", getter)]);
+        let target: &Object = input.unchecked_ref();
+        Object::define_property(target, &key.into(), descriptor.unchecked_ref());
+    }
+    assert!(calc.compute(&input).is_ok());
 }
 
 #[wasm_bindgen_test]

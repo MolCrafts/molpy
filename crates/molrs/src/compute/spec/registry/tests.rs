@@ -237,6 +237,7 @@ fn cases() -> Result<Vec<Case>, ComputeError> {
         case(Pca::new(2)?),
         case(Kmeans::new(3)?),
         case(FreeVolume::new(0.0)?),
+        case(crate::compute::Sasa::new(1.4, 960)?),
         case(PoreSizeDistribution::new(0.5)?),
     ];
     #[cfg(feature = "voronoi")]

@@ -96,8 +96,8 @@ analysis family has its own page under [Compute](../compute/index.md).
 | neighbour search | `mp.core.NeighborList`, `mp.core.Neighbors` (core, not on `molpy.compute`) | [NeighborList](../compute/neighborlist.md) |
 | rdf | `Rdf`, `SiteRdf`, `CorrelationFunction` | [RDF](../compute/rdf.md) |
 | density | `LinearDensity`, `LocalDensity`, `GaussianDensity`, `LabDensity`, `SphereVoxelization` | [Density](../compute/density.md) |
-| porosity | `FreeVolume`, `PoreSizeDistribution` | [Porosity](../compute/porosity.md) |
 | diffraction | `StaticStructureFactorDebye`, `StaticStructureFactorDirect`, `DiffractionPattern` | [Diffraction](../compute/diffraction.md) |
+| porosity | `FreeVolume`, `PoreSizeDistribution`, `Sasa` | [Porosity](../compute/porosity.md) |
 | pmft | `PmftXy`, `PmftXyt`, `PmftXyz`, `PmftR12` | [PMFT](../compute/pmft.md) and [query_orientations](../compute/pmft.md#different-query-and-point-populations) |
 | distribution | `DistributionFunction`, `CombinedDistribution`, `Axis` | [Distribution](../compute/distribution.md) |
 | internal coordinates | `BatOrder`, `Bat`, `BatCartesian` | [Bond-angle-torsion coordinates](../compute/distribution.md#reversible-bond-angle-torsion-coordinates) |

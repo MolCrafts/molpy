@@ -9,9 +9,11 @@
 mod free_volume;
 mod geometry;
 mod pore_size;
+mod sasa;
 
 pub use free_volume::{FreeVolume, FreeVolumeInput, FreeVolumeResult};
 pub use pore_size::{PoreSizeDistribution, PoreSizeDistributionInput, PoreSizeDistributionResult};
+pub use sasa::{Sasa, SasaInput, SasaResult};
 
 #[cfg(test)]
 mod tests {

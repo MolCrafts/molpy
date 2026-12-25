@@ -7554,6 +7554,36 @@ class FiniteFieldPolarizability:
     def tunables(self) -> list[tuple[str, Any]]: ...
 
 @final
+class Sasa:
+    """Nonperiodic Shrake–Rupley solvent-accessible surface area."""
+    def __new__(
+        cls, *, probe_radius: float | None = None, n_sphere_points: int | None = None
+    ) -> Self: ...
+    def compute(
+        self,
+        *,
+        positions: ArrayF,
+        radii: ArrayF,
+        residues: Sequence[int] | npt.NDArray[np.integer[Any]] | None = None,
+        selection: ArrayBool | None = None,
+    ) -> SasaResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class SasaResult:
+    """Atom or residue areas in Å² and atom-level sampling details."""
+    @property
+    def areas(self) -> ArrayF: ...
+    @property
+    def mapping(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def n_exposed(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def selection(self) -> ArrayBool: ...
+
+@final
 class FreeVolume:
     """Monte Carlo accessible volume of a hard probe in a periodic cell
     (``molrs::compute::FreeVolume``). Lengths in Å."""

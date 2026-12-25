@@ -353,7 +353,7 @@
 //! | `decomposition` | [`Pca`] of any [`FeatureMatrix`] |
 //! | `kmeans` | [`Kmeans`] over any [`FeatureMatrix`] |
 //! | `voronoi` | `RadicalVoronoi`, `VoronoiDomainAnalysis`, `VoronoiVoidAnalysis`, `VoronoiIntegration`, `FiniteFieldPolarizability` (feature `voronoi`) |
-//! | `porosity` | [`FreeVolume`], [`PoreSizeDistribution`] |
+//! | `porosity` | [`FreeVolume`], [`PoreSizeDistribution`], [`Sasa`] |
 
 mod bat;
 mod binning;
@@ -471,7 +471,7 @@ pub use polymer::{
 };
 pub use porosity::{
     FreeVolume, FreeVolumeInput, FreeVolumeResult, PoreSizeDistribution, PoreSizeDistributionInput,
-    PoreSizeDistributionResult,
+    PoreSizeDistributionResult, Sasa, SasaInput, SasaResult,
 };
 pub use rdf::{Rdf, RdfAccumulator, RdfResult, SiteRdf, SiteRdfAccumulator, SiteRdfResult};
 /// Crate-internal: the input guards every neighbor-consuming kernel calls

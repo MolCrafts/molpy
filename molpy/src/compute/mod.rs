@@ -55,6 +55,7 @@ mod porosity;
 mod rdf;
 mod rmsd;
 mod rmsf;
+mod sasa;
 mod shape;
 mod site_rdf;
 mod spectroscopy;
@@ -96,6 +97,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     decomposition::register(m)?;
     kmeans::register(m)?;
     porosity::register(m)?;
+    sasa::register(m)?;
     voronoi::register(m)?;
     Ok(())
 }
