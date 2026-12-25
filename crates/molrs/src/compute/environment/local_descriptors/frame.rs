@@ -22,8 +22,8 @@ impl Inertia {
         let scale = libm::scalbn(1., libm::ilogb(scale));
         if scale > self.scale {
             let ratio = (self.scale / scale).powi(2);
-            self.diag = self.diag.map(|v| v * ratio);
-            self.off = self.off.map(|v| v * ratio);
+            self.diag = vec3::scale(self.diag, ratio);
+            self.off = vec3::scale(self.off, ratio);
             self.scale = scale;
         }
         let [x, y, z] = bond.map(|v| v / self.scale);
@@ -60,6 +60,11 @@ impl Inertia {
             rows[1] = [0., c, s];
             rows[2] = [0., s, -c];
         }
+        let rotate = |rows: &mut Mat3, i: usize, j: usize, c: F, s: F| {
+            let (u, v) = (rows[i], rows[j]);
+            rows[i] = vec3::add(vec3::scale(u, c), vec3::scale(v, s));
+            rows[j] = vec3::sub(vec3::scale(v, c), vec3::scale(u, s));
+        };
         for _ in 0..90 {
             for k in 0..2 {
                 if e[k].abs() <= 2. * f32::EPSILON * (d[k].abs() + d[k + 1].abs()) {
@@ -106,9 +111,7 @@ impl Inertia {
                     e[k + 1] *= c;
                 }
                 let (c, s) = unit_rotation(c, s);
-                let (u, v) = (rows[k], rows[k + 1]);
-                rows[k] = std::array::from_fn(|j| c * u[j] + s * v[j]);
-                rows[k + 1] = std::array::from_fn(|j| c * v[j] - s * u[j]);
+                rotate(&mut rows, k, k + 1, c, s);
             }
         }
         // Recompute residuals from the original tensor. Small-angle Jacobi
@@ -116,30 +119,30 @@ impl Inertia {
         let [a, b, c] = self.diag;
         let [xy, xz, yz] = self.off;
         let tensor = [[a, xy, xz], [xy, b, yz], [xz, yz, c]];
+        let apply = |v| tensor.map(|row| vec3::dot(row, v));
         let tolerance = 4. * F::EPSILON * (a + b + c);
         for _ in 0..8 {
             let mut changed = false;
             for (i, j) in [(0, 1), (0, 2), (1, 2)] {
                 let (u, v) = (rows[i], rows[j]);
-                let au = tensor.map(|r| vec3::dot(r, u));
+                let au = apply(u);
                 let residual = vec3::dot(au, v);
                 if residual.abs() <= tolerance {
                     continue;
                 }
-                let av = tensor.map(|r| vec3::dot(r, v));
+                let av = apply(v);
                 let diff = (vec3::dot(au, u) - vec3::dot(av, v)) * 0.5;
                 let tangent = residual / (diff + diff.hypot(residual).copysign(diff));
                 let cos = (1. + tangent * tangent).sqrt().recip();
                 let sin = tangent * cos;
-                rows[i] = std::array::from_fn(|k| cos * u[k] + sin * v[k]);
-                rows[j] = std::array::from_fn(|k| cos * v[k] - sin * u[k]);
+                rotate(&mut rows, i, j, cos, sin);
                 changed = true;
             }
             if !changed {
                 break;
             }
         }
-        let mut d = rows.map(|u| vec3::dot(tensor.map(|r| vec3::dot(r, u)), u));
+        let mut d = rows.map(|u| vec3::dot(apply(u), u));
         for i in 0..2 {
             let mut least = i;
             for j in i + 1..3 {

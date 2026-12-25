@@ -97,11 +97,7 @@ impl Compute for LocalDescriptors {
             .expect("packed displacements")
             .as_chunks::<3>()
             .0;
-        let mut counts = if self.max_num_neighbors == 0 {
-            Vec::new()
-        } else {
-            vec![0; n]
-        };
+        let mut counts = (self.max_num_neighbors != 0).then(|| vec![0; n]);
         let mut selected = Vec::with_capacity(bonds.len());
         for (k, ((&i, &j), bond)) in nl
             .query_point_indices()
@@ -123,7 +119,7 @@ impl Compute for LocalDescriptors {
                     index: 3 * k + c,
                 });
             }
-            if self.max_num_neighbors != 0 {
+            if let Some(counts) = &mut counts {
                 if counts[i] == self.max_num_neighbors {
                     continue;
                 }
