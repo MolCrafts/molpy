@@ -296,6 +296,24 @@ mod tests {
     }
 
     #[test]
+    fn fitted_frame_recovers_a_rotated_cube() {
+        use molrs::op::{det3, quat_conj};
+
+        let q = [1., 2., 3., 4.];
+        let fit = cubatic(&[q, quat_mul(q, [0.5; 4])]).unwrap();
+        let relative = quat_to_matrix(quat_mul(quat_conj(q), fit.orientation));
+        // The 24 proper cubic rotations are signed permutations with det +1.
+        let symmetry = relative.map(|row| row.map(F::round));
+        assert_eq!(det3(&symmetry), 1.);
+        for (row, expected) in relative.into_iter().zip(symmetry) {
+            assert_eq!(expected.map(F::abs).iter().sum::<F>(), 1.);
+            for (value, target) in row.into_iter().zip(expected) {
+                assert!((value - target).abs() < 1e-7);
+            }
+        }
+    }
+
+    #[test]
     fn twist_about_common_axis() {
         let twist = rotation([0., 0., 1.], 30_f64.to_radians());
         let r = cubatic(&[ID, twist]).unwrap();

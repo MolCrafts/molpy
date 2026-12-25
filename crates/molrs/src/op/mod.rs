@@ -68,7 +68,7 @@ pub use numeric::{
     F, F3, F3View, Fnx3, Fnx3View, I, Idx, Mat3, Pbc3, Quat, Vec3, to_mat3, to_vec3,
 };
 pub use random::standard_normal;
-#[cfg(feature = "builder")]
+#[cfg(any(feature = "builder", feature = "compute"))]
 pub(crate) use rigid::direction;
 pub use rigid::{
     Rigid, alignment_axis_angle, axis_angle, compose_rigid, orthonormal_frame,
