@@ -36,8 +36,8 @@ pub(crate) trait BondBasis {
     /// Whether the basis is planar (`e^{ikθ}`) rather than spherical.
     fn planar(&self) -> bool;
 
-    /// Evaluate the basis on the bond `disp` (Å, not normalised) into `out`
-    /// (`n_components` long). `false` when the bond has no direction in this
+    /// Evaluate the independent components (m ≥ 0 for spherical harmonics)
+    /// on the bond `disp` (Å) into `out`. Return `false` for no direction in this
     /// basis (zero length, or zero in-plane length); `out` is then untouched.
     fn evaluate(&self, disp: Vec3, dist_sq: Option<F>, out: &mut [Complex]) -> bool;
 
@@ -77,7 +77,8 @@ pub(crate) trait BondBasis {
         let mut values = Array2::from_elem((n, m_count), Complex::ZERO);
         // None distinguishes an isolated particle from one with only zero weights.
         let mut totals = vec![None; n];
-        let mut buf = vec![Complex::ZERO; m_count];
+        let center = m_count / 2;
+        let mut buf = vec![Complex::ZERO; m_count - center];
         for (k, (&i, &j)) in nlist
             .query_point_indices()
             .iter()
@@ -131,9 +132,12 @@ pub(crate) trait BondBasis {
                 // Keep both sums in units of the largest usable weight seen
                 // at this end, even for subnormal or near-maximum weights.
                 let mut row = values.row_mut(particle);
+                let row = &mut row.as_slice_mut().expect("row-major harmonics")[center..];
                 if weight > *scale {
                     let factor = *scale / weight;
-                    row.mapv_inplace(|v| v.scale(factor));
+                    for v in &mut *row {
+                        *v = v.scale(factor);
+                    }
                     *total *= factor;
                     *scale = weight;
                 }
@@ -156,7 +160,16 @@ pub(crate) trait BondBasis {
                 });
             }
             let inv = total.recip();
-            row.mapv_inplace(|v| v.scale(inv));
+            let row = row.as_slice_mut().expect("row-major harmonics");
+            for v in &mut row[center..] {
+                *v = v.scale(inv);
+            }
+            // Real weights preserve Y(l, -m) = (-1)^m conj(Y(l, m)).
+            // Reconstruct once per particle. Planar rows have center = 0.
+            for m in 1..=center {
+                let sign = if m & 1 == 0 { 1.0 } else { -1.0 };
+                row[center - m] = row[center + m].conj().scale(sign);
+            }
         }
         Ok(QlmTable {
             order,
@@ -217,7 +230,6 @@ impl BondBasis for SphericalHarmonic {
         let Some(cos_theta) = Self::polar_cosine(disp, dist_sq) else {
             return false;
         };
-        let center = self.l as usize;
         // exp(iφ) is the unit projection onto the xy plane. Keep atan2's
         // convention at the poles and avoid squaring range loss at extremes.
         let xy = Complex::new(disp[0], disp[1]);
@@ -230,14 +242,8 @@ impl BondBasis for SphericalHarmonic {
         let mut phase = Complex::ONE;
         for (m, &norm) in self.normalization.iter().enumerate() {
             let amplitude = norm * legendre_plm(self.l, m as u32, cos_theta);
-            let value = phase.scale(amplitude);
+            out[m] = phase.scale(amplitude);
             phase = phase * rotation;
-            out[center + m] = value;
-            if m > 0 {
-                // Y(l, -m) = (-1)^m conj(Y(l, m)).
-                let sign = if m & 1 == 0 { 1.0 } else { -1.0 };
-                out[center - m] = value.conj().scale(sign);
-            }
         }
         true
     }

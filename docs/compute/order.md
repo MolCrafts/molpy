@@ -241,8 +241,13 @@ counts as solid when it has enough such bonds.
 Those $q_{\ell m}$ vectors are not recomputed. The Steinhardt result keeps the
 complex coefficients of every degree it evaluated, and `result.qlm(6)` hands
 over the table for $\ell = 6$. `SolidLiquid` reads its degree from that table,
-so it has no `l` of its own: the choice of $\ell$ was made once, upstream. Its
-constructor takes only the two thresholds that define "solid".
+so it has no `l` of its own. By default, the bond score is the real part of
+the complex dot product divided by both vector norms. Set `normalize_q=False`
+to use the raw real part. A bond counts at both ends only when its score is
+finite and strictly exceeds `q_threshold`. A particle with no outgoing neighbours
+has undefined harmonics, so its bonds never count. A finite zero vector scores
+zero, which counts if the threshold is negative. An atom is solid when at least
+`n_threshold` of its bonds count.
 
 ```python
 from molpy.compute import SolidLiquid
