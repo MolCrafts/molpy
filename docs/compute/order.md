@@ -193,8 +193,12 @@ anything by hand.
 
 When a bond represents a shared interface, its area can measure how much
 that neighbour contributes. Supply one finite, nonnegative `float64` weight
-per row of the half-shell table. Both ends use the same weight. The local
-harmonic becomes
+per row. In a half-shell table each bond contributes to both ends with
+the same weight. For directed bonds use `mp.core.Neighbors(False, n, n, ...)`
+with both indices referring to the same particles in the same order. A row
+$i \to j$ contributes only to $i$. Repeated rows count separately and the
+reverse bond can have its own weight and displacement. The local harmonic
+becomes
 
 $$
 q_{\ell m}(i) = \frac{\sum_j w_{ij}Y_{\ell m}(\hat r_{ij})}{\sum_j w_{ij}}.
@@ -202,9 +206,11 @@ $$
 
 Each particle with usable bonds needs positive total weight. Directionless
 bonds contribute to neither sum, and particles without usable bonds have
-zero local harmonics. Omitting `weights` gives every bond unit weight.
+NaN harmonics and invariants. Omitting `weights` gives every bond unit weight.
 
 `Steinhardt` and `Hexatic` use the displacements stored in `neighbors`.
+Steinhardt uses $r=\sqrt{\mathtt{dist\_sq}}$ when supplied and the
+displacement norm otherwise, with $\cos\theta=d_z/r$ clamped to $[-1,1]$.
 For a periodic system, supply minimum-image vectors. Recomputing them from
 single-precision coordinates can change the bond angles, especially when
 the box is large compared with a bond.
@@ -212,7 +218,8 @@ the box is large compared with a bond.
 For example, give the bond along $x$ three times the weight of the one
 along $y$. Both $q_\ell$ and $w_\ell$ use these harmonics. With
 `average=True`, the second pass gives the central particle and each
-neighbour an equal vote, even across a zero-weight bond.
+outgoing neighbour an equal vote, even across a zero-weight bond. An
+undefined neighbour therefore makes the averaged result undefined.
 
 ```python
 pairs = mp.core.Neighbors(
@@ -357,6 +364,7 @@ hexatic from a crystal.
 
 For planar bonds, `weights` averages the complex phases with the same
 per-particle normalization. Only nonzero in-plane displacements contribute.
+Without such bonds, both components of `psi` are NaN.
 The two perpendicular bonds above have opposite sixfold phases, so the
 central value is $(3-1)/(3+1)=0.5$.
 

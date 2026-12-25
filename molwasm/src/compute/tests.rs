@@ -711,6 +711,25 @@ fn bond_order_uses_pair_weights() {
 }
 
 #[wasm_bindgen_test]
+fn directed_bond_order_serializes_undefined_particles() {
+    let sites = frame(&[[1., 1., 1.], [2., 1., 1.], [6., 6., 6.]], 8., false);
+    let query = crate::core::NeighborQuery::new(&sites, 1.1).unwrap();
+    let pairs = query.query(&sites).unwrap();
+    let data = object(vec![("neighbors", pairs.into())]);
+    let hexatic = ok(ok(Hexatic::new(6)).compute(&data));
+    let psi = get(&ok(hexatic.to_json()), "psi");
+    assert_eq!(get(&get(&psi, "0"), "re").as_f64(), Some(1.));
+    for component in ["re", "im"] {
+        assert!(get(&get(&psi, "2"), component).as_f64().unwrap().is_nan());
+    }
+    let order = ok(ok(Steinhardt::new(vec![4], None, Some(true), Some(true))).compute(&data));
+    let features = get(&get(&ok(order.to_json()), "features"), "data");
+    for index in ["4", "5"] {
+        assert!(get(&features, index).as_f64().unwrap().is_nan());
+    }
+}
+
+#[wasm_bindgen_test]
 fn order_tables_flow_from_steinhardt_to_solid_liquid() {
     let sites = lattice(3);
     let table = neighbors(&sites, 3.0, 1.1);
