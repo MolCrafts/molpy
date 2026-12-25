@@ -355,6 +355,7 @@
 //! | `voronoi` | `RadicalVoronoi`, `VoronoiDomainAnalysis`, `VoronoiVoidAnalysis`, `VoronoiIntegration`, `FiniteFieldPolarizability` (feature `voronoi`) |
 //! | `porosity` | [`FreeVolume`], [`PoreSizeDistribution`] |
 
+mod bat;
 mod binning;
 mod cluster;
 mod contacts;
@@ -391,6 +392,10 @@ mod time_series;
 mod voronoi;
 
 // Re-exports
+pub use bat::{
+    Bat, BatCartesian, BatCartesianInput, BatCartesianResult, BatInput, BatOrder, BatOrderInput,
+    BatOrderResult, BatResult,
+};
 pub use binning::{Axis, Histogram, UpperEdge};
 pub use cluster::{Cluster, ClusterInput, ClusterResult};
 pub use contacts::{CloseContacts, CloseContactsInput, CloseContactsResult};

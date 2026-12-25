@@ -39,6 +39,7 @@
 //! console.log(gr.toJSON().rdf.data);
 //! ```
 
+mod bat;
 mod config;
 mod dielectric;
 mod distribution;
@@ -64,6 +65,7 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
+pub use bat::*;
 pub use config::{Axis, RegularGrid};
 pub use dielectric::*;
 pub use distribution::*;

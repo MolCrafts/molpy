@@ -39,6 +39,9 @@ REQUIRED: dict[str, dict[str, object]] = {
     "Rmsd": {},
     "RouseModes": {"beads": 4, "modes": 2},
     "OriginMoments": {"n_groups": 2, "stride": 1},
+    "BatOrder": {},
+    "Bat": {},
+    "BatCartesian": {},
     "TorsionStates": {"trans_cutoff": 2.0, "chain_length": 3},
     "StateTransitions": {"n_states": 3, "n_groups": 2},
     "CoordinationEnvironment": {
