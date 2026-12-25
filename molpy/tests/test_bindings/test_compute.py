@@ -7,7 +7,7 @@ tests pin what the binding itself owns:
   ``{spec.name for spec in ComputeSpec.all()}``;
 * **signature parity** — ``__init__`` takes exactly the spec's parameters and
   ``compute`` exactly the spec's input fields, every optional one ``None``; a
-  stream only (``Msd``, ``Vacf``, ``Rdf``, ``SiteRdf``, ``ContactSurvival``, ``EnergyDrift``) has no ``compute`` and its
+  stream only (``Msd``, ``ElapsedMsd``, ``Rmsf``, ``Vacf``, ``Rdf``, ``SiteRdf``, ``ContactSurvival``, ``EnergyDrift``) has no ``compute`` and its
   accumulator's ``push`` takes every spec input;
 * **defaults parity** — a class built from its required arguments alone holds
   the spec's defaults (``tunables()``), so no default is typed in a binding;
@@ -33,8 +33,10 @@ REQUIRED: dict[str, dict[str, object]] = {
     # time series
     "Correlator": {"kernel": "product", "max_lag": 4},
     "Msd": {"max_lag": 4},
+    "ElapsedMsd": {},
     "Vacf": {"max_lag": 4},
     "BinaryTransport": {"charge": 1.0},
+    "Rmsd": {},
     "RouseModes": {"beads": 4, "modes": 2},
     "OriginMoments": {"n_groups": 2, "stride": 1},
     "ProteinTorsions": {"family": "phi"},
@@ -61,6 +63,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "Survival": {"kind": "continuous", "max_lag": 4},
     "ContactSurvival": {"cutoff": 2.0, "max_lag": 4},
     "EnergyDrift": {"n_atoms": 4},
+    "Rmsf": {},
     "Derivative": {"stencil": "central"},
     "Unwrap": {},
     "Spectrum": {"window": "hann", "pad": 2},
@@ -90,6 +93,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "LocalDensity": {"r_max": 1.5},
     "GaussianDensity": {"dims": [4, 4, 4], "sigma": 0.5},
     "SphereVoxelization": {"dims": [4, 4, 4], "r_max": 0.5},
+    "LabDensity": {"grid": RegularGrid.centered([2.0] * 3, [2] * 3)},
     "SpatialDistribution": {"grid": RegularGrid.centered([4.0, 4.0, 4.0], [4, 4, 4])},
     "DistributionFunction": {"observable": "distance", "axis": Axis(0.0, 3.0, 10)},
     "CombinedDistribution": {
@@ -103,6 +107,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "PairPresence": {"r0": 1.0, "exclude_self": True},
     "VanHove": {"axis": Axis(0.0, 2.0, 10), "lags": [1, 2]},
     "HBonds": {},
+    "HelixGeometry": {},
     # order and environment
     "Steinhardt": {"l": [6]},
     "Hexatic": {"k": 6},
@@ -113,7 +118,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "BondOrientationalOrder": {"n_theta": 4, "n_phi": 8},
     "LocalDescriptors": {"l_max": 4},
     "LocalBondProjection": {},
-    "EnvironmentMatch": {"rmsd_threshold": 0.1},
+    "EnvironmentMatch": {"threshold": 0.1},
     "AngularSeparationGlobal": {},
     "AngularSeparationNeighbor": {},
     "PmftR12": {"r_max": 2.0, "n_r": 4, "n_t1": 4, "n_t2": 4},
@@ -166,7 +171,16 @@ def _compute_classes() -> set[str]:
     }
 
 
-STREAMS = {"Msd", "Vacf", "Rdf", "SiteRdf", "EnergyDrift", "ContactSurvival"}
+STREAMS = {
+    "Msd",
+    "ElapsedMsd",
+    "Rmsf",
+    "Vacf",
+    "Rdf",
+    "SiteRdf",
+    "EnergyDrift",
+    "ContactSurvival",
+}
 
 
 def _is_stream(name: str) -> bool:

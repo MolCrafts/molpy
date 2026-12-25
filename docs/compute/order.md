@@ -193,8 +193,12 @@ anything by hand.
 
 When a bond represents a shared interface, its area can measure how much
 that neighbour contributes. Supply one finite, nonnegative `float64` weight
-per row of the half-shell table. Both ends use the same weight. The local
-harmonic becomes
+per row. In a half-shell table each bond contributes to both ends with
+the same weight. For directed bonds use `mp.core.Neighbors(False, n, n, ...)`
+with both indices referring to the same particles in the same order. A row
+$i \to j$ contributes only to $i$. Repeated rows count separately and the
+reverse bond can have its own weight and displacement. The local harmonic
+becomes
 
 $$
 q_{\ell m}(i) = \frac{\sum_j w_{ij}Y_{\ell m}(\hat r_{ij})}{\sum_j w_{ij}}.
@@ -202,9 +206,11 @@ $$
 
 Each particle with usable bonds needs positive total weight. Directionless
 bonds contribute to neither sum, and particles without usable bonds have
-zero local harmonics. Omitting `weights` gives every bond unit weight.
+NaN harmonics and invariants. Omitting `weights` gives every bond unit weight.
 
 `Steinhardt` and `Hexatic` use the displacements stored in `neighbors`.
+Steinhardt uses $r=\sqrt{\mathtt{dist\_sq}}$ when supplied and the
+displacement norm otherwise, with $\cos\theta=d_z/r$ clamped to $[-1,1]$.
 For a periodic system, supply minimum-image vectors. Recomputing them from
 single-precision coordinates can change the bond angles, especially when
 the box is large compared with a bond.
@@ -212,7 +218,8 @@ the box is large compared with a bond.
 For example, give the bond along $x$ three times the weight of the one
 along $y$. Both $q_\ell$ and $w_\ell$ use these harmonics. With
 `average=True`, the second pass gives the central particle and each
-neighbour an equal vote, even across a zero-weight bond.
+outgoing neighbour an equal vote, even across a zero-weight bond. An
+undefined neighbour therefore makes the averaged result undefined.
 
 ```python
 pairs = mp.core.Neighbors(
@@ -315,10 +322,45 @@ Note the 0.058 for the isotropic case. That is not zero, and with $N$ particles
 it never will be: $S$ has a finite-size floor of roughly $1/\sqrt{N}$. Always
 compare weak order against a randomized control at the same $N$.
 
-`Cubatic` reads the same director array and asks the harder question of
-four-fold, cube-like alignment. It has no closed form and searches for the
-best cubic frame by simulated annealing, which is why its constructor carries
-a `seed` and the annealing schedule.
+### Cubatic order
+
+Two cubes can share a vertical axis while their horizontal faces point in
+different directions. To measure this twist, `Cubatic` takes one scalar-first
+quaternion $(w,x,y,z)$ per particle. It normalizes each row and rejects
+zero or nonfinite rows. Here the second cube turns 30° about $z$.
+
+```python
+import molpy as mp
+import numpy as np
+
+half_angle = np.deg2rad(30) / 2
+frames = np.array([[1., 0., 0., 0.],
+                   [np.cos(half_angle), 0., 0., np.sin(half_angle)]])
+fit = mp.compute.Cubatic(seed=7).compute(orientations=frames)
+print(round(fit.order, 6))          # 0.895833
+print(fit.particle_order.tolist())  # both scores are 11/16
+```
+
+For the three rotated unit axes $u_a$ of a frame $q$, its tensor is
+$H(q)=2\sum_a u_a^{\otimes 4}-D$, where
+$D_{ijkl}=\frac25(\delta_{ij}\delta_{kl}+\delta_{ik}\delta_{jl}+\delta_{il}\delta_{jk})$.
+The `global_tensor` is the mean $G$ of these tensors. The fit maximizes
+
+$$
+S(q)=1-\frac{\lVert G-H(q)\rVert_F^2}{\lVert H(q)\rVert_F^2}.
+$$
+
+The fitted quaternion `orientation` gives the columns of `director_basis`,
+the tensor `cubatic_tensor` and the score `order`. Cubic symmetries can
+give several equivalent orientations. Each entry of `particle_order`
+evaluates $S$ at that particle's own frame against the same $G$.
+
+Each of `n_chains` seeded searches tries at most `n_steps` rotations of up
+to 0.1 radians. The temperature starts at `initial_temp`, multiplies by
+`cooling_rate` after each accepted move and stops the search at or below
+`min_temp`. Each chain refines its best frame by maximizing over rotations
+in each of the three coordinate planes for up to 32 sweeps. The highest
+refined score wins.
 
 ### Two-dimensional systems
 
@@ -357,6 +399,7 @@ hexatic from a crystal.
 
 For planar bonds, `weights` averages the complex phases with the same
 per-particle normalization. Only nonzero in-plane displacements contribute.
+Without such bonds, both components of `psi` are NaN.
 The two perpendicular bonds above have opposite sixfold phases, so the
 central value is $(3-1)/(3+1)=0.5$.
 

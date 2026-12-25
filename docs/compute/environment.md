@@ -31,7 +31,7 @@ encoding:
     field: phi
     type: quantitative
     title: "φ (deg)"
-    scale: {domain: [0, 360]}
+    scale: {domain: [-180, 180]}
   y:
     field: theta
     type: quantitative
@@ -69,7 +69,6 @@ a body-fixed frame to see anything; that is [Spatial](spatial.md) and
 ```python
 import numpy as np
 import molpy as mp
-from molpy.compute import BondOrientationalOrder
 
 a = 5.26
 basis = np.array([[0, 0, 0], [0.5, 0.5, 0], [0.5, 0, 0.5], [0, 0.5, 0.5]])
@@ -90,16 +89,29 @@ configuration and goes into the constructor:
 nl = mp.core.NeighborList(4.5)
 nl.build(crystal.coords, crystal.box)
 nlist = nl.neighbors()
-diagram = BondOrientationalOrder(n_theta=36, n_phi=72).compute(neighbors=nlist)
+diagram = mp.compute.BondOrientationalOrder(n_theta=36, n_phi=72).compute(neighbors=nlist)
 
 counts = diagram.raw_counts
 print(counts.shape, diagram.theta_edges.shape)       # -> (36, 72) (37,)
 print(int(counts.sum()), int((counts > 0).sum()))    # -> 3072 28
 ```
 
-`raw_counts` is the integer histogram and `bond_order` the same grid
-normalized as a density on the sphere; the two edge arrays are one longer
-than their axis, as histogram edges always are.
+`raw_counts` records the number of bond directions in each cell. Rows span
+polar angles $\theta \in [0, \pi]$ and columns span azimuths
+$\phi \in [-\pi, \pi]$. The edges are in radians. Integrating
+$\sin\theta\,d\theta\,d\phi$ over a cell gives its solid angle in steradians,
+
+$$
+\Omega_{ij} = (\phi_{j+1} - \phi_j)(\cos\theta_i - \cos\theta_{i+1}).
+$$
+
+`bond_order` is the count divided by $\Omega_{ij}$, in bonds per steradian.
+Integrating this density recovers the total number of directions.
+
+```python
+area = np.outer(-np.diff(np.cos(diagram.theta_edges)), np.diff(diagram.phi_edges))
+np.testing.assert_allclose((diagram.bond_order * area).sum(), counts.sum(), rtol=1e-12)
+```
 
 3072 is 256 × 12: each bond is counted once **from each end**, so the total is
 twice the pair count from the [neighbour list](neighborlist.md). Do not confuse
@@ -112,22 +124,34 @@ theta = 0.5 * (diagram.theta_edges[:-1] + diagram.theta_edges[1:])
 print(round(float(np.degrees(theta[0])), 1))         # -> 2.5
 ```
 
-Angles are in radians, like the rest of the angular machinery.
-
 ## Environments can be matched atom by atom
 
 The diagram pools every atom into one map. Sometimes the question is the
 opposite one: which atoms share the *same* environment? `EnvironmentMatch`
-compares each atom's set of neighbour vectors with every other atom's, and
-groups atoms whose sets agree to within an RMSD threshold. In a perfect
-crystal every site is equivalent, so there is exactly one group:
+pairs the bonds of two nonempty environments one to one. Every pair of
+vectors must differ by **strictly less** than `threshold` in Å. In the lab
+frame two opposite bonds of equal length therefore differ by twice their
+length. The sorted lengths in `fingerprints` alone cannot establish a match.
+In this FCC crystal every site has the same set of bond vectors.
 
 ```python
-from molpy.compute import EnvironmentMatch
-
-matched = EnvironmentMatch(rmsd_threshold=0.1).compute(neighbors=nlist)
-print(matched.n_clusters, len(matched.cluster_idx))  # -> 1 256
+matched = mp.compute.EnvironmentMatch(threshold=0.1).compute(neighbors=nlist)
+assert matched.n_clusters == 1 and len(matched.cluster_idx) == 256
 ```
+
+With `registration=True`, each candidate assignment gets a least-squares
+rotation about the central atom. Reflections and translations are excluded.
+A single bond at or beyond the threshold rules out that assignment even
+when the RMSD is small. This tests the fitted rotation for each assignment,
+without searching for a rotation that minimises the largest error. Unlike
+freud's greedy pairing and sampled registration, the search considers every
+assignment that survives the geometric bounds. Its worst-case cost grows
+factorially, so registration refuses more than eight neighbours by default
+(`max_neighbors_for_registration`).
+
+Matches link atoms into connected components. Two atoms can therefore share
+a label through a third even when they do not match directly. An atom with
+no bonds forms its own class.
 
 The result labels every atom with its environment class, and it is a
 partition: it can be passed wherever a compute takes a `partition`, for
@@ -144,10 +168,10 @@ cutoff reaches past the first shell and mixes several coordination environments;
 or the molecules tumble and you need a body-fixed frame.
 
 **Bands of intensity near $\theta = 0$ and $\theta = \pi$.**
-Cells near the poles subtend less solid angle, so a *uniform* distribution of
-directions does **not** give uniform counts per cell — it gives counts
-proportional to $\sin\theta$. Divide it out before reading the map, exactly as on
-the [Distribution](distribution.md) page.
+Cells near the poles subtend less solid angle. Even an isotropic sample
+therefore gives fewer counts per cell near the poles than at the equator.
+Use `bond_order` to compare densities across rows. It already accounts for
+each cell's solid angle.
 
 **Everything lands in a few cells and the system is not a crystal.**
 Check that the cutoff is not so small that only one or two neighbours are found
@@ -165,6 +189,36 @@ need rotational invariance.
 - Run it on random points and confirm the map is featureless once the
   $\sin\theta$ weight is accounted for.
 - Compare `counts.sum()` with `2 * nlist.n_pairs`. They must agree.
+
+## Signed bond projections
+
+To measure how far a bond extends along a chosen axis, use
+`mp.compute.LocalBondProjection`. Each row of the neighbour table contributes
+one row to each result, in the same order. A half-shell table contributes only
+its stored direction. For a displacement $d$ and reference vector $a$,
+`projections` gives $a \cdot d$ and `normed_projections` gives
+$(a \cdot d)/\lVert d\rVert$. Both retain the scale of $a$, so choose unit
+vectors when you want direction cosines. A coincident pair has zero displacement
+and no direction, giving zero in the first array and NaN in the second.
+
+By default the axes are in the lab frame. To attach them to the system points,
+supply one quaternion $(w,x,y,z)$ per point. For a bond from query $i$ to
+point $j$, the calculation first rotates the displacement into the frame of
+$j$. Here the second point's half turn about $z$ makes a lab displacement of
+two along $x$ point along negative $x$ in that frame.
+
+```python
+pairs = mp.core.Neighbors(
+    False, 2, 1, [0], [1], disp=[[2.0, 0.0, 0.0]]
+)
+result = mp.compute.LocalBondProjection().compute(
+    neighbors=pairs,
+    proj_vectors=np.array([[3.0, 0.0, 0.0]]),
+    orientations=np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]),
+)
+assert result.projections[0, 0] == -6.0
+assert result.normed_projections[0, 0] == -3.0
+```
 
 ## References
 

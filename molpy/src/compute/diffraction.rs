@@ -48,7 +48,9 @@ py_result! {
 ///     Where to evaluate S(k).
 /// sinc_tolerance : float, optional
 ///
-/// ``compute(positions=)`` over one ``(N, 3)`` snapshot.
+///     Use unity for smaller absolute phase arguments. Exact zero always gives unity.
+///
+/// ``compute(positions=, simbox=None)`` over one nonempty snapshot.
 #[pyclass(module = "molpy.compute", name = "StaticStructureFactorDebye", frozen)]
 pub(crate) struct PyStaticStructureFactorDebye {
     inner: StaticStructureFactorDebye,
@@ -66,15 +68,25 @@ impl PyStaticStructureFactorDebye {
         Ok(Self { inner })
     }
 
-    #[pyo3(signature = (*, positions))]
+    /// Evaluate the normalized pair sum, with S(0) equal to the particle count.
+    ///
+    /// Args:
+    ///     positions: Nonempty (N, 3) array of coordinates in Å.
+    ///     simbox: Apply minimum images along periodic axes. Omit for raw distances.
+    ///
+    /// Raises:
+    ///     ValueError: The population is empty or positions lack three columns.
+    #[pyo3(signature = (*, positions, simbox = None))]
     fn compute(
         &self,
         py: Python<'_>,
         positions: ArrayArg2<'_, f64>,
+        simbox: Option<PyRef<'_, PyBox>>,
     ) -> Result<PyStaticStructureFactorDebyeResult> {
         let out = {
             let input = StaticStructureFactorDebyeInput {
                 positions: positions.as_array(),
+                simbox: simbox.as_ref().map(|simbox| &simbox.inner),
             };
             py.detach(|| self.inner.compute(input))
         }?;
@@ -95,7 +107,8 @@ described!(PyStaticStructureFactorDebye, StaticStructureFactorDebye);
 /// n_bins : int, optional
 ///     Bin the box's reciprocal lattice isotropically up to ``k_max`` (the
 ///     core ``isotropic``). Give either ``k_vecs`` or both ``k_max`` and
-///     ``n_bins``.
+///     ``n_bins``. The signed grid includes the origin once and closes the
+///     final bin at ``k_max``. Both modes require a nonempty population.
 ///
 /// ``compute(positions=, simbox=None)``.
 #[pyclass(module = "molpy.compute", name = "StaticStructureFactorDirect", frozen)]

@@ -12,8 +12,8 @@ use crate::compute::{Axis, ComputeError, require_quaternions};
 /// `q_i* · r · q_i` (Å), binned on
 /// `[−x_max, x_max) × [−y_max, y_max) × [−z_max, z_max)`.
 ///
-/// Mirrors `freud.pmft.PmftXyz`
-/// ([source](https://github.com/glotzerlab/freud/blob/main/freud/pmft/PmftXyz.cc)).
+/// Mirrors `freud.pmft.PMFTXYZ`
+/// ([source](https://github.com/glotzerlab/freud/blob/v3.6.1/freud/pmft/PMFTXYZ.cc)).
 /// Orientations are quaternions `(w, x, y, z)`, `N × 4`, normalised (a zero
 /// quaternion is an error); without them the bond is binned in the lab
 /// frame. The reference measure is the box volume (orthorhombic boxes).
@@ -53,21 +53,22 @@ impl PairCoordinate for Xyz {
     type Orientation = Quat;
     type Orientations<'a> = ArrayView2<'a, F>;
     type Dim = Ix3;
-    const DIM: usize = 3;
     const LAB_FRAME: Option<Quat> = Some([1.0, 0.0, 0.0, 0.0]);
 
-    fn orientations(quaternions: ArrayView2<'_, F>) -> Result<Vec<Quat>, ComputeError> {
-        require_quaternions(quaternions, "orientation quaternions")
+    fn orientations(
+        quaternions: ArrayView2<'_, F>,
+        field: &'static str,
+    ) -> Result<Vec<Quat>, ComputeError> {
+        require_quaternions(quaternions, field)
     }
 
     fn axes(&self) -> &[Axis] {
         &self.axes
     }
 
-    fn coords(&self, disp: Vec3, oi: Quat, _oj: Quat, out: &mut [F]) -> bool {
-        // q⁻¹ · v · q, with q⁻¹ = q* for a unit quaternion.
-        out.copy_from_slice(&rotate_by_quat(quat_conj(oi), disp));
-        true
+    fn projection(oi: Quat) -> impl Fn(Vec3, Quat) -> Vec3 {
+        let inverse = quat_conj(oi);
+        move |disp, _| rotate_by_quat(inverse, disp)
     }
 
     fn ref_measure(&self, simbox: &SimBox) -> Result<F, ComputeError> {
@@ -89,6 +90,7 @@ crate::compute::spec::compute_spec! {
     inputs {
         pairs: Neighbors;
         orientations: Quaternions, optional;
+        query_orientations: Quaternions, optional;
     }
 }
 
@@ -103,6 +105,7 @@ mod tests {
     fn lab(p: Pmft<Xyz>, nl: &molrs::core::Neighbors) -> super::super::PmftResult<Xyz> {
         p.compute(PmftInput {
             pairs: nl,
+            query_orientations: None,
             orientations: None,
         })
         .unwrap()
@@ -156,6 +159,7 @@ mod tests {
             .unwrap()
             .compute(PmftInput {
                 pairs: &nl,
+                query_orientations: None,
                 orientations: Some(orient.view()),
             })
             .unwrap();
@@ -184,6 +188,7 @@ mod tests {
             .unwrap()
             .compute(PmftInput {
                 pairs: &nl,
+                query_orientations: None,
                 orientations: Some(orient.view()),
             })
             .unwrap_err();

@@ -115,6 +115,27 @@ class TestShape:
 
 
 class TestFeatures:
+    def test_truncated_pca_preserves_total_variance(self) -> None:
+        x = np.array([[2.0, 0.0], [-2.0, 0.0], [0.0, 1.0], [0.0, -1.0]])
+        fit = mp.compute.Pca(1, standardize=False).compute(features=x)
+        np.testing.assert_allclose(fit.variance / fit.total_variance, [0.8])
+
+    def test_cartesian_pca_reuses_the_fitted_basis(self) -> None:
+        x = np.array([[1.0, 7.0], [5.0, 7.0]])
+        fit = mp.compute.Pca(1, standardize=False).compute(features=x)
+        np.testing.assert_array_equal(fit.variance, [8.0])
+        np.testing.assert_array_equal(fit.mean, [3.0, 7.0])
+        np.testing.assert_array_equal(fit.scale, [1.0, 1.0])
+        np.testing.assert_array_equal(fit.axes, [[1.0], [0.0]])
+        for field in (fit.axes, fit.mean, fit.scale):
+            field[:] = 0.0
+        np.testing.assert_array_equal(
+            fit.transform(features=np.array([[8.0, 9.0]])), [[5.0]]
+        )
+        for bad in (np.ones((1, 3)), np.array([[np.inf, 2.0]])):
+            with pytest.raises(ValueError):
+                fit.transform(features=bad)
+
     def test_array_to_pca_to_kmeans_to_partition(self) -> None:
         rng = np.random.default_rng(0)
         features = np.vstack(

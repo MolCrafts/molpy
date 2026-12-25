@@ -2,7 +2,11 @@
 
 use std::sync::LazyLock;
 
+use crate::compute::ElapsedMsd;
+use crate::compute::HelixGeometry;
 use crate::compute::ProteinTorsions;
+use crate::compute::Rmsd;
+use crate::compute::Rmsf;
 use crate::compute::SiteRdf;
 use crate::compute::{
     AngularSeparationGlobal, AngularSeparationNeighbor, BinaryTransport, BondOrientationalOrder,
@@ -13,8 +17,8 @@ use crate::compute::{
     DipoleRateCrossSpectrum, DisplacementShells, DistributionFunction, EinsteinHelfandSpectrum,
     EnergyDrift, EnvironmentMatch, FreeVolume, GaussianDensity, GreenKuboSpectrum, GyrationTensor,
     HBonds, Hexatic, InertiaTensor, InternalCoordinate, KineticEnergy, Kmeans, KramersKronig,
-    LinearFit, LocalBondProjection, LocalDensity, LocalDescriptors, MassDensity, Msd, Nematic,
-    OnsagerCorrelation, OriginMoments, PairPresence, Pca, Percolation, Plateau, Pmft,
+    LabDensity, LinearFit, LocalBondProjection, LocalDensity, LocalDescriptors, MassDensity, Msd,
+    Nematic, OnsagerCorrelation, OriginMoments, PairPresence, Pca, Percolation, Plateau, Pmft,
     PolarizabilityParts, PoreSizeDistribution, R12, RamanSpectrum, Rdf, ReorientationAcf,
     RingPiercing, RotationalAutocorrelation, RouseModes, RouteAgreement, SiteExchange, SolidLiquid,
     SpatialDistribution, Spectrum, SphereVoxelization, StateTransitions, StaticDielectric,
@@ -27,8 +31,10 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         // time series: the estimator, its surfaces, the series operations
         Correlator::spec(),
         Msd::spec(),
+        ElapsedMsd::spec(),
         Vacf::spec(),
         BinaryTransport::spec(),
+        Rmsd::spec(),
         RouseModes::spec(),
         OriginMoments::spec(),
         ProteinTorsions::spec(),
@@ -46,6 +52,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         Survival::spec(),
         ContactSurvival::spec(),
         EnergyDrift::spec(),
+        Rmsf::spec(),
         Derivative::spec(),
         Unwrap::spec(),
         Spectrum::spec(),
@@ -75,6 +82,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         LocalDensity::spec(),
         GaussianDensity::spec(),
         SphereVoxelization::spec(),
+        LabDensity::spec(),
         SpatialDistribution::spec(),
         DistributionFunction::<InternalCoordinate>::spec(),
         CombinedDistribution::<2>::spec(),
@@ -85,6 +93,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         PairPresence::spec(),
         VanHove::spec(),
         HBonds::spec(),
+        HelixGeometry::spec(),
         // order and environment
         Steinhardt::spec(),
         Hexatic::spec(),

@@ -126,9 +126,11 @@ macro_rules! bound {
 fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
     let specs = bound![
         Correlator,
+        ElapsedMsd,
         Msd,
         Vacf,
         BinaryTransport,
+        Rmsd,
         RouseModes,
         OriginMoments,
         ProteinTorsions,
@@ -146,6 +148,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         Survival,
         ContactSurvival,
         EnergyDrift,
+        Rmsf,
         Derivative,
         Unwrap,
         Spectrum,
@@ -172,6 +175,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         LocalDensity,
         GaussianDensity,
         SphereVoxelization,
+        LabDensity,
         SpatialDistribution,
         DistributionFunction,
         CombinedDistribution,
@@ -181,6 +185,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         PairPresence,
         VanHove,
         HBonds,
+        HelixGeometry,
         Steinhardt,
         Hexatic,
         SolidLiquid,
@@ -308,6 +313,7 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
         &[],
     );
     holds_spec_defaults(ok(Msd::new(4, None, None, None)), &[]);
+    holds_spec_defaults(Rmsf::new(), &[]);
     holds_spec_defaults(ok(Vacf::new(4, None, None, None)), &[]);
     holds_spec_defaults(ok(OnsagerCorrelation::new(4, None)), &[]);
     holds_spec_defaults(ok(DipoleAcf::new(4, None, None, None)), &[]);
@@ -366,6 +372,11 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
         vec![1, 1, 1],
     ));
     holds_spec_defaults(ok(SpatialDistribution::new(&grid, None)), &[]);
+    assert!(LabDensity::new(&grid).is_err());
+    let open = RegularGrid {
+        inner: molrs::compute::RegularGrid::centered([2.0; 3], [2; 3]).unwrap(),
+    };
+    holds_spec_defaults(ok(LabDensity::new(&open)), &[]);
     let axis = ok(Axis::new(0.0, 4.0, 8));
     holds_spec_defaults(ok(DistributionFunction::new("distance", &axis)), &[]);
     holds_spec_defaults(
@@ -404,11 +415,13 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     );
     holds_spec_defaults(ok(VanHove::new(&axis, vec![1, 2], None, None, None)), &[]);
     holds_spec_defaults(ok(HBonds::new(None, None, None, None)), &[]);
+    holds_spec_defaults(ok(HelixGeometry::new(None)), &[]);
 
     holds_spec_defaults(ok(Steinhardt::new(vec![6], None, None, None)), &[]);
     holds_spec_defaults(ok(Hexatic::new(6)), &[]);
     holds_spec_defaults(ok(SolidLiquid::new(None, None, None)), &[]);
     holds_spec_defaults(ok(ContinuousCoordination::new(2.0)), &[]);
+    holds_spec_defaults(Rmsd::new(), &[]);
     holds_spec_defaults(Nematic::new(), &[]);
     holds_spec_defaults(ok(Cubatic::new(None, None, None, None, None, None)), &[]);
 
@@ -431,7 +444,7 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     holds_spec_defaults(CenterOfMass::new(), &[]);
     holds_spec_defaults(GyrationTensor::new(), &[]);
     holds_spec_defaults(InertiaTensor::new(), &[]);
-    holds_spec_defaults(ok(Pca::new(2)), &[]);
+    holds_spec_defaults(ok(Pca::new(2, None)), &[]);
     holds_spec_defaults(ok(Kmeans::new(2, None, None)), &[]);
     holds_spec_defaults(ok(FreeVolume::new(0.0, None, None)), &[]);
     holds_spec_defaults(ok(PoreSizeDistribution::new(0.5, None)), &[]);
@@ -477,6 +490,28 @@ fn a_given_option_is_applied_and_only_it() {
 }
 
 // ------------------------------------------------------- per-family seams
+
+#[wasm_bindgen_test]
+fn elapsed_msd_groups_physical_lags() {
+    let frame = |time: F| {
+        object(vec![
+            ("a", shaped(vec![time, 0., 0., 0., 0., 0.], &[2, 3])),
+            ("time", JsValue::from(time)),
+        ])
+    };
+    let msd = ElapsedMsd::new();
+    let frames = list(vec![frame(0.), frame(1.), frame(3.), frame(4.)]);
+    let result = ok(msd.compute(&frames));
+    assert_eq!(result.inner.lag_times.to_vec(), [0., 1., 2., 3., 4.]);
+    assert_eq!(result.inner.counts.to_vec(), [4, 2, 1, 2, 1]);
+    assert_eq!(result.inner.mean.to_vec(), [0., 0.5, 2., 4.5, 8.]);
+    assert_eq!(
+        result.inner.per_item.column(0).to_vec(),
+        [0., 1., 4., 9., 16.]
+    );
+    assert_eq!(result.inner.per_item.column(1).to_vec(), [0.; 5]);
+    assert!(msd.compute(&list(vec![frame(1.), frame(1.)])).is_err());
+}
 
 #[wasm_bindgen_test]
 fn time_series_curve_feeds_a_fit_through_its_handle() {
@@ -571,6 +606,28 @@ fn vacf_folds_one_velocity_record_per_frame() {
         object(vec![("a", reals(&[1.0])), ("dt", JsValue::from(2.0))]),
     ]);
     assert!(message(vacf.compute(&ragged)).contains("dt"));
+}
+
+#[wasm_bindgen_test]
+fn rmsf_fits_frames_and_preserves_empty_residues() {
+    let first = object(vec![
+        ("positions", reals(&[0., 0., 0.])),
+        ("reference", reals(&[3., 0., 0.])),
+    ]);
+    let next = object(vec![("positions", reals(&[2., 0., 0.]))]);
+    let rmsf = Rmsf::new();
+    let out = ok(rmsf.compute(&list(vec![first.clone(), next.clone()])));
+    assert_eq!(out.inner.rmsf[0], 0.);
+    assert!(message(rmsf.compute(&list(vec![next, first]))).contains("reference"));
+    let mapping = |index| {
+        object(vec![
+            ("residue_indices", naturals(&[index])),
+            ("masses", reals(&[1.])),
+            ("n_residues", JsValue::from(2)),
+        ])
+    };
+    assert_eq!(ok(out.residues(&mapping(1))), [-1., 0.]);
+    assert!(message(out.residues(&mapping(2))).contains("residue_indices"));
 }
 
 /// `EnergyDrift` folds one `{ time, energy }` record per sample: E = −100 +
@@ -725,6 +782,53 @@ fn presence_round_trips_into_survival_through_to_json() {
 }
 
 #[wasm_bindgen_test]
+fn local_bond_projection_preserves_scale_and_undefined_directions() {
+    let sites = [[0.0; 3], [2.0, 0.0, 0.0], [6.0; 3], [6.0; 3]];
+    let data = object(vec![
+        ("neighbors", neighbors(&sites, 12.0, 2.1).into()),
+        ("proj_vectors", reals(&[3.0, 0.0, 0.0, 0.0, 2.0, 0.0])),
+        (
+            "orientations",
+            reals(&[
+                1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+            ]),
+        ),
+    ]);
+    let result = ok(ok(LocalBondProjection::new().compute(&data)).to_json());
+    let fields = super::wire::Fields::new(&result, "LocalBondProjectionResult").unwrap();
+    let raw = fields.matrix("projections", None).unwrap();
+    let normed = fields.matrix("normed_projections", None).unwrap();
+    assert_eq!(raw, ndarray::array![[-6.0, 0.0], [0.0, 0.0]]);
+    assert_eq!(normed.dim(), (2, 2));
+    assert_eq!(normed.row(0).to_vec(), [-3.0, 0.0]);
+    assert!(normed.row(1).iter().all(|v| v.is_nan()));
+}
+
+#[wasm_bindgen_test]
+fn cubatic_frame_order() {
+    let calc = ok(Cubatic::new(None, None, None, None, None, None));
+    let frames = reals(&[1., 0., 0., 0., 0.5, 0.5, 0.5, 0.5]);
+    let result = ok(calc.compute(&object(vec![("orientations", frames)])));
+    let json = ok(result.to_json());
+    assert!((get(&json, "order").as_f64().unwrap() - 1.).abs() < 1e-12);
+    assert_eq!(Array::from(&get(&json, "particle_order")).length(), 2);
+    for key in ["global_tensor", "cubatic_tensor"] {
+        assert_eq!(Array::from(&get(&get(&json, key), "data")).length(), 81);
+    }
+    assert!(
+        calc.compute(&object(vec![("directors", reals(&[0., 0., 1.]))]))
+            .is_err()
+    );
+    assert!(
+        calc.compute(&object(vec![
+            ("orientations", reals(&[1., 0., 0., 0.])),
+            ("directors", reals(&[0., 0., 1.])),
+        ]))
+        .is_err()
+    );
+}
+
+#[wasm_bindgen_test]
 fn bond_order_uses_pair_weights() {
     let sites = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
     let data = object(vec![
@@ -736,6 +840,25 @@ fn bond_order_uses_pair_weights() {
     assert!((psi.inner.psi[0].norm() - 0.5).abs() < 1e-12);
     let q = ok(ok(Steinhardt::new(vec![4], None, None, None)).compute(&data));
     assert!((q.inner.ql()[[0, 0]] - 0.875).abs() < 1e-12);
+}
+
+#[wasm_bindgen_test]
+fn directed_bond_order_serializes_undefined_particles() {
+    let sites = frame(&[[1., 1., 1.], [2., 1., 1.], [6., 6., 6.]], 8., false);
+    let query = crate::core::NeighborQuery::new(&sites, 1.1).unwrap();
+    let pairs = query.query(&sites).unwrap();
+    let data = object(vec![("neighbors", pairs.into())]);
+    let hexatic = ok(ok(Hexatic::new(6)).compute(&data));
+    let psi = get(&ok(hexatic.to_json()), "psi");
+    assert_eq!(get(&get(&psi, "0"), "re").as_f64(), Some(1.));
+    for component in ["re", "im"] {
+        assert!(get(&get(&psi, "2"), component).as_f64().unwrap().is_nan());
+    }
+    let order = ok(ok(Steinhardt::new(vec![4], None, Some(true), Some(true))).compute(&data));
+    let features = get(&get(&ok(order.to_json()), "features"), "data");
+    for index in ["4", "5"] {
+        assert!(get(&features, index).as_f64().unwrap().is_nan());
+    }
 }
 
 #[wasm_bindgen_test]
@@ -757,6 +880,47 @@ fn order_tables_flow_from_steinhardt_to_solid_liquid() {
         Neighbors::try_from_js_value(table_js).unwrap().n_pairs(),
         81
     );
+}
+
+#[wasm_bindgen_test]
+fn environment_vector_threshold() {
+    let sites = [[1., 1., 1.], [2., 1., 1.], [5., 1., 1.], [5., 2.125, 1.]];
+    let input = object(vec![("neighbors", neighbors(&sites, 10., 1.25).into())]);
+    for (threshold, register, count) in [(0.2, false, 4), (0.125, true, 2), (0.2, true, 1)] {
+        let matcher = ok(EnvironmentMatch::new(threshold, Some(register), Some(1)));
+        assert_eq!(ok(matcher.compute(&input)).inner.n_clusters, count);
+    }
+}
+
+#[wasm_bindgen_test]
+fn truncated_pca_serializes_full_variance() {
+    let features = shaped(vec![2., 0., -2., 0., 0., 1., 0., -1.], &[4, 2]);
+    let fit = ok(ok(Pca::new(1, Some(false))).compute(&object(vec![("features", features)])));
+    let total = get(&ok(fit.to_json()), "total_variance").as_f64().unwrap();
+    assert!((total - 10. / 3.).abs() < 1e-12);
+}
+
+#[wasm_bindgen_test]
+fn cartesian_pca_projects_new_rows() {
+    let features = shaped(vec![1.0, 7.0, 5.0, 7.0], &[2, 2]);
+    let fit = ok(ok(Pca::new(1, Some(false))).compute(&object(vec![("features", features)])));
+    let result = ok(fit.to_json());
+    for (key, expected) in [
+        ("axes", vec![1.0, 0.0]),
+        ("variance", vec![8.0]),
+        ("mean", vec![3.0, 7.0]),
+        ("scale", vec![1.0, 1.0]),
+    ] {
+        assert_eq!(
+            Float64Array::new(&get(&get(&result, key), "data")).to_vec(),
+            expected
+        );
+    }
+    let row = shaped(vec![8.0, 9.0], &[1, 2]);
+    let scores = ok(fit.transform(&object(vec![("features", row)])));
+    assert_eq!(Float64Array::new(&get(&scores, "data")).to_vec(), [5.0]);
+    let bad = shaped(vec![8.0], &[1, 1]);
+    assert!(message(fit.transform(&object(vec![("features", bad)]))).contains("n_cols"));
 }
 
 #[wasm_bindgen_test]
@@ -782,7 +946,7 @@ fn groups_take_any_partition_and_feature_matrix() {
     assert_eq!(com.inner.centers.nrows(), 2);
 
     let features = shaped(vec![0.0, 0.0, 0.1, 0.0, 5.0, 5.0, 5.1, 5.0], &[4, 2]);
-    let pca = ok(ok(Pca::new(1)).compute(&object(vec![("features", features)])));
+    let pca = ok(ok(Pca::new(1, None)).compute(&object(vec![("features", features)])));
     let kmeans =
         ok(ok(Kmeans::new(2, None, None)).compute(&object(vec![("features", pca.into())])));
     let labels = &kmeans.inner.labels;
@@ -795,6 +959,32 @@ fn groups_take_any_partition_and_feature_matrix() {
         ("weights", reals(&[1.0; 4])),
     ])));
     assert_eq!(gyration.radius_of_gyration().len(), 2);
+}
+
+#[wasm_bindgen_test]
+fn scattering_respects_the_box_and_requires_particles() {
+    let debye = ok(StaticStructureFactorDebye::new(vec![0.0, 1.0], Some(0.0)));
+    let pair = reals(&[-3.5, 0.0, 0.0, 3.5, 0.0, 0.0]);
+    let raw = ok(debye.compute(&object(vec![("positions", pair.clone())])));
+    assert_eq!(raw.inner.sk[0], 2.0);
+    assert!((raw.inner.sk[1] - (1.0 + 7.0_f64.sin() / 7.0)).abs() < 1e-10);
+    let free = JsBox {
+        inner: cube_box(8.0, false),
+    };
+    let open = object(vec![("positions", pair.clone()), ("simbox", free.into())]);
+    assert_eq!(ok(debye.compute(&open)).inner.sk, raw.inner.sk);
+    let periodic = object(vec![("positions", pair.clone()), ("simbox", js_box(8.0))]);
+    let wrapped = ok(debye.compute(&periodic));
+    assert!((wrapped.inner.sk[1] - (1.0 + 1.0_f64.sin())).abs() < 1e-10);
+    let iso = ok(StaticStructureFactorDirect::isotropic(0.5, 1));
+    assert_eq!(ok(iso.compute(&periodic)).inner.sk[0], 2.0);
+    let malformed = object(vec![("positions", pair), ("simbox", reals(&[8.0]))]);
+    assert!(debye.compute(&malformed).is_err());
+    let empty = object(vec![("positions", reals(&[])), ("simbox", js_box(8.0))]);
+    assert!(debye.compute(&empty).is_err());
+    assert!(iso.compute(&empty).is_err());
+    let explicit = ok(StaticStructureFactorDirect::new(vec![0.0; 3]));
+    assert!(explicit.compute(&empty).is_err());
 }
 
 #[wasm_bindgen_test]
@@ -812,6 +1002,38 @@ fn environment_and_pmft_read_neighbour_handles() {
         ("orientations", reals(&[0.0, 0.0, 0.0])),
     ])));
     assert_eq!(pmft.inner.density.dim(), (4, 4));
+}
+
+#[wasm_bindgen_test]
+fn pmft_cross_orientations() {
+    let points = frame(&[[1., 0., 0.], [5., 5., 0.]], 10., true);
+    let query = frame(&[[0.; 3]], 10., true);
+    let search = crate::core::NeighborQuery::new(&points, 1.5).unwrap();
+    let pairs = search.query(&query).unwrap();
+    let angles = reals(&[std::f64::consts::FRAC_PI_2]);
+    let data = object(vec![
+        ("pairs", pairs.into()),
+        ("query_orientations", angles),
+    ]);
+    let xy = ok(ok(PmftXy::new(2., 2., 4, 4)).compute(&data));
+    assert_eq!(xy.inner.raw_counts[[2, 1]], 1);
+    assert!(message(ok(PmftXyt::new(2., 2., 4, 4, 4)).compute(&data)).contains("orientations"));
+    assert!(message(ok(PmftR12::new(2., 2, 4, 4)).compute(&data)).contains("orientations"));
+    let data = object(vec![
+        ("pairs", search.query(&query).unwrap().into()),
+        ("query_orientations", shaped(vec![0., 0., 0., 1.], &[1, 4])),
+    ]);
+    let xyz = ok(ok(PmftXyz::new(2., 2., 2., 4, 4, 4)).compute(&data));
+    assert_eq!(xyz.inner.raw_counts[[1, 2, 2]], 1);
+    let data = object(vec![
+        ("pairs", search.query(&query).unwrap().into()),
+        ("orientations", reals(&[0., 1.])),
+        ("query_orientations", reals(&[std::f64::consts::FRAC_PI_2])),
+    ]);
+    let xyt = ok(ok(PmftXyt::new(2., 2., 4, 4, 4)).compute(&data));
+    assert_eq!(xyt.inner.raw_counts[[2, 1, 2]], 1);
+    let r12 = ok(ok(PmftR12::new(2., 2, 4, 4)).compute(&data));
+    assert_eq!(r12.inner.raw_counts[[1, 0, 3]], 1);
 }
 
 #[cfg(feature = "voronoi")]
@@ -914,4 +1136,91 @@ fn protein_torsions() {
     assert_eq!(result.inner.angles[[0, 0]], std::f64::consts::FRAC_PI_2);
     Reflect::set(&data, &"atom_names".into(), &list(vec![1.into()])).unwrap();
     assert!(torsions.compute(&data).is_err());
+}
+
+#[wasm_bindgen_test]
+fn lab_density_counts_empty_frames_and_serializes_exact_visits() {
+    let grid = ok(RegularGrid::new(
+        vec![0.0; 3],
+        vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        vec![1; 3],
+        vec![0; 3],
+    ));
+    let lab = ok(LabDensity::new(&grid));
+    let frame = |values: &[F]| object(vec![("positions", reals(values))]);
+    let mut result = ok(lab.compute(&list(vec![frame(&[1.0; 3]), frame(&[])])));
+    assert_eq!(result.inner.n_frames, 2);
+    assert_eq!(result.inner.density[[0, 0, 0]], 0.5);
+    let counts = get(&ok(result.to_json()), "counts");
+    assert_eq!(get(&get(&counts, "data"), "0").as_f64(), Some(1.0));
+    std::rc::Rc::make_mut(&mut result.inner).counts[[0, 0, 0]] = 1 << 53;
+    assert!(result.to_json().is_err());
+    assert!(lab.compute(&list(vec![frame(&[F::NAN; 3])])).is_err());
+}
+
+#[wasm_bindgen_test]
+fn hbond_topology_sites() {
+    let q = [-0.4, 0.2, 0.0];
+    let h = ok(HBonds::guess_hydrogens(
+        &[16., 2., 1.],
+        &q,
+        Some(vec![0, 1, 1]),
+        Some(1.5),
+        Some(2.5),
+        Some(0.1),
+    ));
+    assert_eq!(h, [1, 2]);
+    assert_eq!(
+        ok(HBonds::guess_acceptors(&q, Some(vec![0, 1, 0]), Some(-0.3))),
+        [0, 2]
+    );
+    let mut graph = crate::core::Topology::new(3);
+    assert!(HBonds::donor_hydrogen_pairs(&graph, &h).is_err());
+    graph.add_bonds(&[0, 1, 0, 2]).unwrap();
+    assert_eq!(ok(HBonds::donor_hydrogen_pairs(&graph, &h)), [0, 1, 0, 2]);
+}
+
+#[wasm_bindgen_test]
+fn helix_geometry_splits_gaps_and_uses_reference() {
+    let points = (0..10)
+        .flat_map(|i| {
+            let [x, y] = [[1., 0.], [0., 1.], [-1., 0.], [0., -1.]][i % 4];
+            [x, y, i as F]
+        })
+        .collect();
+    let data = object(vec![
+        ("positions", shaped(points, &[1, 10, 3])),
+        (
+            "residue_indices",
+            naturals(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 11]),
+        ),
+    ]);
+    let helix = ok(HelixGeometry::new(Some(vec![0., 0., -2.])));
+    let result = ok(helix.compute(&data));
+    assert_eq!(result.inner.local_axes.dim(), (1, 6, 3));
+    assert_eq!(result.inner.global_tilts[[0, 0]], 0.);
+    assert!(HelixGeometry::new(Some(vec![0.; 3])).is_err());
+    Reflect::set(&data, &"residue_indices".into(), &naturals(&[0; 10])).unwrap();
+    assert!(helix.compute(&data).is_err());
+}
+
+#[wasm_bindgen_test]
+fn rmsd_weighted_groups_share_the_fit() {
+    let compute = |weights: &[F]| {
+        let reference = vec![0., 0., 0., 1., 0., 0., 0., 1., 0., 2., 0., 0.];
+        let mut mobile = reference.clone();
+        mobile[9] += 2.;
+        Rmsd::new().compute(&object(vec![
+            ("positions", shaped(mobile, &[1, 4, 3])),
+            ("reference", shaped(reference, &[4, 3])),
+            ("fit", naturals(&[0, 1, 2])),
+            ("groups", list(vec![naturals(&[0, 3]), naturals(&[3])])),
+            ("weights", reals(&[1., 2., 1.])),
+            ("group_weights", reals(weights)),
+        ]))
+    };
+    let result = ok(compute(&[3., 1., 2.]));
+    assert_eq!(result.inner.fitted[0], 0.);
+    assert_eq!(result.inner.groups.row(0).to_vec(), [1., 2.]);
+    assert!(message(compute(&[1.])).contains("group_weights"));
 }
