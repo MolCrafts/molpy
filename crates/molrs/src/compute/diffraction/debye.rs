@@ -106,6 +106,23 @@ impl StaticStructureFactorDebye {
     }
 }
 
+enum DebyeImage<'a> {
+    Diagonal { lengths: [F; 3], inverse: [F; 3] },
+    General(&'a Mic),
+}
+
+impl DebyeImage<'_> {
+    fn apply(&self, dr: [F; 3]) -> [F; 3] {
+        match self {
+            // For a diagonal cell each axis independently minimizes distance.
+            Self::Diagonal { lengths, inverse } => {
+                std::array::from_fn(|i| dr[i] - (dr[i] * inverse[i]).round() * lengths[i])
+            }
+            Self::General(mic) => mic.apply(dr),
+        }
+    }
+}
+
 impl Compute for StaticStructureFactorDebye {
     type Input<'a> = StaticStructureFactorDebyeInput<'a>;
     type Output = StaticStructureFactorDebyeResult;
@@ -125,7 +142,25 @@ impl Compute for StaticStructureFactorDebye {
         // result is already N, regardless of the pair distances.
         let mut sk = Array1::from_elem(n_k, n as F);
         if self.k_values.iter().any(|&k| k != 0.0) {
-            let mic = input.simbox.filter(|b| !b.is_free()).map(SimBox::mic);
+            let general;
+            let mic = match input.simbox.filter(|b| !b.is_free()) {
+                None => None,
+                Some(b) => match b.matrix() {
+                    // BoxKind allows small tilts. Only an exactly diagonal cell
+                    // permits independent rounding, with zero inverse on free axes.
+                    [[x, 0.0, 0.0], [0.0, y, 0.0], [0.0, 0.0, z]] => {
+                        let lengths = [x, y, z];
+                        let pbc = b.pbc();
+                        let inverse =
+                            std::array::from_fn(|i| if pbc[i] { 1.0 / lengths[i] } else { 0.0 });
+                        Some(DebyeImage::Diagonal { lengths, inverse })
+                    }
+                    _ => {
+                        general = b.mic();
+                        Some(DebyeImage::General(&general))
+                    }
+                },
+            };
             // Each unordered pair contributes twice. Thread-local sums
             // avoid locking, though reduction order can affect rounding.
             let inv_n = 1.0 / n as F;
@@ -179,7 +214,7 @@ impl StaticStructureFactorDebye {
         acc: &mut Array1<F>,
         positions: ArrayView2<'_, F>,
         i: usize,
-        mic: Option<&Mic>,
+        mic: Option<&DebyeImage<'_>>,
     ) {
         let n = positions.nrows();
         for j in (i + 1)..n {
@@ -361,6 +396,25 @@ mod tests {
             .unwrap();
         let r = 50.0_f64.sqrt();
         assert!((result.sk[0] - (1.0 + r.sin() / r)).abs() < TOL);
+    }
+
+    #[test]
+    fn periodic_distance_across_multiple_cells_includes_tilt() {
+        let s = StaticStructureFactorDebye::new(&[1.0]).unwrap();
+        for tilt in [0.0, 2.0] {
+            let cell =
+                crate::core::Cell::Matrix([[8.0, tilt, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 4.0]]);
+            let simbox = SimBox::new(cell, [0.0; 3], [true; 3]).unwrap();
+            // Two translations along b and one backwards along c leave a unit offset.
+            let frame = frame_with(&[[0.0; 3], [2.0 * tilt + 1.0, 12.0, -4.0]]);
+            let result = s
+                .compute(StaticStructureFactorDebyeInput {
+                    positions: frame.view(),
+                    simbox: Some(&simbox),
+                })
+                .unwrap();
+            assert!((result.sk[0] - (1.0 + 1.0_f64.sin())).abs() < TOL);
+        }
     }
 
     #[test]
