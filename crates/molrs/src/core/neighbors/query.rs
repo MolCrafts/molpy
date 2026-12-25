@@ -136,25 +136,60 @@ impl NeighborQuery {
         let n_query = query_points.len();
         let cutoff_sq = self.lc.cutoff * self.lc.cutoff;
 
-        let mut nlist = Neighbors::empty(
-            QueryMode::CrossQuery {
-                n_query_points: n_query,
-                n_points: self.points.nrows(),
-            },
-            NeighborColumns::FULL,
-        );
+        let mode = QueryMode::CrossQuery {
+            n_query_points: n_query,
+            n_points: self.points.nrows(),
+        };
+        let search = |range: std::ops::Range<usize>| {
+            let mut nlist = Neighbors::empty(mode, NeighborColumns::FULL);
+            for qi in range {
+                self.lc.visit_neighbors_of_pt(
+                    query_points.point(qi),
+                    &self.simbox,
+                    |rj, dist_sq, diff| {
+                        if dist_sq <= cutoff_sq {
+                            nlist.push(qi as u32, rj, dist_sq, diff);
+                        }
+                    },
+                );
+            }
+            nlist
+        };
 
-        for qi in 0..n_query {
-            self.lc.visit_neighbors_of_pt(
-                query_points.point(qi),
-                &self.simbox,
-                |rj, dist_sq, diff| {
-                    if dist_sq <= cutoff_sq {
-                        nlist.push(qi as u32, rj, dist_sq, diff);
-                    }
-                },
-            );
-        }
+        #[cfg(feature = "rayon")]
+        let mut nlist = {
+            use rayon::prelude::*;
+
+            // Keep small batches off the pool and amortize scheduling and
+            // private column allocations over a minimum number of stencils.
+            const MIN_QUERIES: usize = 64;
+            let n_chunks = if n_query >= 2 * MIN_QUERIES && !self.points.is_empty() {
+                #[cfg(test)]
+                crate::core::test_thread_pool::ensure();
+                rayon::current_num_threads().min(n_query / MIN_QUERIES)
+            } else {
+                1
+            };
+            if n_chunks == 1 {
+                search(0..n_query)
+            } else {
+                // Indexed collection preserves query order even when workers
+                // finish out of order. Each stencil retains its serial order.
+                let width = n_query.div_ceil(n_chunks);
+                let parts: Vec<_> = (0..n_query)
+                    .into_par_iter()
+                    .step_by(width)
+                    .map(|start| search(start..(start + width).min(n_query)))
+                    .collect();
+                let mut out = Neighbors::empty(mode, NeighborColumns::FULL);
+                for mut part in parts {
+                    out.append(&mut part);
+                }
+                out
+            }
+        };
+        #[cfg(not(feature = "rayon"))]
+        let mut nlist = search(0..n_query);
 
         nlist.simbox = Some(self.simbox.clone());
         nlist
@@ -393,6 +428,37 @@ mod tests {
             for d in 0..3 {
                 assert_eq!(da[[k, d]], db[[k, d]], "disp[{}] bitwise", d);
             }
+        }
+    }
+
+    #[cfg(feature = "rayon")]
+    #[test]
+    fn cross_query_preserves_serial_order_across_chunks() {
+        let bx = SimBox::new(Cell::Lengths([10.0; 3]), [0.0; 3], [true; 3]).unwrap();
+        let refs = array![[0.0, 0.0, 0.0], [9.5, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let nq = NeighborQuery::new(&bx, refs.view(), 1.0).unwrap();
+        // An empty middle chunk separates two runs of coincidences,
+        // periodic crossings and exact cutoff hits. The tail is uneven.
+        let mut queries = ndarray::Array2::zeros((1001, 3));
+        queries.slice_mut(ndarray::s![300..700, 0]).fill(5.0);
+        let (x, y, z) = columns(&queries);
+        let pool = |n| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(n)
+                .build()
+                .unwrap()
+        };
+        let serial = pool(1).install(|| nq.query(queries.view()));
+        assert_eq!(serial.n_pairs(), 601 * 3);
+        let parallel = pool(3);
+        for points in [Points::from(queries.view()), Points::Columns([&x, &y, &z])] {
+            let pairs = parallel.install(|| nq.query(points));
+            assert_eq!(pairs.mode(), serial.mode());
+            let cell = pairs.simbox().unwrap();
+            assert_eq!(cell.matrix(), bx.matrix());
+            assert_eq!(cell.origin(), bx.origin());
+            assert_eq!(cell.pbc(), bx.pbc());
+            assert_bitwise_equal(&serial, &pairs);
         }
     }
 
