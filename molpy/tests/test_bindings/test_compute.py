@@ -137,6 +137,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "Kmeans": {"k": 2},
     # porosity
     "FreeVolume": {"probe_radius": 0.0},
+    "Sasa": {},
     "PoreSizeDistribution": {"spacing": 0.5},
     # voronoi
     "RadicalVoronoi": {},

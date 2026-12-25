@@ -49,6 +49,7 @@ mod piercing;
 mod pmft;
 mod porosity;
 mod rdf;
+mod sasa;
 mod shape;
 mod spectroscopy;
 mod time_series;
@@ -82,6 +83,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     decomposition::register(m)?;
     kmeans::register(m)?;
     porosity::register(m)?;
+    sasa::register(m)?;
     voronoi::register(m)?;
     Ok(())
 }

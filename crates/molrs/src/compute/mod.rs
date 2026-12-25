@@ -352,7 +352,7 @@
 //! | `decomposition` | [`Pca`] of any [`FeatureMatrix`] |
 //! | `kmeans` | [`Kmeans`] over any [`FeatureMatrix`] |
 //! | `voronoi` | `RadicalVoronoi`, `VoronoiDomainAnalysis`, `VoronoiVoidAnalysis`, `VoronoiIntegration`, `FiniteFieldPolarizability` (feature `voronoi`) |
-//! | `porosity` | [`FreeVolume`], [`PoreSizeDistribution`] |
+//! | `porosity` | [`FreeVolume`], [`PoreSizeDistribution`], [`Sasa`] |
 
 mod binning;
 mod cluster;
@@ -451,7 +451,7 @@ pub use piercing::{RingPiercing, RingPiercingInput, RingPiercingResult};
 pub use pmft::{PairCoordinate, Pmft, PmftInput, PmftResult, R12, Xy, Xyt, Xyz};
 pub use porosity::{
     FreeVolume, FreeVolumeInput, FreeVolumeResult, PoreSizeDistribution, PoreSizeDistributionInput,
-    PoreSizeDistributionResult,
+    PoreSizeDistributionResult, Sasa, SasaInput, SasaResult,
 };
 pub use rdf::{Rdf, RdfAccumulator, RdfResult};
 /// Crate-internal: the input guards every neighbor-consuming kernel calls
