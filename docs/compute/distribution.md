@@ -254,3 +254,44 @@ apparent peak height depends on binning.
 - [Spatial](spatial.md) — the full 3-D body-fixed distribution
 - [PMFT](pmft.md) — turning a distribution into a free energy
 - [API reference](../api/compute.md)
+
+## Reversible bond-angle-torsion coordinates
+
+To change a torsion while keeping the other internal coordinates fixed, first
+choose an order for reconstructing the molecule. `BatOrder` takes one connected
+molecule with at least three atoms. Use zero-based rows in molecular index
+order for the bonds, masses and positions. The heaviest terminal atom anchors
+the molecule unless you supply a terminal `initial_atom`. Its neighbor and
+that neighbor's heaviest remaining nonterminal neighbor complete the root.
+Higher indices win mass ties. A three-atom molecule permits a terminal third
+atom. A ring without a terminal atom has no such order.
+
+```python
+import molpy as mp
+import numpy as np
+
+order = mp.compute.BatOrder().compute(
+    bonds=[[0, 1], [1, 2], [2, 3]], masses=np.array([16., 12., 12., 1.])
+)
+positions = np.array([[[0., 0., 0.], [0., 0., 1.], [1., 0., 1.], [1., 1., 1.]]])
+bat = mp.compute.Bat().compute(order=order, positions=positions)
+rows = bat.coordinates
+rows[:, -1] += np.pi / 4
+turned = mp.compute.BatCartesian().compute(order=order, coordinates=rows).positions
+```
+
+Each row starts with the anchor's three coordinates, the azimuth and polar
+angle of the first bond, the rotation of the root plane about that bond,
+the two root bond lengths and the root angle. Three blocks of $N-3$ values
+follow in `order.placements` order, first lengths, then angles, then signed
+torsions. Lengths are in Å and angles in radians. Each placement lists the
+new atom followed by its three references. The first torsion about a central
+bond is absolute. Later torsions about that bond store their difference from
+the first, wrapped into $[-\pi,\pi)$. Editing the first rotates the group.
+Use `order.primary[i]` to find the first torsion for placement `i`.
+
+For wrapped positions pass one cell per frame as `boxes` to `Bat.compute`.
+The transform measures minimum-image bonds. Reconstruction keeps the anchor
+in its original image and places all other atoms relative to it. Collinear
+references cannot define a torsion plane. Editing a ring does not enforce
+closure of bonds outside the placement tree.

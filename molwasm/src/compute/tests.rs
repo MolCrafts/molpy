@@ -131,6 +131,9 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         BinaryTransport,
         RouseModes,
         OriginMoments,
+        BatOrder,
+        Bat,
+        BatCartesian,
         TorsionStates,
         StateTransitions,
         CoordinationEnvironment,
@@ -320,6 +323,9 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     holds_spec_defaults(ok(Spectrum::new("hann", 2)), &[]);
 
     holds_spec_defaults(ok(CumulativeTrapezoid::new(None)), &[]);
+    holds_spec_defaults(BatOrder::new(), &[]);
+    holds_spec_defaults(Bat::new(), &[]);
+    holds_spec_defaults(BatCartesian::new(), &[]);
     holds_spec_defaults(DebyeFit::new(), &[]);
     holds_spec_defaults(ok(LinearFit::new(0.1, 0.9)), &[]);
     holds_spec_defaults(ok(Plateau::new(0.1, 0.9)), &[]);
@@ -887,3 +893,5 @@ fn errors_are_the_core_compute_error() {
     ])));
     assert!(err.contains("TimeCorrelation"), "{err}");
 }
+
+mod bat;

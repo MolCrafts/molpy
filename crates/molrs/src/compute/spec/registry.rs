@@ -20,6 +20,7 @@ use crate::compute::{
     StaticStructureFactorDebye, StaticStructureFactorDirect, Steinhardt, Survival, TorsionStates,
     Ttcf, Unwrap, Vacf, VanHove, Xy, Xyt, Xyz,
 };
+use crate::compute::{Bat, BatCartesian, BatOrder};
 
 static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
     [
@@ -30,6 +31,9 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         BinaryTransport::spec(),
         RouseModes::spec(),
         OriginMoments::spec(),
+        BatOrder::spec(),
+        Bat::spec(),
+        BatCartesian::spec(),
         TorsionStates::spec(),
         StateTransitions::spec(),
         CoordinationEnvironment::spec(),

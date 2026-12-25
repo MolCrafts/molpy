@@ -30,6 +30,7 @@ mod output;
 mod spec;
 mod values;
 
+mod bat;
 mod cluster;
 mod contacts;
 mod decomposition;
@@ -61,6 +62,7 @@ use pyo3::prelude::*;
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     spec::register(m)?;
     values::register(m)?;
+    bat::register(m)?;
     time_series::register(m)?;
     fitting::register(m)?;
     kinetic::register(m)?;

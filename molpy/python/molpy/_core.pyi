@@ -8085,6 +8085,66 @@ class OriginMomentsResult:
     def alpha2(self) -> ArrayF: ...
 
 @final
+class BatOrder:
+    """Order one molecule for bond-angle-torsion coordinates."""
+    def __new__(cls) -> Self: ...
+    def compute(
+        self,
+        *,
+        bonds: Sequence[Sequence[int]],
+        masses: ArrayF,
+        initial_atom: int | None = None,
+    ) -> BatOrderResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class BatOrderResult:
+    @property
+    def root(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def placements(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def primary(self) -> npt.NDArray[np.uintp]: ...
+
+@final
+class Bat:
+    """Encode Cartesian frames in Å and radians."""
+    def __new__(cls) -> Self: ...
+    def compute(
+        self,
+        *,
+        order: BatOrderResult,
+        positions: ArrayF,
+        boxes: Sequence[Box] | None = None,
+    ) -> BatResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class BatResult:
+    @property
+    def coordinates(self) -> ArrayF: ...
+
+@final
+class BatCartesian:
+    """Decode BAT rows into whole molecules."""
+    def __new__(cls) -> Self: ...
+    def compute(
+        self, *, order: BatOrderResult, coordinates: ArrayF
+    ) -> BatCartesianResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class BatCartesianResult:
+    @property
+    def positions(self) -> ArrayF: ...
+
+@final
 class TorsionStates:
     """Signed rotamers, unit-circle coordinates and adjacent simultaneous jumps."""
     def __new__(cls, trans_cutoff: float, chain_length: int) -> Self: ...
