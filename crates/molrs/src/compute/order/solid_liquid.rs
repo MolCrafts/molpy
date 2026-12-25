@@ -218,7 +218,7 @@ mod tests {
     }
 
     #[test]
-    fn perpendicular_dipoles_score_zero() {
+    fn cancelled_and_perpendicular_dipoles_score_zero() {
         // Each source has one neighbour. The addition theorem gives P₁(x̂·ẑ) = 0.
         let z_bond = NeighborPair {
             i: 1,
@@ -239,22 +239,35 @@ mod tests {
             NeighborColumns::FULL,
             QueryMode::SelfQuery { n_points: 3 },
         );
-        let qlm = SphericalHarmonic::new(1).average(&directed, None).unwrap();
-        let norms = qlm.norms();
+        let dipole = SphericalHarmonic::new(1);
+        let perpendicular = dipole.average(&directed, None).unwrap();
+        let norms = perpendicular.norms();
         assert!(norms[0] > 0.0 && norms[1] > 0.0);
-        assert_eq!(qlm.bond_coherence(&half).unwrap()[0], 0.0);
-        for (threshold, count) in [(-0.1, 1), (0.0, 0)] {
-            let result = SolidLiquid::new()
-                .with_q_threshold(threshold)
-                .unwrap()
-                .with_n_threshold(1)
-                .compute(SolidLiquidInput {
-                    qlm: &qlm,
-                    neighbors: &half,
-                })
-                .unwrap();
-            assert_eq!(result.n_solid_bonds, [count, count, 0]);
-            assert_eq!(result.is_solid, [count == 1, count == 1, false]);
+        assert_eq!(perpendicular.bond_coherence(&half).unwrap()[0], 0.0);
+
+        // Averaging the opposite dipoles of a single pair cancels both exactly.
+        let cancelled = dipole
+            .average(&half, None)
+            .unwrap()
+            .neighbor_average(&half)
+            .unwrap();
+        let norms = cancelled.norms();
+        assert_eq!([norms[0], norms[1]], [0.0, 0.0]);
+
+        for qlm in [&perpendicular, &cancelled] {
+            for (threshold, count) in [(-0.1, 1), (0.0, 0)] {
+                let result = SolidLiquid::new()
+                    .with_q_threshold(threshold)
+                    .unwrap()
+                    .with_n_threshold(1)
+                    .compute(SolidLiquidInput {
+                        qlm,
+                        neighbors: &half,
+                    })
+                    .unwrap();
+                assert_eq!(result.n_solid_bonds, [count, count, 0]);
+                assert_eq!(result.is_solid, [count == 1, count == 1, false]);
+            }
         }
     }
 
