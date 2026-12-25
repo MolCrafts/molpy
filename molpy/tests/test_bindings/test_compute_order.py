@@ -173,8 +173,12 @@ class TestEnvironment:
         )
         fixed = mp.compute.EnvironmentMatch(threshold=0.125)
         aligned = mp.compute.EnvironmentMatch(threshold=0.125, registration=True)
-        np.testing.assert_array_equal(fixed.compute(neighbors=nb).cluster_idx, [0, 1, 2])
-        np.testing.assert_array_equal(aligned.compute(neighbors=nb).cluster_idx, [0, 0, 1])
+        np.testing.assert_array_equal(
+            fixed.compute(neighbors=nb).cluster_idx, [0, 1, 2]
+        )
+        np.testing.assert_array_equal(
+            aligned.compute(neighbors=nb).cluster_idx, [0, 0, 1]
+        )
         limited = mp.compute.EnvironmentMatch(
             0.125, registration=True, max_neighbors_for_registration=2
         )
