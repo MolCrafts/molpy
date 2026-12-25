@@ -55,8 +55,11 @@ impl PairCoordinate for Xyz {
     type Dim = Ix3;
     const LAB_FRAME: Option<Quat> = Some([1.0, 0.0, 0.0, 0.0]);
 
-    fn orientations(quaternions: ArrayView2<'_, F>) -> Result<Vec<Quat>, ComputeError> {
-        require_quaternions(quaternions, "orientation quaternions")
+    fn orientations(
+        quaternions: ArrayView2<'_, F>,
+        field: &'static str,
+    ) -> Result<Vec<Quat>, ComputeError> {
+        require_quaternions(quaternions, field)
     }
 
     fn axes(&self) -> &[Axis] {

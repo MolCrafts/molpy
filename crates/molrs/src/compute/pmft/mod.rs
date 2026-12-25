@@ -71,6 +71,7 @@ pub trait PairCoordinate: std::fmt::Debug + Clone + Send + Sync + 'static {
     /// zero quaternion, a wrong shape).
     fn orientations(
         orientations: Self::Orientations<'_>,
+        field: &'static str,
     ) -> Result<Vec<Self::Orientation>, ComputeError>;
 
     /// The binned axes in output order.
@@ -197,8 +198,14 @@ impl<C: PairCoordinate> Compute for Pmft<C> {
                 got: "None".into(),
             });
         }
-        let points = input.orientations.map(C::orientations).transpose()?;
-        let queries = input.query_orientations.map(C::orientations).transpose()?;
+        let points = input
+            .orientations
+            .map(|o| C::orientations(o, "orientations"))
+            .transpose()?;
+        let queries = input
+            .query_orientations
+            .map(|o| C::orientations(o, "query_orientations"))
+            .transpose()?;
         let queries = queries.as_deref().or(points.as_deref());
         for (values, expected, what) in [
             (points.as_deref(), n_p, "orientations vs points"),
@@ -247,7 +254,6 @@ impl<C: PairCoordinate> Compute for Pmft<C> {
         }
         // Neighbor lists usually group rows by query. Cache just the last
         // projection so unsorted tables and isolated sites need no extra storage.
-        let mut last_query = None;
         let mut cached = None;
         for (k, ((&i, &j), row)) in pairs
             .query_point_indices()
@@ -269,18 +275,17 @@ impl<C: PairCoordinate> Compute for Pmft<C> {
                 .or(C::LAB_FRAME)
                 .expect("validated query frame");
             let oj = points.map_or(oi, |p| p[j]);
-            if last_query != Some(i) {
-                last_query = Some(i);
-                cached = None;
-            }
-            let project = cached.get_or_insert_with(|| C::projection(oi));
+            let project = match &cached {
+                Some((query, project)) if *query == i => project,
+                _ => &cached.insert((i, C::projection(oi))).1,
+            };
             push(axes, bins, project(d, oj))?;
             if symmetric {
                 push(axes, bins, C::projection(oj)([-d[0], -d[1], -d[2]], oi))?;
             }
         }
 
-        let (n_q, n_p) = (pairs.n_query_points() as F, pairs.n_points() as F);
+        let (n_q, n_p) = (n_q as F, n_p as F);
         let n_ordered_pairs = if symmetric {
             n_p * (n_p - 1.0)
         } else {
@@ -485,13 +490,26 @@ pub(super) mod tests {
             })
             .is_err()
         );
-        assert!(
+        assert!(matches!(
             r12.compute(PmftInput {
-                query_orientations: Some(array![0., F::NAN].view()),
+                orientations: Some(array![F::NAN].view()),
                 ..input
+            }),
+            Err(ComputeError::NonFinite {
+                where_: "orientations",
+                index: 0
             })
-            .is_err()
-        );
+        ));
+        assert!(matches!(
+            r12.compute(PmftInput {
+                query_orientations: Some(array![F::NAN, 0.].view()),
+                ..input
+            }),
+            Err(ComputeError::NonFinite {
+                where_: "query_orientations",
+                index: 0
+            })
+        ));
         let self_pairs = table(&[[0.; 3], [1., 0., 0.]], 10., 10., 1.5);
         assert!(
             r12.compute(PmftInput {
@@ -501,16 +519,19 @@ pub(super) mod tests {
             })
             .is_err()
         );
-        assert!(
+        assert!(matches!(
             Pmft::<Xyz>::new(2., 2., 2., 4, 4, 4)
                 .unwrap()
                 .compute(PmftInput {
                     pairs: &pairs,
                     orientations: None,
                     query_orientations: Some(array![[1., 0., 0., 0.], [0., 0., 0., 0.]].view()),
-                })
-                .is_err()
-        );
+                }),
+            Err(ComputeError::OutOfRange {
+                field: "query_orientations",
+                ..
+            })
+        ));
     }
 
     /// A self-query table over `positions` in an open box of side `box_len`

@@ -62,8 +62,11 @@ impl PairCoordinate for R12 {
     type Dim = Ix3;
     const LAB_FRAME: Option<F> = None;
 
-    fn orientations(angles: ArrayView1<'_, F>) -> Result<Vec<F>, ComputeError> {
-        require_angles(angles, "orientation angles")
+    fn orientations(
+        angles: ArrayView1<'_, F>,
+        field: &'static str,
+    ) -> Result<Vec<F>, ComputeError> {
+        require_angles(angles, field)
     }
 
     fn axes(&self) -> &[Axis] {
