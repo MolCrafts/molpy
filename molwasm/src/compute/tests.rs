@@ -216,6 +216,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         Pca,
         Kmeans,
         FreeVolume,
+        Sasa,
         PoreSizeDistribution,
     ];
     #[cfg(feature = "voronoi")]
@@ -429,7 +430,7 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     holds_spec_defaults(ok(Steinhardt::new(vec![6], None, None, None)), &[]);
     holds_spec_defaults(ok(Hexatic::new(6)), &[]);
     holds_spec_defaults(ok(SolidLiquid::new(None, None, None)), &[]);
-    holds_spec_defaults(ok(ContinuousCoordination::new(2.0)), &[]);
+    holds_spec_defaults(ok(ContinuousCoordination::new(None, None, None)), &[]);
     holds_spec_defaults(Rmsd::new(), &[]);
     holds_spec_defaults(Nematic::new(), &[]);
     holds_spec_defaults(ok(Cubatic::new(None, None, None, None, None, None)), &[]);
@@ -456,6 +457,7 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     holds_spec_defaults(ok(Pca::new(2, None)), &[]);
     holds_spec_defaults(ok(Kmeans::new(2, None, None)), &[]);
     holds_spec_defaults(ok(FreeVolume::new(0.0, None, None)), &[]);
+    holds_spec_defaults(ok(Sasa::new(None, None)), &[]);
     holds_spec_defaults(ok(PoreSizeDistribution::new(0.5, None)), &[]);
 
     #[cfg(feature = "voronoi")]
@@ -1092,6 +1094,58 @@ fn pmft_cross_orientations() {
 
 #[cfg(feature = "voronoi")]
 #[wasm_bindgen_test]
+fn coordination_counts_periodic_images() {
+    let cells = ok(RadicalVoronoi::new().compute(&object(vec![
+        ("positions", reals(&[-0.5, 0., 0., 0.5, 0., 0.])),
+        ("simbox", js_box(4.0)),
+        ("radii", reals(&[0.; 2])),
+    ])));
+    let calc = ok(ContinuousCoordination::new(None, None, None));
+    let result = ok(calc.compute(&object(vec![("cells", cells.into())])));
+    assert_eq!(result.inner.coord.dim(), (2, 3));
+    assert!((result.inner.coord[[0, 0]] - 72. / 13.).abs() < 1e-12);
+}
+
+#[wasm_bindgen_test]
+fn coordination_imported_faces() {
+    let square = object(vec![
+        ("volumes", reals(&[16.])),
+        ("offsets", naturals(&[0, 4])),
+        ("neighbors", naturals(&[0; 4])),
+        ("weights", reals(&[4.; 4])),
+        ("distances", reals(&[4.; 4])),
+        ("dimension", JsValue::from(2)),
+    ]);
+    let cells = ok(VoronoiCells::from_faces(&square));
+    assert_eq!(cells.inner.faces[0][0].pyramid_volume, 4.);
+    let input = object(vec![("cells", cells.into())]);
+    for log in [true, false] {
+        for exp in [true, false] {
+            let calc = ok(ContinuousCoordination::new(
+                Some(vec![-1., 0.5, -1.]),
+                Some(log),
+                Some(exp),
+            ));
+            let result = ok(calc.compute(&input));
+            assert_eq!(
+                result.inner.coord.dim(),
+                (1, 3 + usize::from(log) + usize::from(exp))
+            );
+            assert!(result.inner.coord.iter().all(|v| (v - 4.).abs() < 1e-12));
+        }
+    }
+    let none = ok(ContinuousCoordination::new(
+        Some(vec![]),
+        Some(false),
+        Some(false),
+    ));
+    assert_eq!(ok(none.compute(&input)).inner.coord.dim(), (1, 0));
+    Reflect::set(&square, &"dimension".into(), &1.into()).unwrap();
+    assert!(message(VoronoiCells::from_faces(&square)).contains("dimension"));
+}
+
+#[cfg(feature = "voronoi")]
+#[wasm_bindgen_test]
 fn voronoi_cells_feed_the_void_analysis() {
     let sites: Vec<F> = lattice(2).into_iter().flatten().collect();
     let cells = ok(RadicalVoronoi::new().compute(&object(vec![
@@ -1099,6 +1153,22 @@ fn voronoi_cells_feed_the_void_analysis() {
         ("simbox", js_box(2.0)),
         ("radii", reals(&[0.5; 8])),
     ])));
+    let json = ok(cells.to_json());
+    let vertices: Vec<Vec<[F; 3]>> =
+        serde_wasm_bindgen::from_value(get(&json, "vertices")).unwrap();
+    assert_eq!(vertices[0].len(), 8);
+    assert!(vertices[0].contains(&[0.0; 3]));
+    assert!(vertices[0].contains(&[1.0; 3]));
+    let faces = Array::from(&Array::from(&get(&json, "faces")).get(0));
+    assert_eq!(faces.length(), 6);
+    let vectors: Vec<[F; 3]> = faces
+        .iter()
+        .filter(|face| get(face, "neighbor").as_f64() == Some(1.0))
+        .map(|face| serde_wasm_bindgen::from_value(get(&face, "vector")).unwrap())
+        .collect();
+    assert_eq!(vectors.len(), 2);
+    assert!(vectors.contains(&[0.0, 0.0, -1.0]));
+    assert!(vectors.contains(&[0.0, 0.0, 1.0]));
     let total: F = cells.inner.volumes.iter().sum();
     assert!((total - 8.0).abs() < 1e-9, "cells tile the box: {total}");
     let voids = ok(VoronoiVoidAnalysis::new().compute(&object(vec![
@@ -1163,6 +1233,40 @@ fn errors_are_the_core_compute_error() {
         ("channel", JsValue::from(0)),
     ])));
     assert!(err.contains("TimeCorrelation"), "{err}");
+}
+
+#[wasm_bindgen_test]
+fn sasa_keeps_unselected_blockers() {
+    for count in [
+        1.5,
+        f64::NAN,
+        f64::INFINITY,
+        js_sys::Number::MAX_SAFE_INTEGER,
+    ] {
+        assert!(Sasa::new(None, Some(count)).is_err());
+    }
+    let calc = ok(Sasa::new(Some(0.0), Some(1.0)));
+    let input = object(vec![
+        ("positions", shaped(vec![0., 0., 0., 1., 0., 0.], &[2, 3])),
+        ("radii", reals(&[1., 1.])),
+        ("residues", naturals(&[1, 0])),
+        ("selection", list(vec![true.into(), false.into()])),
+    ]);
+    let result = ok(ok(calc.compute(&input)).to_json());
+    let areas = get(&result, "areas");
+    assert_eq!(get(&areas, "0").as_f64(), Some(-1.0));
+    assert_eq!(get(&areas, "1").as_f64(), Some(0.0));
+    for key in ["selection", "residues"] {
+        let original = get(&input, key);
+        Reflect::set(&input, &key.into(), &true.into()).unwrap();
+        assert!(calc.compute(&input).is_err());
+        // A second read of either optional property throws.
+        let getter = Closure::once_into_js(move || original);
+        let descriptor = object(vec![("get", getter)]);
+        let target: &Object = input.unchecked_ref();
+        Object::define_property(target, &key.into(), descriptor.unchecked_ref());
+    }
+    assert!(calc.compute(&input).is_ok());
 }
 
 #[wasm_bindgen_test]

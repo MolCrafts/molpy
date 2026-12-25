@@ -56,12 +56,14 @@ mod polymer;
 mod porosity;
 mod rmsd;
 mod rmsf;
+mod sasa;
 mod spectroscopy;
 mod structure;
 mod time_series;
 mod upstream;
 #[cfg(feature = "voronoi")]
 mod voronoi;
+mod voronoi_cells;
 mod wire;
 
 #[cfg(test)]
@@ -83,11 +85,13 @@ pub use polymer::*;
 pub use porosity::*;
 pub use rmsd::*;
 pub use rmsf::*;
+pub use sasa::*;
 pub use spectroscopy::*;
 pub use structure::*;
 pub use time_series::*;
 #[cfg(feature = "voronoi")]
 pub use voronoi::*;
+pub use voronoi_cells::VoronoiCells;
 
 use molrs::compute as mc;
 use wasm_bindgen::prelude::*;

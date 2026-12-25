@@ -2,8 +2,7 @@
 
 use molrs::op::F;
 
-use super::cell::VoronoiCells;
-use crate::compute::{Compute, ComputeError};
+use crate::compute::{Compute, ComputeError, VoronoiCells};
 use crate::core::Topology;
 
 /// Outcome of a [`VoronoiVoidAnalysis`].
@@ -59,9 +58,9 @@ impl Compute for VoronoiVoidAnalysis {
     type Output = VoronoiVoidResult;
 
     /// # Errors
-    /// [`ComputeError::DimensionMismatch`] unless there is one mask entry per
-    /// cell; [`ComputeError::OutOfRange`] for a non-positive or non-finite box
-    /// volume.
+    /// [`ComputeError::DimensionMismatch`] unless cells are 3D and there is one
+    /// mask entry per cell. [`ComputeError::OutOfRange`] for a non-positive
+    /// or non-finite box volume.
     fn compute(&self, input: VoronoiVoidInput<'_>) -> Result<VoronoiVoidResult, ComputeError> {
         let VoronoiVoidInput {
             cells,
@@ -69,12 +68,17 @@ impl Compute for VoronoiVoidAnalysis {
             box_volume,
         } = input;
         let n = cells.len();
-        if is_void.len() != n {
-            return Err(ComputeError::DimensionMismatch {
-                expected: n,
-                got: is_void.len(),
-                what: "void mask length",
-            });
+        for (what, expected, got) in [
+            ("Voronoi cell dimension", 3, cells.dimension),
+            ("void mask length", n, is_void.len()),
+        ] {
+            if got != expected {
+                return Err(ComputeError::DimensionMismatch {
+                    what,
+                    expected,
+                    got,
+                });
+            }
         }
         if !box_volume.is_finite() || box_volume <= 0.0 {
             return Err(ComputeError::OutOfRange {
@@ -150,11 +154,15 @@ mod tests {
     /// A chain 0–1–2–3 with volumes 1, 2, 3, 4.
     fn chain() -> VoronoiCells {
         let face = |neighbor| VoronoiFace {
+            vector: None,
             area: 1.0,
+            pyramid_volume: 0.5,
             neighbor,
         };
         VoronoiCells {
+            dimension: 3,
             volumes: vec![1.0, 2.0, 3.0, 4.0],
+            vertices: None,
             faces: vec![
                 vec![face(1)],
                 vec![face(0), face(2)],

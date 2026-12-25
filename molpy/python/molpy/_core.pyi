@@ -7036,11 +7036,15 @@ class ConductivitySumRule:
 
 @final
 class ContinuousCoordination:
-    """Continuous coordination number (``molrs::compute::ContinuousCoordination``)."""
-    def __new__(cls, power: float) -> Self: ...
-    def compute(
-        self, *, qlm: QlmTable, neighbors: Neighbors
-    ) -> ContinuousCoordinationResult: ...
+    """Continuous coordination from Voronoi facet pyramids."""
+    def __new__(
+        cls,
+        *,
+        powers: Sequence[float] | None = None,
+        compute_log: bool | None = None,
+        compute_exp: bool | None = None,
+    ) -> Self: ...
+    def compute(self, *, cells: VoronoiCells) -> ContinuousCoordinationResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
@@ -7051,8 +7055,6 @@ class ContinuousCoordinationResult:
     (``molrs::compute::ContinuousCoordinationResult``)."""
     @property
     def coord(self) -> ArrayF: ...
-    @property
-    def l(self) -> int: ...
 
 @final
 class CorrelationFunction:
@@ -7550,6 +7552,36 @@ class FiniteFieldPolarizability:
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class Sasa:
+    """Nonperiodic Shrake–Rupley solvent-accessible surface area."""
+    def __new__(
+        cls, *, probe_radius: float | None = None, n_sphere_points: int | None = None
+    ) -> Self: ...
+    def compute(
+        self,
+        *,
+        positions: ArrayF,
+        radii: ArrayF,
+        residues: Sequence[int] | npt.NDArray[np.integer[Any]] | None = None,
+        selection: ArrayBool | None = None,
+    ) -> SasaResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class SasaResult:
+    """Atom or residue areas in Å² and atom-level sampling details."""
+    @property
+    def areas(self) -> ArrayF: ...
+    @property
+    def mapping(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def n_exposed(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def selection(self) -> ArrayBool: ...
 
 @final
 class FreeVolume:
@@ -9428,11 +9460,24 @@ class VanHoveResult:
 @final
 class VoronoiCells:
     """A tessellation (``molrs::compute::VoronoiCells``): the ``volumes`` of
-    the cells and the ``faces`` of each."""
+    the cells, their ``faces`` and unordered ``vertices`` in the input image (Å)."""
+    @property
+    def dimension(self) -> int: ...
+    @staticmethod
+    def from_faces(
+        volumes: ArrayF,
+        offsets: npt.NDArray[np.uintp],
+        neighbors: npt.NDArray[np.uintp],
+        weights: ArrayF,
+        distances: ArrayF,
+        dimension: int,
+    ) -> VoronoiCells: ...
     @property
     def faces(self) -> list[list[VoronoiFace]]: ...
     def neighbors(self, i: int) -> list[int]: ...
     def total_volume(self) -> float: ...
+    @property
+    def vertices(self) -> list[ArrayF] | None: ...
     @property
     def volumes(self) -> ArrayF: ...
 
@@ -9465,11 +9510,15 @@ class VoronoiDomainResult:
 @final
 class VoronoiFace:
     """One face of a Voronoi cell (``molrs::compute::VoronoiFace``): its
-    ``area`` and the ``neighbor`` across it (negative for a boundary)."""
+    ``area`` (Å²), ``neighbor`` index and ``vector`` to that image (Å)."""
     @property
     def area(self) -> float: ...
     @property
     def neighbor(self) -> int: ...
+    @property
+    def pyramid_volume(self) -> float: ...
+    @property
+    def vector(self) -> ArrayF | None: ...
 
 @final
 class VoronoiIntegration:

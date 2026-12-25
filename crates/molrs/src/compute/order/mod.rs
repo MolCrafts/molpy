@@ -7,7 +7,7 @@
 //! | [`Nematic`] | nematic director + scalar order parameter from particle directors |
 //! | [`Cubatic`] | cubatic order parameter via simulated annealing |
 //! | [`SolidLiquid`] | Frenkel–ten Wolde solid/liquid bond classification from a [`QlmTable`] |
-//! | [`ContinuousCoordination`] | continuous coordination numbers from a [`QlmTable`] |
+//! | [`ContinuousCoordination`] | coordination from facet pyramids |
 //!
 //! Every bond-orientational parameter is one per-particle bond-harmonic
 //! average (`bond_average`): the spherical `Y_ℓm` for `q_ℓm`, the planar

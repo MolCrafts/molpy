@@ -214,7 +214,7 @@ fn cases() -> Result<Vec<Case>, ComputeError> {
         case(Steinhardt::new(&[4, 6])?),
         case(Hexatic::new(6)?),
         case(SolidLiquid::new()),
-        case(ContinuousCoordination::new(2.0)?),
+        case(ContinuousCoordination::new(None, None, None)?),
         case(Nematic::new()),
         case(Cubatic::new()),
         case(BondOrientationalOrder::new(4, 8)?),
@@ -237,6 +237,7 @@ fn cases() -> Result<Vec<Case>, ComputeError> {
         case(Pca::new(2)?),
         case(Kmeans::new(3)?),
         case(FreeVolume::new(0.0)?),
+        case(crate::compute::Sasa::new(1.4, 960)?),
         case(PoreSizeDistribution::new(0.5)?),
     ];
     #[cfg(feature = "voronoi")]

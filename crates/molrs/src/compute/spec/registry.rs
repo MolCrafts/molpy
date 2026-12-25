@@ -128,6 +128,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         Pca::spec(),
         Kmeans::spec(),
         FreeVolume::spec(),
+        crate::compute::Sasa::spec(),
         PoreSizeDistribution::spec(),
     ]
     .into_iter()
