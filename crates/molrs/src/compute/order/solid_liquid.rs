@@ -16,7 +16,7 @@ use crate::compute::{Compute, ComputeError};
 /// and the half-shell neighbor table whose bonds are classified — the `q_ℓm`
 /// are read, never recomputed.
 ///
-/// For each neighbor pair `(i, j)` we compute the normalised dot product
+/// By default, for each neighbor pair `(i, j)` we compute the normalised dot product
 /// of their Steinhardt qℓm vectors (the table's
 /// [`bond_coherence`](QlmTable::bond_coherence) over its
 /// [`norms`](QlmTable::norms)):
@@ -25,10 +25,12 @@ use crate::compute::{Compute, ComputeError};
 ///   d_ij = ( Σ_m q_ℓm(i) · conj q_ℓm(j) ) / ( |q_ℓm(i)| · |q_ℓm(j)| )
 /// ```
 ///
-/// A bond is **solid-like** when `Re(d_ij) > q_threshold` (typically `0.7`).
+/// With normalization disabled, only the numerator is used.
+/// A bond is **solid-like** when its score is finite and `Re(d_ij) > q_threshold`.
 /// A particle is **solid** when it has at least `n_threshold` solid-like
 /// bonds. The output is a per-particle solid-bond count plus the boolean
-/// solid mask. A pair with a particle whose `q_ℓm` all vanish scores 0.
+/// solid mask. A finite zero vector scores zero. Undefined harmonics, as for
+/// a particle without outgoing neighbors, never contribute a solid-like bond.
 #[derive(Debug, Clone, Copy)]
 pub struct SolidLiquid {
     q_threshold: F,
@@ -112,13 +114,19 @@ impl Compute for SolidLiquid {
             .zip(&coherence)
         {
             let (i, j) = (i as usize, j as usize);
+            if !dot.is_finite() {
+                continue;
+            }
             let real = if self.normalize_q {
                 let denom = norms[i] * norms[j];
+                if !denom.is_finite() {
+                    continue;
+                }
                 if denom > 0.0 { dot / denom } else { 0.0 }
             } else {
                 dot
             };
-            if real > self.q_threshold {
+            if real.is_finite() && real > self.q_threshold {
                 n_solid_bonds[i] += 1;
                 n_solid_bonds[j] += 1;
             }
@@ -164,9 +172,91 @@ crate::compute::spec::compute_spec! {
 mod tests {
     use super::*;
     use crate::compute::fixtures::neighbors_of;
-    use crate::compute::order::bond_average::q6;
+    use crate::compute::order::bond_average::{BondBasis, SphericalHarmonic, q6};
     use crate::core::Cell;
-    use molrs::core::SimBox;
+    use molrs::core::{NeighborColumns, NeighborPair, QueryMode, SimBox};
+
+    const X_BOND: NeighborPair = NeighborPair {
+        i: 0,
+        j: 1,
+        dist_sq: 1.0,
+        disp: [1.0, 0.0, 0.0],
+    };
+
+    #[test]
+    fn incoming_only_particle_cannot_form_a_solid_bond() {
+        let directed = Neighbors::from_pairs(
+            [X_BOND],
+            NeighborColumns::FULL,
+            QueryMode::CrossQuery {
+                n_points: 2,
+                n_query_points: 2,
+            },
+        );
+        let half = Neighbors::from_pairs(
+            [X_BOND],
+            NeighborColumns::FULL,
+            QueryMode::SelfQuery { n_points: 2 },
+        );
+        let qlm = q6(&directed);
+        let norms = qlm.norms();
+        assert!(norms[0].is_finite() && norms[1].is_nan());
+        for normalize in [true, false] {
+            let result = SolidLiquid::new()
+                .with_normalize_q(normalize)
+                .with_q_threshold(-0.1)
+                .unwrap()
+                .with_n_threshold(1)
+                .compute(SolidLiquidInput {
+                    qlm: &qlm,
+                    neighbors: &half,
+                })
+                .unwrap();
+            assert_eq!(result.n_solid_bonds, [0, 0]);
+            assert_eq!(result.is_solid, [false, false]);
+        }
+    }
+
+    #[test]
+    fn perpendicular_dipoles_score_zero() {
+        // Each source has one neighbour. The addition theorem gives P₁(x̂·ẑ) = 0.
+        let z_bond = NeighborPair {
+            i: 1,
+            j: 2,
+            dist_sq: 1.0,
+            disp: [0.0, 0.0, 1.0],
+        };
+        let directed = Neighbors::from_pairs(
+            [X_BOND, z_bond],
+            NeighborColumns::FULL,
+            QueryMode::CrossQuery {
+                n_points: 3,
+                n_query_points: 3,
+            },
+        );
+        let half = Neighbors::from_pairs(
+            [X_BOND],
+            NeighborColumns::FULL,
+            QueryMode::SelfQuery { n_points: 3 },
+        );
+        let qlm = SphericalHarmonic::new(1).average(&directed, None).unwrap();
+        let norms = qlm.norms();
+        assert!(norms[0] > 0.0 && norms[1] > 0.0);
+        assert_eq!(qlm.bond_coherence(&half).unwrap()[0], 0.0);
+        for (threshold, count) in [(-0.1, 1), (0.0, 0)] {
+            let result = SolidLiquid::new()
+                .with_q_threshold(threshold)
+                .unwrap()
+                .with_n_threshold(1)
+                .compute(SolidLiquidInput {
+                    qlm: &qlm,
+                    neighbors: &half,
+                })
+                .unwrap();
+            assert_eq!(result.n_solid_bonds, [count, count, 0]);
+            assert_eq!(result.is_solid, [count == 1, count == 1, false]);
+        }
+    }
 
     /// A snapshot: positions in a cube of side `box_len` at the origin.
     struct Snapshot {
@@ -293,8 +383,6 @@ mod tests {
     /// rather than to the mere presence of the centre-centre bond.
     #[test]
     fn identical_environments_score_one() {
-        use molrs::core::{NeighborColumns, NeighborPair, QueryMode};
-
         // The six octahedral spokes, in the order `paired_octahedra` lays the
         // outer atoms out around each centre: `r_outer − r_centre` (Å).
         const SPOKES: [[F; 3]; 6] = [
