@@ -652,7 +652,7 @@ wheels = [
 [[package]]
 name = "molcrafts-ci"
 version = "0.3.0"
-source = { git = "https://github.com/MolCrafts/molcrafts-ci?rev=f545bed45f7b6314d81b926fdb7e819f040eeafd#f545bed45f7b6314d81b926fdb7e819f040eeafd" }
+source = { git = "https://github.com/MolCrafts/molcrafts-ci?rev=528483937eb9eda74781a4c1f21e60d562603786#528483937eb9eda74781a4c1f21e60d562603786" }
 dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },
@@ -746,7 +746,7 @@ provides-extras = ["all", "dev", "doc"]
 
 [package.metadata.requires-dev]
 ci = [
-    { name = "molcrafts-ci", git = "https://github.com/MolCrafts/molcrafts-ci?rev=f545bed45f7b6314d81b926fdb7e819f040eeafd" },
+    { name = "molcrafts-ci", git = "https://github.com/MolCrafts/molcrafts-ci?rev=528483937eb9eda74781a4c1f21e60d562603786" },
     { name = "molrec", git = "https://github.com/MolCrafts/molrec?rev=5707ec1d49d2049796ef46fb61c0775b986e753a" },
 ]
 
