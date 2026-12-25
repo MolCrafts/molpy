@@ -647,6 +647,76 @@ mod tests {
     }
 
     #[test]
+    fn full_shell_counts_each_direction_once_and_requires_one_population() {
+        use crate::compute::{Compute, Hexatic, HexaticInput, Steinhardt, SteinhardtInput};
+
+        // Centre and six axial neighbours, with both directions stored explicitly.
+        let mut pairs = Vec::new();
+        for axis in 0..3 {
+            for sign in [-1., 1.] {
+                let mut disp = [0.; 3];
+                disp[axis] = sign;
+                let leaf = 1 + pairs.len() as u32 / 2;
+                for (i, j, disp) in [(0, leaf, disp), (leaf, 0, disp.map(|v| -v))] {
+                    pairs.push(NeighborPair {
+                        i,
+                        j,
+                        disp,
+                        dist_sq: 1.,
+                    });
+                }
+            }
+        }
+        let steinhardt = Steinhardt::new(&[4]).unwrap().with_average(true);
+        let hexatic = Hexatic::new(6).unwrap();
+        for (n_points, n_query_points) in [(7, 7), (7, 8), (8, 7)] {
+            let nl = Neighbors::from_pairs(
+                pairs.iter().copied(),
+                NeighborColumns::FULL,
+                QueryMode::CrossQuery {
+                    n_points,
+                    n_query_points,
+                },
+            );
+            assert_eq!(nl.n_pairs(), 12);
+            assert!(nl.disp().is_some() && nl.dist_sq().is_some());
+            let q = steinhardt.compute(SteinhardtInput {
+                neighbors: &nl,
+                weights: None,
+            });
+            let h = hexatic.compute(HexaticInput {
+                neighbors: &nl,
+                weights: None,
+            });
+            if n_points != n_query_points {
+                // Every index fits both populations. Only the counts differ.
+                assert!(matches!(q, Err(ComputeError::BadShape { .. })));
+                assert!(matches!(h, Err(ComputeError::BadShape { .. })));
+                assert!(matches!(
+                    SphericalHarmonic::new(4).average(&nl, None),
+                    Err(ComputeError::BadShape { .. })
+                ));
+                continue;
+            }
+
+            // P4(0) = 3/8 gives the centre squared norm 7/12. Each leaf
+            // averages itself and the centre once: (1 + 3 × 7/12) / 4.
+            let q = q.unwrap();
+            assert_eq!(q.ql().dim(), (7, 1));
+            assert!((q.ql()[[0, 0]].powi(2) - 7. / 12.).abs() < 1e-14);
+            for leaf in 1..=6 {
+                assert!((q.ql()[[leaf, 0]].powi(2) - 11. / 16.).abs() < 1e-14);
+            }
+            let psi = h.unwrap().psi;
+            assert_eq!(psi.len(), 7);
+            assert!(psi[0].norm() < 1e-14);
+            for z in &psi[5..] {
+                assert!(z.re.is_nan() && z.im.is_nan());
+            }
+        }
+    }
+
+    #[test]
     fn weighted_order_on_orthogonal_bonds() {
         use crate::compute::{Compute, Steinhardt, SteinhardtInput};
         let nl = cluster(&[[1., 0., 0.], [0., 1., 0.]], 1.1);

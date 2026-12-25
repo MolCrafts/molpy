@@ -298,6 +298,9 @@ mod tests {
                 .with_wl(true)
                 .with_wl_normalize(normalize);
             let r = run(&s, &nl);
+            assert_eq!(r.ql().dim(), (1, 3));
+            assert_eq!(r.wl().unwrap().dim(), (1, 3));
+            assert_eq!(r.tables.len(), 3);
             assert!(r.ql().iter().all(|v| v.is_nan()));
             assert!(r.wl().unwrap().iter().all(|v| v.is_nan()));
             for table in r.tables {
