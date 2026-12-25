@@ -141,23 +141,26 @@ pub struct PersistenceLengthResult {
     pub distances: Array1<f64>,
 }
 
-fn direct(tangents: &[[f64; 3]], b: usize) -> Array1<f64> {
+fn direct(tangents: &[f64], b: usize) -> Array1<f64> {
     let mut sums = vec![0.; b];
-    for chain in tangents.chunks_exact(b) {
-        for (i, &t) in chain.iter().enumerate() {
-            for (sum, &u) in sums.iter_mut().zip(&chain[i..]) {
-                *sum += dot(t, u);
+    for chain in tangents.chunks_exact(3 * b) {
+        let (x, yz) = chain.split_at(b);
+        let (y, z) = yz.split_at(b);
+        for i in 0..b {
+            let t = [x[i], y[i], z[i]];
+            for j in i..b {
+                sums[j - i] += dot(t, [x[j], y[j], z[j]]);
             }
         }
     }
     Array1::from_vec(sums)
 }
 
-fn fft(tangents: &[[f64; 3]], b: usize) -> Result<Array1<f64>, ComputeError> {
-    let p = tangents.len() / b;
-    let a = ArrayView3::from_shape((p, b, 3), tangents.as_flattened()).expect("complete chains");
+fn fft(tangents: &[f64], b: usize) -> Result<Array1<f64>, ComputeError> {
+    let p = tangents.len() / (3 * b);
+    let a = ArrayView3::from_shape((p, 3, b), tangents).expect("complete chains");
     let curve = Correlator::new(LagKernel::Product, b - 1).compute(CorrelatorInput {
-        a: a.permuted_axes([1, 0, 2]),
+        a: a.permuted_axes([2, 0, 1]),
         b: None,
         dt: 1.,
         boxes: None,
@@ -217,10 +220,13 @@ impl Accumulate for PersistenceLengthAccumulator {
                 field: "origin count",
                 value: "overflow".into(),
             })?;
-        let mut tangents = Vec::with_capacity(b * p);
+        // Keep each component contiguous along the contour for both dot products and FFTs.
+        let mut tangents = vec![0.; 3 * b * p];
         let mut length = 0.;
-        for chain in &paths.chains {
-            for w in chain.windows(2) {
+        for (chain, block) in paths.chains.iter().zip(tangents.chunks_exact_mut(3 * b)) {
+            let (x, yz) = block.split_at_mut(b);
+            let (y, z) = yz.split_at_mut(b);
+            for (i, w) in chain.windows(2).enumerate() {
                 let d = std::array::from_fn(|j| r[[w[1], j]] - r[[w[0], j]]);
                 let l = norm(d);
                 let l = if l.is_finite() && l >= f64::MIN_POSITIVE.sqrt() {
@@ -235,10 +241,10 @@ impl Accumulate for PersistenceLengthAccumulator {
                     });
                 }
                 length += l;
-                tangents.push(d.map(|x| x / l));
+                [x[i], y[i], z[i]] = d.map(|v| v / l);
             }
         }
-        let spacing = length / tangents.len() as f64;
+        let spacing = length / (b * p) as f64;
         if !(spacing * b as f64).is_finite() {
             return Err(ComputeError::NonFinite {
                 where_: "contour length",
@@ -547,12 +553,12 @@ mod tests {
     #[test]
     fn fft_matches_triangle_for_independent_chains() {
         let b = 157;
-        let v: Vec<_> = (0..3 * b)
-            .map(|i| {
-                let (s, c) = (i as f64 * 0.12).sin_cos();
-                [s, c, 0.]
-            })
-            .collect();
+        let mut v = vec![0.; 3 * 3 * b];
+        for (chain, block) in v.chunks_exact_mut(3 * b).enumerate() {
+            for i in 0..b {
+                (block[i], block[b + i]) = ((chain * b + i) as f64 * 0.12).sin_cos();
+            }
+        }
         let sums = fft(&v, b).unwrap();
         for (i, x) in direct(&v, b).iter().enumerate() {
             assert!((x - sums[i]).abs() < 1e-11);
