@@ -171,9 +171,10 @@ the query frame. Only this mode accepts `orientations`.
 `mode="neighborhood"` uses the principal axes of the selected bonds about
 the query, ordered by increasing moment of inertia. Each bond contributes
 $|r|^2 I - rr^T$ without centering or weighting. Axis signs follow the
-shifted QR convention used by freud. Rounding near a tied shift can flip
-an axis between single and double precision. Repeated moments leave the corresponding
-axes physically ambiguous.
+shifted QR convention used by freud. Single-precision shift and stopping
+decisions determine the signs. The axes are then refined against the original
+double-precision tensor. Repeated moments leave the corresponding axes
+physically ambiguous.
 
 Supply directed rows with displacements. A half-shell table contributes
 only its stored directions. The first `max_num_neighbors` rows for each
