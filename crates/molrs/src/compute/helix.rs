@@ -275,7 +275,7 @@ impl Compute for HelixGeometry {
                         return Err(invalid("zero or nonfinite bisector magnitude product"));
                     }
                     let cosine = (dot(b, c) / q).clamp(-1., 1.);
-                    out.local_twists[[t, w + i]] = cosine.acos().to_degrees();
+                    out.local_twists[[t, w + i]] = cosine;
                     let normal = cross(b, c);
                     let length = norm(normal);
                     if !length.is_finite() {
@@ -290,12 +290,12 @@ impl Compute for HelixGeometry {
                     out.local_heights[[t, w + i]] = dot(bond, axis).abs();
                     if i >= 3 {
                         let other = axes[i - 3];
-                        let angle = if axis == [0.; 3] && other == [0.; 3] {
-                            0.
+                        let bend_cosine = if axis == [0.; 3] && other == [0.; 3] {
+                            1.
                         } else {
-                            dot(other, axis).clamp(-1., 1.).acos().to_degrees()
+                            dot(other, axis).clamp(-1., 1.)
                         };
-                        out.local_bends[[t, offset - 6 * s + i - 3]] = angle;
+                        out.local_bends[[t, offset - 6 * s + i - 3]] = bend_cosine;
                     }
                     let radius = q.sqrt() / if cosine == 1. { 2. } else { 2. * (1. - cosine) };
                     origins[i] = sub(p(i + 1), b.map(|x| radius * (x / m)));
@@ -314,6 +314,11 @@ impl Compute for HelixGeometry {
                     .to_degrees();
                 offset += len;
             }
+        }
+        // Keep acos calls out of the rolling window loop. The output buffers
+        // hold cosines until all axes and origins have been computed.
+        for angles in [&mut out.local_twists, &mut out.local_bends] {
+            angles.mapv_inplace(|cosine| cosine.acos().to_degrees());
         }
         Ok(out)
     }
