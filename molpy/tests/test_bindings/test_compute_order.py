@@ -162,7 +162,9 @@ class TestEnvironment:
             neighbors=neighbors, proj_vectors=axes, orientations=orientations
         )
         np.testing.assert_array_equal(out.projections, [[-6, 0], [0, 0]])
-        np.testing.assert_array_equal(out.normed_projections, [[-3, 0], [np.nan, np.nan]])
+        np.testing.assert_array_equal(
+            out.normed_projections, [[-3, 0], [np.nan, np.nan]]
+        )
         with pytest.raises(ValueError, match="one per point"):
             analyzer.compute(
                 neighbors=neighbors, proj_vectors=axes, orientations=orientations[:1]
