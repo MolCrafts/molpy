@@ -87,18 +87,26 @@ impl Sasa {
         // and phi to float before evaluating the trigonometry in double.
         let inc = (PI * (3.0 - 5.0_f64.sqrt())) as f32;
         let offset = (2.0 / n_sphere_points as F) as f32;
-        let directions = (0..n_sphere_points)
-            .map(|k| {
+        // A Fibonacci stride gives nearly whole turns of the golden angle.
+        // Near sqrt(N), both azimuth and height steps are O(1/sqrt(N)),
+        // so consecutive samples often share the first blocker in exposed().
+        let (mut prev, mut stride) = (0, 1);
+        while stride * stride < n_sphere_points {
+            (prev, stride) = (stride, prev + stride);
+        }
+        let mut directions = Vec::with_capacity(n_sphere_points);
+        for start in 0..stride {
+            for k in (start..n_sphere_points).step_by(stride) {
                 let y = (F::from(k as f32 * offset) - 1.0 + F::from(offset) / 2.0) as f32;
                 let r = F::from((1.0 - F::from(y * y)).sqrt() as f32);
                 let (sin, cos) = F::from(k as f32 * inc).sin_cos();
-                [
+                directions.push([
                     F::from((cos * r) as f32),
                     F::from(y),
                     F::from((sin * r) as f32),
-                ]
-            })
-            .collect();
+                ]);
+            }
+        }
         Ok(Self {
             probe_radius,
             directions,
