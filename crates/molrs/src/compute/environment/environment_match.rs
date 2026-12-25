@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Bound::{Excluded, Unbounded};
 
+use smallvec::SmallVec;
+
 use crate::op::{DEFAULT_GAP_TOL, det3, superpose, transform_point};
 use molrs::core::{Neighbors, QueryMode};
 use molrs::op::{
@@ -280,35 +282,34 @@ fn registered_match(
                 .all(|(x, y)| transform_point(&exact, x[0]) == y[0]));
     }
 
-    let compatible = |x: Vec3, y: Vec3, left: &[[Vec3; 2]], right: &[[Vec3; 2]]| {
-        !separated(norm(x), norm(y), threshold)
-            && (0..depth).all(|k| {
-                !separated(
-                    norm(sub(x, left[k][0])),
-                    norm(sub(y, right[k][0])),
-                    2. * threshold,
-                )
-            })
-    };
-    // Branch on the most constrained remaining vector first.
+    // Branch on the most constrained remaining vector first. Keep its
+    // candidates so we only check each pair against the prefix once.
     let mut best = depth;
-    let mut fewest = usize::MAX;
-    for i in depth..a.len() {
-        let count = b[depth..]
-            .iter()
-            .filter(|y| compatible(a[i][0], y[0], a, b))
-            .count();
-        if count == 0 {
+    let mut partners = SmallVec::<[usize; 8]>::new();
+    for (i, &[x, _]) in a.iter().enumerate().skip(depth) {
+        let mut candidates = SmallVec::new();
+        for (j, &[y, _]) in b.iter().enumerate().skip(depth) {
+            if !separated(norm(x), norm(y), threshold)
+                && (0..depth).all(|k| {
+                    let dx = norm(sub(x, a[k][0]));
+                    let dy = norm(sub(y, b[k][0]));
+                    !separated(dx, dy, 2. * threshold)
+                })
+            {
+                candidates.push(j);
+            }
+        }
+        if candidates.is_empty() {
             return Ok(false);
         }
-        if count < fewest {
+        if i == depth || candidates.len() < partners.len() {
             best = i;
-            fewest = count;
+            partners = candidates;
         }
     }
     a.swap(depth, best);
-    for j in depth..b.len() {
-        if b[depth..j].contains(&b[j]) || !compatible(a[depth][0], b[j][0], a, b) {
+    for j in partners {
+        if b[depth..j].contains(&b[j]) {
             continue;
         }
         b.swap(depth, j);
