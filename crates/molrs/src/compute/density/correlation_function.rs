@@ -9,14 +9,16 @@ use crate::compute::{Axis, Compute, ComputeError, require_dist_sq};
 /// Distance-binned correlation of two per-point fields.
 ///
 /// Mirrors `freud.density.CorrelationFunction`
-/// ([source](https://github.com/glotzerlab/freud/blob/main/freud/density/CorrelationFunction.cc)).
+/// ([source](https://github.com/glotzerlab/freud/blob/v3.6.1/freud/density/CorrelationFunction.cc)).
 ///
 /// Configuration: the radial bins (`[r_min, r_max)` Å, half-open). Data: one
 /// snapshot's pair source and the real scalar fields `A` (on the query
 /// points) and `B` (on the reference points). The result is the histogram
 /// `⟨A_i · B_j⟩(r)` averaged over all pairs in each shell `[r, r + dr)`;
 /// empty bins report 0. A half-shell self-query contributes each pair from
-/// both ends (`A_i B_j` and `A_j B_i`).
+/// both ends (`A_i B_j` and `A_j B_i`). A cross-query counts each directed
+/// pair once, even when the indices match. The pair source determines
+/// identity exclusions. Zero separation is in the first bin when `r_min = 0`.
 ///
 /// freud also supports complex-valued fields with the convention
 /// `A_i · conj(B_j)`; the real version is implemented here. For many
@@ -113,9 +115,6 @@ impl Compute for CorrelationFunction {
             let Some(d2) = dist_sq else {
                 return;
             };
-            if d2 == 0.0 {
-                return;
-            }
             let bin = match self.axis.index(d2.sqrt()) {
                 Ok(Some(bin)) => bin,
                 Ok(None) => return,
@@ -178,7 +177,7 @@ pub struct CorrelationFunctionResult {
     pub bin_edges: Array1<F>,
     /// Bin centres (length `n_bins`).
     pub bin_centers: Array1<F>,
-    /// Pair count per bin (length `n_bins`).
+    /// Directed pair count per bin (length `n_bins`).
     pub bin_counts: Array1<u64>,
     /// `⟨A · B⟩(r)` per bin (length `n_bins`); zero for empty bins.
     pub correlation: Array1<F>,
@@ -204,7 +203,7 @@ mod tests {
     use crate::compute::Batch;
     use crate::compute::fixtures::self_neighbors;
     use crate::core::Cell;
-    use molrs::core::{NeighborColumns, Neighbors, SimBox};
+    use molrs::core::{NeighborColumns, NeighborList, NeighborQuery, Neighbors, SimBox};
     use ndarray::{Array2, array};
 
     fn table(positions: &[[F; 3]], box_len: F, cutoff: F) -> Neighbors {
@@ -228,6 +227,74 @@ mod tests {
             values_a: vals.view(),
             values_b: vals.view(),
         })
+    }
+
+    #[test]
+    fn singleton_has_no_self_correlation() {
+        let nl = table(&[[0.0; 3]], 6.0, 2.0);
+        let cf = CorrelationFunction::new(1, 2.0, 0.0).unwrap();
+        let result = correlate(&cf, &nl, &array![2.0]).unwrap();
+        assert_eq!(result.bin_counts, array![0]);
+        assert_eq!(result.correlation, array![0.0]);
+    }
+
+    #[test]
+    fn coincident_self_pair_contributes_both_orientations() {
+        let points = array![[0., 0., 0.], [0., 0., 0.], [1.25, 0., 0.]];
+        let cell = SimBox::new(Cell::Lengths([6.; 3]), [0.; 3], [true; 3]).unwrap();
+        let mut list = NeighborList::new(2.0).unwrap();
+        list.build(points.view(), &cell);
+        let table = list.neighbors(NeighborColumns::DIST_SQ);
+        let a = array![2., 1., 4.];
+        let b = array![4., 4., 5.];
+        for pairs in [&list as &(dyn PairSource + Sync), &table] {
+            let input = CorrelationFunctionInput {
+                pairs,
+                values_a: a.view(),
+                values_b: b.view(),
+            };
+            let full = CorrelationFunction::new(4, 2.0, 0.0)
+                .unwrap()
+                .compute(input)
+                .unwrap();
+            // Products at zero are 8 and 4. At 1.25 they are 10, 16, 5 and 16.
+            assert_eq!(full.bin_counts, array![2, 0, 4, 0]);
+            assert_eq!(full.correlation, array![6., 0., 11.75, 0.]);
+            let tail = CorrelationFunction::new(3, 2.0, 0.5)
+                .unwrap()
+                .compute(input)
+                .unwrap();
+            assert_eq!(tail.bin_counts, array![0, 4, 0]);
+            assert_eq!(tail.correlation, array![0., 11.75, 0.]);
+        }
+    }
+
+    #[test]
+    fn coincident_cross_pair_with_equal_indices_contributes_once() {
+        let cell = SimBox::new(Cell::Lengths([6.; 3]), [0.; 3], [true; 3]).unwrap();
+        let reference = array![[0., 0., 0.], [1.25, 0., 0.]];
+        let pairs = NeighborQuery::new(&cell, reference.view(), 2.0)
+            .unwrap()
+            .query(array![[0., 0., 0.]].view());
+        let a = array![2.];
+        let b = array![3., 5.];
+        let input = CorrelationFunctionInput {
+            pairs: &pairs,
+            values_a: a.view(),
+            values_b: b.view(),
+        };
+        let full = CorrelationFunction::new(4, 2.0, 0.0)
+            .unwrap()
+            .compute(input)
+            .unwrap();
+        assert_eq!(full.bin_counts, array![1, 0, 1, 0]);
+        assert_eq!(full.correlation, array![6., 0., 10., 0.]);
+        let tail = CorrelationFunction::new(3, 2.0, 0.5)
+            .unwrap()
+            .compute(input)
+            .unwrap();
+        assert_eq!(tail.bin_counts, array![0, 1, 0]);
+        assert_eq!(tail.correlation, array![0., 10., 0.]);
     }
 
     #[test]
