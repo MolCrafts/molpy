@@ -5,6 +5,7 @@ use molrs::op::{F, quat_conj, rotate_by_quat, to_vec3, vec3};
 use ndarray::{Array2, ArrayView2};
 
 use crate::compute::{Compute, ComputeError, require_disp, require_quaternions};
+use crate::op::direction;
 
 /// Signed projections on reference vectors in lab or point coordinates.
 ///
@@ -80,6 +81,7 @@ impl Compute for LocalBondProjection {
         if refs.is_empty() {
             return Err(ComputeError::EmptyInput);
         }
+        let normal_axis_norms = refs.iter().all(|&axis| vec3::dot(axis, axis).is_normal());
         let nlist = input.neighbors;
         let orientations = match input.orientations {
             Some(q) => {
@@ -117,28 +119,34 @@ impl Compute for LocalBondProjection {
             .zip(nlist.point_indices())
             .zip(raw_rows.zip(normed_rows))
         {
-            let local = if let Some(q) = &orientations {
+            let rotation = if let Some(q) = &orientations {
                 let j = point as usize;
                 let &rotation = q.get(j).ok_or_else(|| ComputeError::OutOfRange {
                     field: "point index",
                     value: j.to_string(),
                 })?;
-                rotate_by_quat(quat_conj(rotation), bond)
+                Some(quat_conj(rotation))
             } else {
-                bond
+                None
             };
-            if bond == [0.0; 3] {
+            let project = |v, row: &mut [F]| {
+                let local = rotation.map_or(v, |q| rotate_by_quat(q, v));
+                for (slot, &axis) in row.iter_mut().zip(&refs) {
+                    *slot = vec3::dot(local, axis);
+                }
+            };
+            project(bond, raw);
+            let squared = vec3::dot(bond, bond);
+            if squared.is_normal() && normal_axis_norms {
+                let length = squared.sqrt();
+                for (slot, &value) in normed.iter_mut().zip(raw.iter()) {
+                    *slot = value / length;
+                }
+            } else if let Some(unit) = direction(bond) {
+                // A raw product can overflow or underflow even for a finite bond.
+                project(unit, normed);
+            } else {
                 normed.fill(F::NAN);
-                continue;
-            }
-            let mut length = vec3::norm(bond);
-            // Squaring can underflow or overflow even for a finite length.
-            if length < F::MIN_POSITIVE.sqrt() || !length.is_finite() {
-                length = bond[0].hypot(bond[1]).hypot(bond[2]);
-            }
-            for (k, &axis) in refs.iter().enumerate() {
-                raw[k] = vec3::dot(local, axis);
-                normed[k] = raw[k] / length;
             }
         }
         Ok(LocalBondProjectionResult {
@@ -232,7 +240,7 @@ mod tests {
 
     #[test]
     fn directed_components_preserve_scale_and_zero_bond_mask() {
-        let pairs = [2.0, 0.0, -2.0]
+        let pairs = [2.0, 0.0, -2.0, 1e200, 1e-200]
             .into_iter()
             .enumerate()
             .map(|(j, x)| NeighborPair {
@@ -246,18 +254,32 @@ mod tests {
             NeighborColumns::DISP,
             QueryMode::CrossQuery {
                 n_query_points: 1,
-                n_points: 3,
+                n_points: 5,
             },
         );
         let axes = array![[3.0, 0.0, 0.0], [0.0, -2.0, 0.0]];
         let result = project(&nl, axes.view(), None).unwrap();
         assert_eq!(
             result.projections,
-            array![[6.0, 0.0], [0.0, 0.0], [-6.0, 0.0]]
+            array![
+                [6.0, 0.0],
+                [0.0, 0.0],
+                [-6.0, 0.0],
+                [3.0 * 1e200, 0.0],
+                [3.0 * 1e-200, 0.0]
+            ]
         );
         assert_eq!(result.normed_projections.row(0).to_vec(), [3.0, 0.0]);
         assert!(result.normed_projections.row(1).iter().all(|v| v.is_nan()));
         assert_eq!(result.normed_projections.row(2).to_vec(), [-3.0, 0.0]);
+
+        // The raw product can overflow or underflow while the direction is exact.
+        let axes = array![[1e200, 0.0, 0.0], [1e-200, 0.0, 0.0]];
+        let result = project(&nl, axes.view(), None).unwrap();
+        assert_eq!(result.projections[[3, 0]], F::INFINITY);
+        assert_eq!(result.projections[[4, 1]], 0.0);
+        assert_eq!(result.normed_projections[[3, 0]], 1e200);
+        assert_eq!(result.normed_projections[[4, 1]], 1e-200);
     }
 
     #[test]
