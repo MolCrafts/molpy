@@ -83,7 +83,7 @@ impl Accumulate for ElapsedMsdAccumulator {
         }
         require_finite([&time], "time")?;
         require_finite(a.iter(), "a")?;
-        if let Some((last, prev)) = self.frames.last() {
+        let prev = if let Some((last, prev)) = self.frames.last() {
             // The first origin gives the largest possible difference.
             if time <= *last || !(time - self.frames[0].0).is_finite() {
                 return Err(ComputeError::OutOfRange {
@@ -97,15 +97,17 @@ impl Accumulate for ElapsedMsdAccumulator {
                     got: format!("{:?}", a.shape()),
                 });
             }
-        }
-        if let Some(cell) = simbox {
-            let prev = self.frames.last().map_or(a, |(_, x)| x.view());
-            if let Some(item) = first_wrapped_item(prev, a, cell)? {
-                return Err(ComputeError::Wrapped {
-                    frame: self.frames.len(),
-                    item,
-                });
-            }
+            prev.view()
+        } else {
+            a
+        };
+        if let Some(cell) = simbox
+            && let Some(item) = first_wrapped_item(prev, a, cell)?
+        {
+            return Err(ComputeError::Wrapped {
+                frame: self.frames.len(),
+                item,
+            });
         }
 
         let now = a.as_standard_layout().into_owned();
@@ -141,12 +143,9 @@ impl Accumulate for ElapsedMsdAccumulator {
 
     fn finish(&self) -> Result<Self::Output, ComputeError> {
         let (_, first) = self.frames.first().ok_or(ComputeError::EmptyInput)?;
-        let mut sorted: Vec<_> = self
-            .lags
-            .iter()
-            .map(|(&bits, lag)| (F::from_bits(bits), lag))
-            .collect();
-        sorted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        // All stored lags are positive and finite, so their bits sort numerically.
+        let mut sorted: Vec<_> = self.lags.iter().collect();
+        sorted.sort_unstable_by_key(|&(bits, _)| *bits);
         let n = sorted.len() + 1;
         let mut result = ElapsedMsdResult {
             lag_times: Array1::zeros(n),
@@ -155,8 +154,8 @@ impl Accumulate for ElapsedMsdAccumulator {
             per_item: Array2::zeros((n, first.nrows())),
         };
         result.counts[0] = self.frames.len();
-        for (k, (time, lag)) in (1..).zip(sorted) {
-            result.lag_times[k] = time;
+        for (k, (&bits, lag)) in (1..).zip(sorted) {
+            result.lag_times[k] = F::from_bits(bits);
             result.counts[k] = lag.count;
             let mut row = result.per_item.row_mut(k);
             for (value, sum) in row.iter_mut().zip(&lag.sums) {
