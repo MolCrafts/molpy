@@ -147,6 +147,32 @@ class TestFeatures:
 
 
 class TestVoronoi:
+    def test_image_geometry_and_empty_power_cell(self) -> None:
+        box, _ = _lattice()
+        pts = np.array([[-1.0, 0.25, 0.0], [1.0, 0.25, 0.0]])
+        tessellation = mp.compute.RadicalVoronoi()
+        cells = tessellation.compute(positions=pts, simbox=box, radii=np.zeros(2))
+        corners = cells.vertices[0]
+        assert corners.shape == (8, 3)
+        assert corners.dtype == np.float64
+        assert set(map(tuple, corners)) == {
+            (x, y, z) for x in (-2.0, 0.0) for y in (-1.75, 2.25) for z in (-2.0, 2.0)
+        }
+        vectors = [f.vector for f in cells.faces[0] if f.neighbor == 1]
+        assert all(v.dtype == np.float64 and v.shape == (3,) for v in vectors)
+        assert sorted(map(tuple, vectors)) == [(-2.0, 0.0, 0.0), (2.0, 0.0, 0.0)]
+        corners.fill(10)
+        vectors[0].fill(10)
+        assert cells.vertices[0].max() == 2.25
+        assert all(f.vector.max() <= 4 for f in cells.faces[0])
+
+        weighted = tessellation.compute(
+            positions=pts, simbox=box, radii=np.array([2.0, 0.0])
+        )
+        assert weighted.vertices[1].shape == (0, 3)
+        assert weighted.faces[1] == []
+        assert weighted.volumes[1] == 0.0
+
     def test_cells_feed_the_domain_and_void_analyses(self) -> None:
         box, pts = _lattice()
         cells = RadicalVoronoi().compute(positions=pts, simbox=box, radii=np.ones(8))

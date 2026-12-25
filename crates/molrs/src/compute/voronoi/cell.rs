@@ -16,6 +16,8 @@ pub struct VoronoiFace {
     /// Index of the generator across this face (an atom/probe index), or a
     /// negative sentinel for an unclipped initial-box face.
     pub neighbor: i64,
+    /// Displacement to the periodic image across this face (Å).
+    pub vector: [F; 3],
 }
 
 /// Boundary sentinel for an initial-box face that was never clipped away.
@@ -41,6 +43,8 @@ pub const VORONOI_BOUNDARY: i64 = -1;
 pub struct VoronoiCells {
     /// Cell volume per generator (Å³).
     pub volumes: Vec<F>,
+    /// Distinct vertices in the original generator image (Å), unordered per cell.
+    pub vertices: Vec<Vec<[F; 3]>>,
     /// Bounding faces per generator.
     pub faces: Vec<Vec<VoronoiFace>>,
 }
@@ -76,13 +80,20 @@ impl VoronoiCells {
     }
 }
 
+/// One finished cell in generator-local coordinates.
+pub(super) struct Cell {
+    pub volume: F,
+    pub faces: Vec<VoronoiFace>,
+    pub vertices: Vec<[F; 3]>,
+}
+
 /// A convex polyhedron as vertices + outward-oriented face loops (vertex
 /// indices). Built as a box, then clipped by [`Poly::clip`].
 pub(crate) struct Poly {
     verts: Vec<[F; 3]>,
-    /// `(neighbor_id, ordered vertex-index loop)` — loop is CCW seen from
+    /// `(neighbor_id, image displacement, ordered vertex-index loop)` — loop is CCW seen from
     /// outside (right-hand normal points outward).
-    faces: Vec<(i64, Vec<usize>)>,
+    faces: Vec<(i64, [F; 3], Vec<usize>)>,
 }
 
 impl Poly {
@@ -101,12 +112,12 @@ impl Poly {
         ];
         // Loops ordered so the right-hand normal points outward.
         let faces = vec![
-            (VORONOI_BOUNDARY, vec![0, 3, 2, 1]), // -z (normal -z)
-            (VORONOI_BOUNDARY, vec![4, 5, 6, 7]), // +z
-            (VORONOI_BOUNDARY, vec![0, 1, 5, 4]), // -y
-            (VORONOI_BOUNDARY, vec![2, 3, 7, 6]), // +y
-            (VORONOI_BOUNDARY, vec![0, 4, 7, 3]), // -x
-            (VORONOI_BOUNDARY, vec![1, 2, 6, 5]), // +x
+            (VORONOI_BOUNDARY, [0.0; 3], vec![0, 3, 2, 1]), // -z (normal -z)
+            (VORONOI_BOUNDARY, [0.0; 3], vec![4, 5, 6, 7]), // +z
+            (VORONOI_BOUNDARY, [0.0; 3], vec![0, 1, 5, 4]), // -y
+            (VORONOI_BOUNDARY, [0.0; 3], vec![2, 3, 7, 6]), // +y
+            (VORONOI_BOUNDARY, [0.0; 3], vec![0, 4, 7, 3]), // -x
+            (VORONOI_BOUNDARY, [0.0; 3], vec![1, 2, 6, 5]), // +x
         ];
         Poly { verts, faces }
     }
@@ -124,6 +135,13 @@ impl Poly {
 
         if inside.iter().all(|&b| b) {
             return; // plane does not cut the cell
+        }
+
+        // A power plane can leave only a point, edge or face.
+        if !s.iter().any(|&d| d < -eps) {
+            self.verts.clear();
+            self.faces.clear();
+            return;
         }
 
         let mut new_verts: Vec<[F; 3]> = Vec::new();
@@ -156,10 +174,10 @@ impl Poly {
             ]
         };
 
-        let mut new_faces: Vec<(i64, Vec<usize>)> = Vec::new();
+        let mut new_faces: Vec<(i64, [F; 3], Vec<usize>)> = Vec::new();
         let mut cap_verts: Vec<usize> = Vec::new();
 
-        for (fid, lp) in &self.faces {
+        for (fid, vector, lp) in &self.faces {
             let m = lp.len();
             let mut out: Vec<usize> = Vec::with_capacity(m + 2);
             for k in 0..m {
@@ -169,6 +187,12 @@ impl Poly {
                     out.push(push_inside(&mut vmap, &mut new_verts, a));
                 }
                 if inside[a] != inside[b] {
+                    // Crossings at a shared endpoint must also share its index.
+                    let kept = if inside[a] { a } else { b };
+                    if s[kept].abs() <= eps {
+                        cap_verts.push(push_inside(&mut vmap, &mut new_verts, kept));
+                        continue;
+                    }
                     let key = if a < b { (a, b) } else { (b, a) };
                     let ci = *cutmap.entry(key).or_insert_with(|| {
                         let ni = new_verts.len();
@@ -185,7 +209,7 @@ impl Poly {
                 out.pop();
             }
             if out.len() >= 3 {
-                new_faces.push((*fid, out));
+                new_faces.push((*fid, *vector, out));
             }
         }
 
@@ -195,7 +219,9 @@ impl Poly {
         cap_verts.dedup();
         if cap_verts.len() >= 3 {
             let cap = order_cap(&new_verts, &cap_verts, n);
-            new_faces.push((nid, cap));
+            if !cap.is_empty() {
+                new_faces.push((nid, n, cap));
+            }
         }
 
         self.verts = new_verts;
@@ -214,11 +240,10 @@ impl Poly {
             .sqrt()
     }
 
-    /// Cell volume via outward-face tetrahedra from the origin (the generator,
-    /// which is interior): `V = (1/6) Σ_face Σ_fan v0·(va×vb)`.
+    /// Cell volume via outward-face tetrahedra from the origin: `V = (1/6) Σ_face Σ_fan v0·(va×vb)`.
     pub(crate) fn volume(&self) -> F {
         let mut v6 = 0.0;
-        for (_, lp) in &self.faces {
+        for (_, _, lp) in &self.faces {
             let p0 = self.verts[lp[0]];
             for k in 1..lp.len() - 1 {
                 let pa = self.verts[lp[k]];
@@ -229,27 +254,46 @@ impl Poly {
         (v6 / 6.0).abs()
     }
 
-    /// Bounding faces with their areas and neighbour ids.
-    pub(crate) fn cell_faces(&self) -> Vec<VoronoiFace> {
-        self.faces
+    /// Keep only vertices referenced by a surviving face, in local coordinates.
+    pub(super) fn finish(mut self) -> Cell {
+        let volume = self.volume();
+        let mut used = vec![false; self.verts.len()];
+        let faces = self
+            .faces
             .iter()
-            .map(|(nid, lp)| {
+            .filter_map(|&(neighbor, vector, ref lp)| {
                 let mut an = [0.0; 3];
-                let m = lp.len();
-                for k in 0..m {
-                    let a = self.verts[lp[k]];
-                    let b = self.verts[lp[(k + 1) % m]];
+                // Translate to a face vertex to avoid cancellation on small caps.
+                let origin = self.verts[lp[0]];
+                for edge in lp[1..].windows(2) {
+                    let a = sub(self.verts[edge[0]], origin);
+                    let b = sub(self.verts[edge[1]], origin);
                     let c = cross(a, b);
                     an[0] += c[0];
                     an[1] += c[1];
                     an[2] += c[2];
                 }
-                VoronoiFace {
-                    area: 0.5 * norm(an),
-                    neighbor: *nid,
+                let area = 0.5 * norm(an);
+                if area == 0.0 {
+                    return None;
                 }
+                for &i in lp {
+                    used[i] = true;
+                }
+                Some(VoronoiFace {
+                    area,
+                    neighbor,
+                    vector,
+                })
             })
-            .collect()
+            .collect();
+        let mut indices = used.into_iter();
+        self.verts.retain(|_| indices.next().unwrap());
+        Cell {
+            volume,
+            faces,
+            vertices: self.verts,
+        }
     }
 }
 
@@ -269,6 +313,9 @@ fn order_cap(verts: &[[F; 3]], idx: &[usize], n: [F; 3]) -> Vec<usize> {
     // in-plane basis (u, w) with w = n × u
     let mut u = sub(verts[idx[0]], c);
     let ul = norm(u);
+    if ul == 0.0 {
+        return Vec::new();
+    }
     u = [u[0] / ul, u[1] / ul, u[2] / ul];
     let w = cross(nhat, u);
     let mut keyed: Vec<(F, usize)> = idx
@@ -293,13 +340,38 @@ mod tests {
     }
 
     #[test]
+    fn cuts_share_endpoints_but_preserve_short_edges() {
+        let mut p = Poly::box_cell(1.0, 1.0, 1.0);
+        p.clip([1.0; 3], 1.0, 4);
+        let cell = p.finish();
+        assert_eq!(cell.vertices.len(), 7);
+        assert_eq!(cell.faces.len(), 7);
+        assert_eq!(cell.faces.last().unwrap().vector, [1.0; 3]);
+
+        let mut p = Poly::box_cell(1.0, 1.0, 1.0);
+        p.clip([1.0; 3], 1.0 + 1e-8, 4);
+        assert_eq!(p.finish().vertices.len(), 10);
+    }
+
+    #[test]
+    fn a_plane_leaving_only_a_face_empties_the_cell() {
+        let mut p = Poly::box_cell(1.0, 1.0, 1.0);
+        p.clip([1.0, 0.0, 0.0], -1.0, 1);
+        let cell = p.finish();
+        assert_eq!(cell.volume, 0.0);
+        assert!(cell.faces.is_empty());
+        assert!(cell.vertices.is_empty());
+    }
+
+    #[test]
     fn single_plane_clip_halves_the_box() {
         // Clip a unit-half-extent cube by x <= 0 → volume halves, new cap area = 4.
         let mut p = Poly::box_cell(1.0, 1.0, 1.0);
         p.clip([1.0, 0.0, 0.0], 0.0, 7);
         assert!((p.volume() - 4.0).abs() < 1e-12, "vol {}", p.volume());
         let cap = p
-            .cell_faces()
+            .finish()
+            .faces
             .into_iter()
             .find(|f| f.neighbor == 7)
             .unwrap();

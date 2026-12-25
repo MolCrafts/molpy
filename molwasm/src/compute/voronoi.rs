@@ -18,7 +18,9 @@ use super::wire::Fields;
 use crate::core::NDArray;
 
 output! {
-    /// One radical Voronoi cell per generator: `volumes`, `faces`. The input
+    /// Per-generator `volumes`, `faces` and unordered `vertices` (triples in the
+    /// input image, Å). Each face has a `vector` triple to its neighbour
+    /// image (Å), including repeated images of the same site. The input
     /// of `VoronoiDomainAnalysis` and `VoronoiVoidAnalysis`.
     VoronoiCells => mc::VoronoiCells
 }

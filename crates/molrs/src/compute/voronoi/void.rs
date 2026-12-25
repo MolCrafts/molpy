@@ -150,11 +150,13 @@ mod tests {
     /// A chain 0–1–2–3 with volumes 1, 2, 3, 4.
     fn chain() -> VoronoiCells {
         let face = |neighbor| VoronoiFace {
+            vector: [0.0; 3],
             area: 1.0,
             neighbor,
         };
         VoronoiCells {
             volumes: vec![1.0, 2.0, 3.0, 4.0],
+            vertices: vec![vec![]; 4],
             faces: vec![
                 vec![face(1)],
                 vec![face(0), face(2)],

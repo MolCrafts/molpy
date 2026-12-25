@@ -822,6 +822,22 @@ fn voronoi_cells_feed_the_void_analysis() {
         ("simbox", js_box(2.0)),
         ("radii", reals(&[0.5; 8])),
     ])));
+    let json = ok(cells.to_json());
+    let vertices: Vec<Vec<[F; 3]>> =
+        serde_wasm_bindgen::from_value(get(&json, "vertices")).unwrap();
+    assert_eq!(vertices[0].len(), 8);
+    assert!(vertices[0].contains(&[0.0; 3]));
+    assert!(vertices[0].contains(&[1.0; 3]));
+    let faces = Array::from(&Array::from(&get(&json, "faces")).get(0));
+    assert_eq!(faces.length(), 6);
+    let vectors: Vec<[F; 3]> = faces
+        .iter()
+        .filter(|face| get(face, "neighbor").as_f64() == Some(1.0))
+        .map(|face| serde_wasm_bindgen::from_value(get(&face, "vector")).unwrap())
+        .collect();
+    assert_eq!(vectors.len(), 2);
+    assert!(vectors.contains(&[0.0, 0.0, -1.0]));
+    assert!(vectors.contains(&[0.0, 0.0, 1.0]));
     let total: F = cells.inner.volumes.iter().sum();
     assert!((total - 8.0).abs() < 1e-9, "cells tile the box: {total}");
     let voids = ok(VoronoiVoidAnalysis::new().compute(&object(vec![

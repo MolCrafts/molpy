@@ -181,11 +181,13 @@ mod tests {
     /// A ring of four cells, each face-adjacent to its two ring neighbours.
     fn ring() -> VoronoiCells {
         let face = |neighbor| VoronoiFace {
+            vector: [0.0; 3],
             area: 1.0,
             neighbor,
         };
         VoronoiCells {
             volumes: vec![1.0; 4],
+            vertices: vec![vec![]; 4],
             faces: (0..4i64)
                 .map(|i| vec![face((i + 1) % 4), face((i + 3) % 4)])
                 .collect(),
@@ -277,6 +279,7 @@ mod tests {
         ));
         let empty = VoronoiCells {
             volumes: vec![],
+            vertices: vec![],
             faces: vec![],
         };
         assert!(matches!(

@@ -5,7 +5,7 @@ use molrs::core::{BoxKind, GhostSet, ImageRange, LinkCell, Points, SimBox};
 use molrs::op::F;
 use ndarray::{Array2, ArrayView1, ArrayView2};
 
-use super::cell::{Poly, VoronoiCells, VoronoiFace};
+use super::cell::{Cell, Poly, VoronoiCells};
 use crate::compute::{Compute, ComputeError};
 
 /// The periodic radical-Voronoi tessellation of one snapshot. Orthorhombic,
@@ -98,9 +98,6 @@ pub struct RadicalVoronoiInput<'a> {
 /// the distance order total, so equal distances clip in a fixed order.
 type Candidate = (F, [F; 3], usize, u64);
 
-/// One finished cell: its volume (Å³) and bounding faces.
-type Cell = (F, Vec<VoronoiFace>);
-
 /// Conservative termination radius: no neighbour farther than this can still
 /// cut a cell whose farthest vertex is at `rmax`. `r_star2` is the largest
 /// squared radius in the system (worst-case neighbour), `ri2` the generator's.
@@ -181,6 +178,7 @@ impl Compute for RadicalVoronoi {
             return Ok(VoronoiCells {
                 volumes: Vec::new(),
                 faces: Vec::new(),
+                vertices: Vec::new(),
             });
         }
 
@@ -224,16 +222,26 @@ impl Compute for RadicalVoronoi {
             let mut cand: Vec<Candidate> = Vec::new();
             (0..n).map(|i| build(i, &mut cand)).collect()
         };
-        let cells: Vec<Cell> = cells.into_iter().collect::<Result<_, _>>()?;
-
         let mut volumes = Vec::with_capacity(n);
         let mut faces = Vec::with_capacity(n);
-        for (vol, cf) in cells {
-            volumes.push(vol);
-            faces.push(cf);
+        let mut vertices = Vec::with_capacity(n);
+        for (cell, origin) in cells.into_iter().zip(positions.rows()) {
+            let mut cell = cell?;
+            for vertex in &mut cell.vertices {
+                for k in 0..3 {
+                    vertex[k] += origin[k];
+                }
+            }
+            volumes.push(cell.volume);
+            faces.push(cell.faces);
+            vertices.push(cell.vertices);
         }
 
-        Ok(VoronoiCells { volumes, faces })
+        Ok(VoronoiCells {
+            volumes,
+            faces,
+            vertices,
+        })
     }
 }
 
@@ -260,7 +268,7 @@ fn build_cell_fast(
     // unseen neighbour beyond r_cut could still cut this cell.
     let reach = d_stop(poly.max_vertex_dist(), ri2, r_star2);
     if r_cut + 1e-12 >= reach {
-        Ok((poly.volume(), poly.cell_faces()))
+        Ok(poly.finish())
     } else {
         Err(reach)
     }
@@ -335,7 +343,7 @@ fn build_cell_exhaustive(
         }
     }
     let poly = clip_nearest_first(cand, ri2, r_star2, radii, l);
-    Ok((poly.volume(), poly.cell_faces()))
+    Ok(poly.finish())
 }
 
 /// The generators wrapped into `[0, L)` plus every periodic copy within the
@@ -506,6 +514,17 @@ mod tests {
         let cells = tessellate(&p, &[r1, r2], &periodic([l; 3]));
         // Plane offsets from generator 0 along +x (d = 2) and −x (d = 2, image).
         let off = (4.0 + r1 * r1 - r2 * r2) / 4.0;
+        assert_eq!(cells.vertices[0].len(), 8);
+        for v in &cells.vertices[0] {
+            assert!(((v[0] - 1.0).abs() - off).abs() < 1e-12);
+        }
+        for dx in [-2.0, 2.0] {
+            assert!(
+                cells.faces[0]
+                    .iter()
+                    .any(|f| f.neighbor == 1 && f.vector == [dx, 0.0, 0.0])
+            );
+        }
         let width0 = 2.0 * off;
         assert!((cells.volumes[0] - width0 * l * l).abs() < 1e-9);
         assert!((cells.total_volume() - l * l * l).abs() < 1e-9);
@@ -576,6 +595,15 @@ mod tests {
         let shifted = array![[-2.0, 6.0, 81.0], [2.0, 2.0, -77.0]];
         let moved = tessellate(&shifted, &radii, &simbox);
         assert_eq!(moved.volumes, cells.volumes);
+        assert_eq!(moved.faces, cells.faces);
+        assert_eq!(moved.vertices[0].len(), 8);
+        for z in [62.0, 82.0] {
+            assert!(moved.vertices[0].contains(&[-4.0, 4.0, z]));
+        }
+        for dz in [-38.0, 2.0] {
+            assert!(moved.faces[0].iter().any(|f| f.vector == [0.0, 0.0, dz]));
+            assert!(moved.faces[1].iter().any(|f| f.vector == [0.0, 0.0, -dz]));
+        }
     }
 
     /// A cell whose exhaustive reach would need more periodic images than the
