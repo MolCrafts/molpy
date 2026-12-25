@@ -19,6 +19,7 @@
 
 mod criterion;
 mod detect;
+mod sites;
 
 pub use criterion::{HBondCriterion, HBondDistanceKind};
 pub use detect::{HBond, HBonds, HBondsInput, HBondsResult};

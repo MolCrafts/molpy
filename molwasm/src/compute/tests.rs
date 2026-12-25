@@ -182,6 +182,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         PairPresence,
         VanHove,
         HBonds,
+        HelixGeometry,
         Steinhardt,
         Hexatic,
         SolidLiquid,
@@ -410,6 +411,7 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     );
     holds_spec_defaults(ok(VanHove::new(&axis, vec![1, 2], None, None, None)), &[]);
     holds_spec_defaults(ok(HBonds::new(None, None, None, None)), &[]);
+    holds_spec_defaults(ok(HelixGeometry::new(None)), &[]);
 
     holds_spec_defaults(ok(Steinhardt::new(vec![6], None, None, None)), &[]);
     holds_spec_defaults(ok(Hexatic::new(6)), &[]);
@@ -814,6 +816,25 @@ fn bond_order_uses_pair_weights() {
 }
 
 #[wasm_bindgen_test]
+fn directed_bond_order_serializes_undefined_particles() {
+    let sites = frame(&[[1., 1., 1.], [2., 1., 1.], [6., 6., 6.]], 8., false);
+    let query = crate::core::NeighborQuery::new(&sites, 1.1).unwrap();
+    let pairs = query.query(&sites).unwrap();
+    let data = object(vec![("neighbors", pairs.into())]);
+    let hexatic = ok(ok(Hexatic::new(6)).compute(&data));
+    let psi = get(&ok(hexatic.to_json()), "psi");
+    assert_eq!(get(&get(&psi, "0"), "re").as_f64(), Some(1.));
+    for component in ["re", "im"] {
+        assert!(get(&get(&psi, "2"), component).as_f64().unwrap().is_nan());
+    }
+    let order = ok(ok(Steinhardt::new(vec![4], None, Some(true), Some(true))).compute(&data));
+    let features = get(&get(&ok(order.to_json()), "features"), "data");
+    for index in ["4", "5"] {
+        assert!(get(&features, index).as_f64().unwrap().is_nan());
+    }
+}
+
+#[wasm_bindgen_test]
 fn order_tables_flow_from_steinhardt_to_solid_liquid() {
     let sites = lattice(3);
     let table = neighbors(&sites, 3.0, 1.1);
@@ -832,6 +853,16 @@ fn order_tables_flow_from_steinhardt_to_solid_liquid() {
         Neighbors::try_from_js_value(table_js).unwrap().n_pairs(),
         81
     );
+}
+
+#[wasm_bindgen_test]
+fn environment_vector_threshold() {
+    let sites = [[1., 1., 1.], [2., 1., 1.], [5., 1., 1.], [5., 2.125, 1.]];
+    let input = object(vec![("neighbors", neighbors(&sites, 10., 1.25).into())]);
+    for (threshold, register, count) in [(0.2, false, 4), (0.125, true, 2), (0.2, true, 1)] {
+        let matcher = ok(EnvironmentMatch::new(threshold, Some(register), Some(1)));
+        assert_eq!(ok(matcher.compute(&input)).inner.n_clusters, count);
+    }
 }
 
 #[wasm_bindgen_test]
@@ -1040,4 +1071,50 @@ fn lab_density_counts_empty_frames_and_serializes_exact_visits() {
     std::rc::Rc::make_mut(&mut result.inner).counts[[0, 0, 0]] = 1 << 53;
     assert!(result.to_json().is_err());
     assert!(lab.compute(&list(vec![frame(&[F::NAN; 3])])).is_err());
+}
+
+#[wasm_bindgen_test]
+fn hbond_topology_sites() {
+    let q = [-0.4, 0.2, 0.0];
+    let h = ok(HBonds::guess_hydrogens(
+        &[16., 2., 1.],
+        &q,
+        Some(vec![0, 1, 1]),
+        Some(1.5),
+        Some(2.5),
+        Some(0.1),
+    ));
+    assert_eq!(h, [1, 2]);
+    assert_eq!(
+        ok(HBonds::guess_acceptors(&q, Some(vec![0, 1, 0]), Some(-0.3))),
+        [0, 2]
+    );
+    let mut graph = crate::core::Topology::new(3);
+    assert!(HBonds::donor_hydrogen_pairs(&graph, &h).is_err());
+    graph.add_bonds(&[0, 1, 0, 2]).unwrap();
+    assert_eq!(ok(HBonds::donor_hydrogen_pairs(&graph, &h)), [0, 1, 0, 2]);
+}
+
+#[wasm_bindgen_test]
+fn helix_geometry_splits_gaps_and_uses_reference() {
+    let points = (0..10)
+        .flat_map(|i| {
+            let [x, y] = [[1., 0.], [0., 1.], [-1., 0.], [0., -1.]][i % 4];
+            [x, y, i as F]
+        })
+        .collect();
+    let data = object(vec![
+        ("positions", shaped(points, &[1, 10, 3])),
+        (
+            "residue_indices",
+            naturals(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 11]),
+        ),
+    ]);
+    let helix = ok(HelixGeometry::new(Some(vec![0., 0., -2.])));
+    let result = ok(helix.compute(&data));
+    assert_eq!(result.inner.local_axes.dim(), (1, 6, 3));
+    assert_eq!(result.inner.global_tilts[[0, 0]], 0.);
+    assert!(HelixGeometry::new(Some(vec![0.; 3])).is_err());
+    Reflect::set(&data, &"residue_indices".into(), &naturals(&[0; 10])).unwrap();
+    assert!(helix.compute(&data).is_err());
 }

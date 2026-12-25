@@ -7488,11 +7488,13 @@ class EnergyDriftResult:
 
 @final
 class EnvironmentMatch:
-    """Cluster particles whose neighbour environments match within
-    ``rmsd_threshold`` (``molrs::compute::EnvironmentMatch``)."""
+    """Pair all bond vectors one-to-one at distances strictly below threshold (Å).
+
+    Registration fits a proper origin-fixed rotation for each assignment.
+    """
     def __new__(
         cls,
-        rmsd_threshold: float,
+        threshold: float,
         *,
         registration: bool | None = None,
         max_neighbors_for_registration: int | None = None,
@@ -7656,6 +7658,25 @@ class HBond:
 class HBonds:
     """Geometric hydrogen-bond detection, frame by frame
     (``molrs::compute::HBonds``)."""
+    @staticmethod
+    def guess_hydrogens(
+        masses: ArrayF,
+        charges: ArrayF,
+        *,
+        categories: npt.NDArray[np.uint64] | None = None,
+        min_mass: float = 0.9,
+        max_mass: float = 1.1,
+        min_charge: float = 0.3,
+    ) -> ArrayU32: ...
+    @staticmethod
+    def guess_acceptors(
+        charges: ArrayF,
+        *,
+        categories: npt.NDArray[np.uint64] | None = None,
+        max_charge: float = -0.5,
+    ) -> ArrayU32: ...
+    @staticmethod
+    def donor_hydrogen_pairs(topology: Topology, hydrogens: ArrayU32) -> ArrayU32: ...
     def __new__(
         cls,
         *,
@@ -7668,8 +7689,8 @@ class HBonds:
         self,
         *,
         positions: ArrayF,
-        donors: Sequence[Sequence[int]],
-        acceptors: Sequence[int],
+        donors: ArrayU32 | Sequence[Sequence[int]],
+        acceptors: ArrayU32 | Sequence[int],
         pairs: Sequence[Neighbors],
     ) -> HBondsResult: ...
     @staticmethod
@@ -7696,7 +7717,12 @@ class Hexatic:
     def __new__(cls, k: int) -> Self: ...
     def compute(
         self, *, neighbors: Neighbors, weights: ArrayF | None = None
-    ) -> HexaticResult: ...
+    ) -> HexaticResult:
+        """Average half-shell or directed bonds over one particle numbering.
+
+        Particles without usable outgoing bonds have undefined (NaN) order.
+        """
+        ...
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
@@ -8114,6 +8140,41 @@ class BinaryTransportResult:
     def sigma_ne(self) -> float: ...
     @property
     def t_plus(self) -> float: ...
+
+@final
+class HelixGeometry:
+    """Local and global geometry of ordered alpha-carbon segments."""
+    def __new__(cls, *, ref_axis: Sequence[float] | ArrayF | None = ...) -> Self: ...
+    def compute(
+        self,
+        *,
+        positions: ArrayF,
+        residue_indices: Sequence[int] | ArrayI64 | None = ...,
+    ) -> HelixGeometryResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class HelixGeometryResult:
+    @property
+    def segments(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def skipped(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def local_origins(self) -> ArrayF: ...
+    @property
+    def local_axes(self) -> ArrayF: ...
+    @property
+    def local_twists(self) -> ArrayF: ...
+    @property
+    def local_heights(self) -> ArrayF: ...
+    @property
+    def local_bends(self) -> ArrayF: ...
+    @property
+    def global_axes(self) -> ArrayF: ...
+    @property
+    def global_tilts(self) -> ArrayF: ...
 
 @final
 class RouseModes:
@@ -9004,7 +9065,12 @@ class Steinhardt:
     ) -> Self: ...
     def compute(
         self, *, neighbors: Neighbors, weights: ArrayF | None = None
-    ) -> SteinhardtResult: ...
+    ) -> SteinhardtResult:
+        """Average half-shell or directed bonds over one particle numbering.
+
+        Particles without usable outgoing bonds have undefined (NaN) order.
+        """
+        ...
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...

@@ -104,6 +104,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "PairPresence": {"r0": 1.0, "exclude_self": True},
     "VanHove": {"axis": Axis(0.0, 2.0, 10), "lags": [1, 2]},
     "HBonds": {},
+    "HelixGeometry": {},
     # order and environment
     "Steinhardt": {"l": [6]},
     "Hexatic": {"k": 6},
@@ -114,7 +115,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "BondOrientationalOrder": {"n_theta": 4, "n_phi": 8},
     "LocalDescriptors": {"l_max": 4},
     "LocalBondProjection": {},
-    "EnvironmentMatch": {"rmsd_threshold": 0.1},
+    "EnvironmentMatch": {"threshold": 0.1},
     "AngularSeparationGlobal": {},
     "AngularSeparationNeighbor": {},
     "PmftR12": {"r_max": 2.0, "n_r": 4, "n_t1": 4, "n_t2": 4},

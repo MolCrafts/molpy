@@ -203,6 +203,7 @@ fn cases() -> Result<Vec<Case>, ComputeError> {
         case(PairPresence::new(2.0, true)?).given("r0", 2.0),
         case(VanHove::new(axis()?, vec![1, 2])?),
         case(HBonds::default()),
+        case(HelixGeometry::default()),
         case(Steinhardt::new(&[4, 6])?),
         case(Hexatic::new(6)?),
         case(SolidLiquid::new()),

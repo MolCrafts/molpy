@@ -39,7 +39,10 @@ and the kernel streams its pairs without materialising a table.
 For [weighted bond order](../compute/order.md#giving-bonds-different-weights),
 `Steinhardt.compute` and `Hexatic.compute` take `neighbors=` and optional
 `weights=`, a one-dimensional `float64` array aligned with the rows of the
-half-shell `Neighbors` table. The default is equal weighting.
+`Neighbors` table. A half-shell row contributes to both endpoints. A directed
+row contributes only to the query particle, and both indices must use the
+same particle numbering. Weights default to one. Particles without usable
+outgoing bonds have NaN order parameters.
 
 ## A raw curve, then a fit, then your prefactor
 
@@ -103,7 +106,8 @@ analysis family has its own page under [Compute](../compute/index.md).
 | cluster | `Cluster` | [Cluster](../compute/cluster.md) |
 | built-structure checks | `Percolation`, `RingPiercing`, `CloseContacts` (on bonded, periodic snapshots: does the network span the cell, does a bond thread a ring, which unbonded atoms overlap) | — |
 | decomposition | `Pca`, `Kmeans` | [Decomposition](../compute/decomposition.md) |
-| hbond | `HBonds` | [HBond](../compute/hbond.md) |
+| hbond | `HBonds` (including `guess_hydrogens`, `guess_acceptors`, `donor_hydrogen_pairs`) | [HBond](../compute/hbond.md) |
+| helix | `HelixGeometry` | [Helix geometry](../compute/helix.md) |
 | voronoi | `RadicalVoronoi`, `VoronoiIntegration`, `VoronoiDomainAnalysis`, `VoronoiVoidAnalysis`, `MolecularMoments`, `FiniteFieldPolarizability` | [Voronoi](../compute/voronoi.md) |
 | msd | `Msd`, `Unwrap` → `LinearFit` | [MSD](../compute/msd.md) |
 | vacf | `Vacf` → `CumulativeTrapezoid` → `Plateau` | [VACF](../compute/vacf.md) |

@@ -301,13 +301,19 @@ impl<'a> Fields<'a> {
         naturals(&value).ok_or_else(|| self.fail(key, expected, &value))
     }
 
+    /// An optional list of non-negative indices.
+    pub(crate) fn opt_indices(&self, key: &str) -> Result<Option<Vec<usize>>, ComputeError> {
+        self.optional(key, |value| {
+            naturals(value)
+                .map(|indices| indices.into_iter().map(|i| i as usize).collect())
+                .ok_or_else(|| self.fail(key, "a Uint32Array", value))
+        })
+    }
+
     /// A flat list of indices (`Indices`), as `usize`.
     pub(crate) fn indices(&self, key: &str) -> Result<Vec<usize>, ComputeError> {
-        Ok(self
-            .naturals(key)?
-            .into_iter()
-            .map(|i| i as usize)
-            .collect())
+        self.opt_indices(key)?
+            .ok_or_else(|| self.fail(key, "a Uint32Array", &JsValue::UNDEFINED))
     }
 
     /// A flat list of `(i, j)` pairs (`IndexPairs`).

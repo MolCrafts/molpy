@@ -335,6 +335,22 @@ from docs_series.structure import radial_distribution
 radial_distribution(argon_trajectory())
 ```
 
+## Correlating values on neighbouring particles
+
+If each particle carries a value such as a charge, you can ask how the
+product of two values varies with separation. For each radial bin,
+`mp.compute.CorrelationFunction` averages $A_i B_j$ over the directed pairs
+in that bin. The result gives the number of products in `bin_counts` and
+their mean in `correlation`. Empty bins have a mean of zero.
+
+A [self-query](neighborlist.md) excludes each particle itself and contributes
+both $A_i B_j$ and $A_j B_i$ for each pair of distinct particles. For example,
+two particles at the same position with $A=(2,1)$ and $B=(4,4)$ give two
+products in the first bin when `r_min=0`. Their mean is $(8+4)/2=6$.
+A cross-query contributes each supplied pair once, even when the query and
+reference indices match. A positive `r_min` excludes zero separation in both
+cases.
+
 ## When the curve looks wrong
 
 **$g(r)$ never settles to 1, it drifts up or down at large $r$.**

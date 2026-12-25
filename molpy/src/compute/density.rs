@@ -73,14 +73,15 @@ py_result! {
 /// Radial correlation of two per-point value arrays over a pair source
 /// (``molrs::compute::CorrelationFunction``).
 ///
-/// Parameters
-/// ----------
-/// n_bins : int
-/// r_max, r_min : float
+/// Each bin reports the mean of ``values_a[i] * values_b[j]`` over directed
+/// pairs, or zero if empty. A self-query counts both directions for distinct
+/// particles. A cross-query counts each supplied pair once, even if the
+/// indices match. Coincident points contribute when ``r_min=0``.
 ///
-/// ``compute(pairs=, values_a=, values_b=)``: ``pairs`` is a ``Neighbors`` or
-/// a ``NeighborList``; ``values_a`` / ``values_b`` are per query / reference
-/// point.
+/// Args:
+///     n_bins: Number of radial bins.
+///     r_max: Exclusive upper distance in Å.
+///     r_min: Inclusive lower distance in Å.
 #[pyclass(module = "molpy.compute", name = "CorrelationFunction", frozen)]
 pub(crate) struct PyCorrelationFunction {
     inner: CorrelationFunction,
@@ -95,6 +96,12 @@ impl PyCorrelationFunction {
         })
     }
 
+    /// Average products over a built ``NeighborList`` or a ``Neighbors`` table.
+    ///
+    /// Args:
+    ///     pairs: Pair source with squared distances.
+    ///     values_a: One real value per query point.
+    ///     values_b: One real value per reference point.
     #[pyo3(signature = (*, pairs, values_a, values_b))]
     fn compute(
         &self,

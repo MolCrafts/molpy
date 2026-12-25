@@ -79,7 +79,7 @@ impl Compute for LocalDescriptors {
             for basis in &bases {
                 let width = basis.n_components();
                 let values = &mut band[..width];
-                if !basis.evaluate(bond, values) {
+                if !basis.evaluate(bond, None, values) {
                     break;
                 }
                 for v in values.iter() {

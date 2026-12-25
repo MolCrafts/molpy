@@ -41,6 +41,7 @@ mod dynamics;
 mod environment;
 mod fitting;
 mod hbond;
+mod helix;
 mod kinetic;
 mod kmeans;
 mod order;
@@ -73,6 +74,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     diffraction::register(m)?;
     dynamics::register(m)?;
     hbond::register(m)?;
+    helix::register(m)?;
     order::register(m)?;
     environment::register(m)?;
     pmft::register(m)?;
