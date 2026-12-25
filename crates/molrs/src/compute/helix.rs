@@ -1,7 +1,7 @@
 //! HELANAL geometry of ordered alpha-carbon trajectories.
 use crate::compute::{Compute, ComputeError, ParamValue};
-use crate::op::vec3::{cross, dot, norm, scale, sub};
-use crate::op::{F, Vec3, centroid, principal_axes, to_vec3};
+use crate::op::vec3::{add, cross, dot, norm, scale, sub};
+use crate::op::{F, Vec3, centroid, eigh_sym_3x3, to_vec3};
 use ndarray::{Array2, Array3, ArrayView3};
 
 /// Local four-residue geometry and the principal axis of the local origins.
@@ -92,17 +92,64 @@ impl HelixGeometry {
     }
 }
 
-/// The unit-weight covariance has the same leading direction as the
-/// scatter matrix. Its sign must be fixed independently of the eigensolver.
+/// Leading right singular vector of the centered origin scatter, oriented
+/// toward the first origin as in MDAnalysis vector_of_best_fit.
 fn fitted_axis(origins: &[Vec3], weights: &[F]) -> Result<Vec3, &'static str> {
-    let (values, axes) = principal_axes(origins, weights)?;
-    if values[0] - values[1] <= 32. * F::EPSILON * values[0] {
+    let center = centroid(origins, weights).ok_or("undefined origin centroid")?;
+    let mut scatter = [[0.; 3]; 3];
+    for &origin in origins {
+        let v = sub(origin, center);
+        for (column, x) in scatter.iter_mut().zip(v) {
+            *column = add(*column, scale(v, x));
+        }
+    }
+    let max = scatter.iter().flatten().copied().fold(0., F::max);
+    if max == 0. || !scatter.iter().flatten().all(|x| x.is_finite()) {
+        return Err("zero or nonfinite origin scatter");
+    }
+
+    // First step of bidiagonalization. Project onto the first column,
+    // then reflect the last two coordinates to eliminate the top right
+    // entry. This follows the SVD reduction even for nearly axial fits.
+    let [a, b, c] = scatter;
+    let d = a[0].hypot(a[1]).hypot(a[2]);
+    let u = if d == 0. { [0.; 3] } else { a.map(|x| x / d) };
+    let (y, z) = (dot(u, b), dot(u, c));
+    let (beta, tau, v) = if z == 0. {
+        (y, 0., 0.)
+    } else {
+        let beta = -y.hypot(z).copysign(y);
+        let tau = (beta - y) / beta;
+        let v = z / (y - beta);
+        (beta, tau, v)
+    };
+    let b = sub(b, scale(u, y)).map(|x| x / max);
+    let c = sub(c, scale(u, z)).map(|x| x / max);
+    let work = add(b, scale(c, v));
+    let p = sub(b, scale(work, tau));
+    let q = sub(c, scale(work, tau * v));
+    let (d, e) = (d / max, beta / max);
+    let gram = [
+        [d * d, d * e, 0.],
+        [d * e, e * e + dot(p, p), dot(p, q)],
+        [0., dot(p, q), dot(q, q)],
+    ];
+    let (values, axes) = eigh_sym_3x3(&gram);
+    if values[0] - values[1] <= 64. * F::EPSILON * values[0] {
         return Err("origins have no unique principal axis");
     }
-    let g = axes.map(|row| row[0]);
-    let center = centroid(origins, weights).ok_or("undefined origin centroid")?;
+    // One power iteration recovers components below Jacobi's stopping
+    // threshold. Undo the right reflection before choosing the sign.
+    let axis = axes.map(|row| row[0]);
+    let refined = gram.map(|row| dot(row, axis));
+    let [x, y, z] = scale(refined, norm(refined).recip());
+    // Apply I − tau [1, v]ᵀ[1, v] with a single rounding at cancellation.
+    let work = v.mul_add(z, y);
+    let g = [x, (-tau).mul_add(work, y), (-tau * v).mul_add(work, z)];
+    let g = scale(g, norm(g).recip());
     let projection = dot(g, sub(origins[0], center));
-    if !projection.is_finite() || projection.abs() <= 32. * F::EPSILON * values[0].sqrt() {
+    let rms = (max / origins.len() as F * values[0].sqrt()).sqrt();
+    if !projection.is_finite() || projection.abs() <= 32. * F::EPSILON * rms {
         return Err("first origin does not orient the principal axis");
     }
     Ok(scale(g, projection.signum()))
@@ -327,6 +374,14 @@ mod tests {
                 .unwrap();
             assert!((tilted.global_tilts[[0, 0]] - (90. + 45. * sign)).abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn nearly_aligned_fit_preserves_small_components() {
+        let y = F::EPSILON;
+        let origins = [[1., y, 0.], [0.; 3], [-1., -y, 0.]];
+        let axis = fitted_axis(&origins, &[1.; 3]).unwrap();
+        assert!((axis[1] / y - 1.).abs() < 1e-12);
     }
 
     #[test]
