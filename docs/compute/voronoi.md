@@ -107,7 +107,9 @@ starting at zero and ending at the face count, and `np.uintp` neighbor
 indices. Supply float64 cell volumes, face areas and image distances
 in Å³, Å² and Å. In two dimensions use cell areas and edge lengths
 instead. Keep every image's own distance. The supplied cell measures
-normalize the pyramids directly.
+normalize the pyramids directly. Coordination and domain analysis accept
+both dimensions. Void analysis requires 3D cells because it reports cavity
+volumes in Å³.
 
 Rust and WebAssembly builds with the `compute` feature can import faces
 and evaluate all three indices. Enable `voronoi` to construct cells from

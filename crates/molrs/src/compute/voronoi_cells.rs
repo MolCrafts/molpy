@@ -42,6 +42,8 @@ pub const VORONOI_BOUNDARY: i64 = -1;
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct VoronoiCells {
+    /// Spatial dimension of the tessellation (2 or 3).
+    pub dimension: usize,
     /// Cell volume (Å³), or area (Å²) in 2D.
     pub volumes: Vec<F>,
     /// Bounding faces per generator.
@@ -131,6 +133,7 @@ impl VoronoiCells {
             faces.push(row);
         }
         Ok(Self {
+            dimension,
             volumes: volumes.to_vec(),
             faces,
         })

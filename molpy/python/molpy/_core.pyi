@@ -9188,6 +9188,8 @@ class VanHoveResult:
 class VoronoiCells:
     """A tessellation (``molrs::compute::VoronoiCells``): the ``volumes`` of
     the cells and the ``faces`` of each."""
+    @property
+    def dimension(self) -> int: ...
     @staticmethod
     def from_faces(
         volumes: ArrayF,

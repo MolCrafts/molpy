@@ -185,6 +185,7 @@ mod tests {
             neighbor,
         };
         VoronoiCells {
+            dimension: 3,
             volumes: vec![1.0; 4],
             faces: (0..4i64)
                 .map(|i| vec![face((i + 1) % 4), face((i + 3) % 4)])
@@ -276,6 +277,7 @@ mod tests {
             Err(ComputeError::DimensionMismatch { .. })
         ));
         let empty = VoronoiCells {
+            dimension: 3,
             volumes: vec![],
             faces: vec![],
         };

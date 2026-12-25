@@ -43,7 +43,7 @@ impl ToPy for Vec<Vec<VoronoiFace>> {
 py_result! {
     /// A tessellation (``molrs::compute::VoronoiCells``): the ``volumes`` of
     /// the cells and the ``faces`` of each.
-    PyVoronoiCells(VoronoiCells) as "VoronoiCells" { volumes, faces }
+    PyVoronoiCells(VoronoiCells) as "VoronoiCells" { dimension, volumes, faces }
 }
 
 #[pymethods]

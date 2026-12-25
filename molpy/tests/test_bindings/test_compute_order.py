@@ -79,6 +79,7 @@ class TestOrder:
                 simbox=mp.Box(mp.core.Cell.lengths([4.0] * 3)),
                 radii=np.zeros(n),
             )
+            assert cells.dimension == 3
             result = calc.compute(cells=cells)
             assert result.coord.shape == (n, 3)
             power, log, exp = result.coord.T
@@ -105,6 +106,11 @@ class TestOrder:
             np.full(4, 4.0),
             dimension=2,
         )
+        assert cells.dimension == 2
+        with pytest.raises(ValueError, match="Voronoi cell dimension"):
+            mp.compute.VoronoiVoidAnalysis().compute(
+                cells=cells, is_void=[True], box_volume=64.0
+            )
         for powers in ([], [0.5, -1, 0.5]):
             calc = mp.compute.ContinuousCoordination(
                 powers=powers, compute_log=log, compute_exp=exp

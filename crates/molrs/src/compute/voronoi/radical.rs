@@ -177,11 +177,13 @@ impl Compute for RadicalVoronoi {
         }
         let l = [len[0], len[1], len[2]];
 
+        let mut result = VoronoiCells {
+            dimension: 3,
+            volumes: Vec::with_capacity(n),
+            faces: Vec::with_capacity(n),
+        };
         if n == 0 {
-            return Ok(VoronoiCells {
-                volumes: Vec::new(),
-                faces: Vec::new(),
-            });
+            return Ok(result);
         }
 
         let radii: Vec<F> = radii.to_vec();
@@ -224,16 +226,12 @@ impl Compute for RadicalVoronoi {
             let mut cand: Vec<Candidate> = Vec::new();
             (0..n).map(|i| build(i, &mut cand)).collect()
         };
-        let cells: Vec<Cell> = cells.into_iter().collect::<Result<_, _>>()?;
-
-        let mut volumes = Vec::with_capacity(n);
-        let mut faces = Vec::with_capacity(n);
-        for (vol, cf) in cells {
-            volumes.push(vol);
-            faces.push(cf);
+        for cell in cells {
+            let (volume, faces) = cell?;
+            result.volumes.push(volume);
+            result.faces.push(faces);
         }
-
-        Ok(VoronoiCells { volumes, faces })
+        Ok(result)
     }
 }
 
