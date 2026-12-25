@@ -441,7 +441,7 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     holds_spec_defaults(CenterOfMass::new(), &[]);
     holds_spec_defaults(GyrationTensor::new(), &[]);
     holds_spec_defaults(InertiaTensor::new(), &[]);
-    holds_spec_defaults(ok(Pca::new(2)), &[]);
+    holds_spec_defaults(ok(Pca::new(2, None)), &[]);
     holds_spec_defaults(ok(Kmeans::new(2, None, None)), &[]);
     holds_spec_defaults(ok(FreeVolume::new(0.0, None, None)), &[]);
     holds_spec_defaults(ok(PoreSizeDistribution::new(0.5, None)), &[]);
@@ -890,6 +890,37 @@ fn environment_vector_threshold() {
 }
 
 #[wasm_bindgen_test]
+fn truncated_pca_serializes_full_variance() {
+    let features = shaped(vec![2., 0., -2., 0., 0., 1., 0., -1.], &[4, 2]);
+    let fit = ok(ok(Pca::new(1, Some(false))).compute(&object(vec![("features", features)])));
+    let total = get(&ok(fit.to_json()), "total_variance").as_f64().unwrap();
+    assert!((total - 10. / 3.).abs() < 1e-12);
+}
+
+#[wasm_bindgen_test]
+fn cartesian_pca_projects_new_rows() {
+    let features = shaped(vec![1.0, 7.0, 5.0, 7.0], &[2, 2]);
+    let fit = ok(ok(Pca::new(1, Some(false))).compute(&object(vec![("features", features)])));
+    let result = ok(fit.to_json());
+    for (key, expected) in [
+        ("axes", vec![1.0, 0.0]),
+        ("variance", vec![8.0]),
+        ("mean", vec![3.0, 7.0]),
+        ("scale", vec![1.0, 1.0]),
+    ] {
+        assert_eq!(
+            Float64Array::new(&get(&get(&result, key), "data")).to_vec(),
+            expected
+        );
+    }
+    let row = shaped(vec![8.0, 9.0], &[1, 2]);
+    let scores = ok(fit.transform(&object(vec![("features", row)])));
+    assert_eq!(Float64Array::new(&get(&scores, "data")).to_vec(), [5.0]);
+    let bad = shaped(vec![8.0], &[1, 1]);
+    assert!(message(fit.transform(&object(vec![("features", bad)]))).contains("n_cols"));
+}
+
+#[wasm_bindgen_test]
 fn groups_take_any_partition_and_feature_matrix() {
     let sites = [
         [1.0, 1.0, 1.0],
@@ -912,7 +943,7 @@ fn groups_take_any_partition_and_feature_matrix() {
     assert_eq!(com.inner.centers.nrows(), 2);
 
     let features = shaped(vec![0.0, 0.0, 0.1, 0.0, 5.0, 5.0, 5.1, 5.0], &[4, 2]);
-    let pca = ok(ok(Pca::new(1)).compute(&object(vec![("features", features)])));
+    let pca = ok(ok(Pca::new(1, None)).compute(&object(vec![("features", features)])));
     let kmeans =
         ok(ok(Kmeans::new(2, None, None)).compute(&object(vec![("features", pca.into())])));
     let labels = &kmeans.inner.labels;

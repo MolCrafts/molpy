@@ -363,12 +363,11 @@ class TestPmft:
 
 class TestFeatureRoundTrip:
     def test_steinhardt_result_feeds_pca(self, fcc):
-        pca = getattr(mc, "Pca", None)
-        if pca is None:
-            pytest.skip("Pca is not bound in this build")
         points, nb = fcc
-        steinhardt = mc.Steinhardt([4, 6]).compute(neighbors=nb)
-        assert pca(1).compute(features=steinhardt).coords.shape == (len(points), 1)
+        steinhardt = mp.compute.Steinhardt([4, 6]).compute(neighbors=nb)
+        fit = mp.compute.Pca(1).compute(features=steinhardt)
+        assert fit.coords.shape == (len(points), 1)
+        np.testing.assert_allclose(fit.transform(features=steinhardt), fit.coords)
 
     def test_local_descriptors_result_feeds_kmeans(self, fcc):
         # Pca would refuse it: the l = 0 columns are constant.
