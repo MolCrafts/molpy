@@ -28,7 +28,7 @@ impl ContinuousCoordination {
     const DEFAULT_LOG: bool = true;
     const DEFAULT_EXP: bool = true;
 
-    /// Request powers in order (default [2]), then log and exp (both on by default).
+    /// Request powers in order (default `[2]`), then log and exp (both on by default).
     ///
     /// # Errors
     /// Rejects nonfinite powers.
