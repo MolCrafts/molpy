@@ -20,7 +20,7 @@ defaults:
 jobs:
   context:
     name: test
-    uses: MolCrafts/molcrafts-ci/.github/workflows/context.yml@f545bed45f7b6314d81b926fdb7e819f040eeafd
+    uses: MolCrafts/molcrafts-ci/.github/workflows/context.yml@528483937eb9eda74781a4c1f21e60d562603786
     with:
       profile: rust-python
   native:
@@ -32,42 +32,54 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         persist-credentials: false
-    - uses: MolCrafts/molcrafts-ci/actions/setup-molci@f545bed45f7b6314d81b926fdb7e819f040eeafd
-    - uses: MolCrafts/molcrafts-ci/actions/setup-rust@f545bed45f7b6314d81b926fdb7e819f040eeafd
+    - uses: MolCrafts/molcrafts-ci/actions/setup-molci@528483937eb9eda74781a4c1f21e60d562603786
+    - uses: MolCrafts/molcrafts-ci/actions/setup-rust@528483937eb9eda74781a4c1f21e60d562603786
       with:
         cache: native
-    - uses: MolCrafts/molcrafts-ci/actions/setup-python@f545bed45f7b6314d81b926fdb7e819f040eeafd
-    - uses: MolCrafts/molcrafts-ci/actions/setup-wasm@f545bed45f7b6314d81b926fdb7e819f040eeafd
+    - uses: MolCrafts/molcrafts-ci/actions/setup-python@528483937eb9eda74781a4c1f21e60d562603786
+    - uses: MolCrafts/molcrafts-ci/actions/setup-wasm@528483937eb9eda74781a4c1f21e60d562603786
     - run: molci platform native
+  # The Linux lanes the native job does not cover.
   platform:
     name: test / platform (${{ matrix.lane }})
     needs: context
-    if: needs.context.outputs.validate == 'true'
+    if: needs.context.outputs.validate == 'true' && needs.context.outputs.matrix != ''
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.context.outputs.matrix) }}
-    steps:
+    steps: &platform-steps
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         persist-credentials: false
-    - uses: MolCrafts/molcrafts-ci/actions/setup-molci@f545bed45f7b6314d81b926fdb7e819f040eeafd
-    - uses: MolCrafts/molcrafts-ci/actions/setup-rust@f545bed45f7b6314d81b926fdb7e819f040eeafd
+    - uses: MolCrafts/molcrafts-ci/actions/setup-molci@528483937eb9eda74781a4c1f21e60d562603786
+    - uses: MolCrafts/molcrafts-ci/actions/setup-rust@528483937eb9eda74781a4c1f21e60d562603786
       with:
         cache: native
-    - uses: MolCrafts/molcrafts-ci/actions/setup-python@f545bed45f7b6314d81b926fdb7e819f040eeafd
+    - uses: MolCrafts/molcrafts-ci/actions/setup-python@528483937eb9eda74781a4c1f21e60d562603786
     - if: matrix.lane == 'wasm'
-      uses: MolCrafts/molcrafts-ci/actions/setup-wasm@f545bed45f7b6314d81b926fdb7e819f040eeafd
+      uses: MolCrafts/molcrafts-ci/actions/setup-wasm@528483937eb9eda74781a4c1f21e60d562603786
     - run: molci platform ${{ matrix.lane }}
+  # macOS and Windows start once every Linux job passed.
+  ports:
+    name: test / platform (${{ matrix.lane }})
+    needs: [context, native, platform]
+    if: ${{ !failure() && !cancelled() && needs.context.outputs.validate == 'true' && needs.context.outputs.ports != '' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.context.outputs.ports) }}
+    steps: *platform-steps
   result:
     name: test / result
     needs:
     - context
     - native
     - platform
+    - ports
     if: always() && (needs.context.result != 'success' || needs.context.outputs.validate != 'false')
     runs-on: ubuntu-latest
     steps:
-    - uses: MolCrafts/molcrafts-ci/actions/validation-result@f545bed45f7b6314d81b926fdb7e819f040eeafd
+    - uses: MolCrafts/molcrafts-ci/actions/validation-result@528483937eb9eda74781a4c1f21e60d562603786
       with:
         needs: ${{ toJSON(needs) }}

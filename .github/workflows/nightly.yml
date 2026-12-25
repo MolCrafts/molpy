@@ -25,7 +25,7 @@ jobs:
     permissions:
       contents: read
     name: nightly
-    uses: MolCrafts/molcrafts-ci/.github/workflows/context.yml@f545bed45f7b6314d81b926fdb7e819f040eeafd
+    uses: MolCrafts/molcrafts-ci/.github/workflows/context.yml@528483937eb9eda74781a4c1f21e60d562603786
     with:
       profile: rust-python
   measure:
@@ -40,12 +40,12 @@ jobs:
       with:
         persist-credentials: false
         ref: ${{ needs.context.outputs.source-ref }}
-    - uses: MolCrafts/molcrafts-ci/actions/setup-molci@f545bed45f7b6314d81b926fdb7e819f040eeafd
-    - uses: MolCrafts/molcrafts-ci/actions/setup-rust@f545bed45f7b6314d81b926fdb7e819f040eeafd
+    - uses: MolCrafts/molcrafts-ci/actions/setup-molci@528483937eb9eda74781a4c1f21e60d562603786
+    - uses: MolCrafts/molcrafts-ci/actions/setup-rust@528483937eb9eda74781a4c1f21e60d562603786
       with:
         components: llvm-tools-preview
         cache: snapshot
-    - uses: MolCrafts/molcrafts-ci/actions/setup-python@f545bed45f7b6314d81b926fdb7e819f040eeafd
+    - uses: MolCrafts/molcrafts-ci/actions/setup-python@528483937eb9eda74781a4c1f21e60d562603786
     - name: Measure the Rust core
       id: measure
       run: |
@@ -88,7 +88,7 @@ jobs:
         name: ci-snapshots
         path: snapshots
     - if: ${{ hashFiles('snapshots/*.json') != '' }}
-      uses: MolCrafts/molcrafts-ci/actions/submit@f545bed45f7b6314d81b926fdb7e819f040eeafd
+      uses: MolCrafts/molcrafts-ci/actions/submit@528483937eb9eda74781a4c1f21e60d562603786
       with:
         snapshot-path: snapshots/*.json
         project: molpy
@@ -129,23 +129,16 @@ jobs:
         PYCODE
   wheels:
     if: needs.context.outputs.nightly == 'true' && needs.version.outputs.build == 'true'
-    name: nightly / wheels (${{ matrix.os }})
+    name: nightly / wheels (ubuntu-latest)
     needs:
     - context
     - version
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-        - ubuntu-latest
-        - macos-latest
-        - windows-latest
-    steps:
+    runs-on: ubuntu-latest
+    steps: &wheels-steps
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         ref: ${{ needs.context.outputs.source-ref }}
-    - uses: MolCrafts/molcrafts-ci/actions/setup-python@f545bed45f7b6314d81b926fdb7e819f040eeafd
+    - uses: MolCrafts/molcrafts-ci/actions/setup-python@528483937eb9eda74781a4c1f21e60d562603786
     - name: Stamp the dev version and the nightly name
       run: |
         python - "${{ needs.version.outputs.version }}" <<'PY'
@@ -163,17 +156,34 @@ jobs:
         working-directory: molpy
         manylinux: auto
         command: build
-        args: --release --out dist ${{ matrix.os == 'macos-latest' && '--target universal2-apple-darwin' || '' }}
+        args: --release --out dist ${{ runner.os == 'macOS' && '--target universal2-apple-darwin' || '' }}
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: nightly-wheels-${{ matrix.os }}
+        name: nightly-wheels-${{ runner.os }}
         path: molpy/dist
+  # macOS and Windows start once the Linux wheel is built.
+  wheels-ports:
+    if: needs.context.outputs.nightly == 'true' && needs.version.outputs.build == 'true'
+    name: nightly / wheels (${{ matrix.os }})
+    needs:
+    - context
+    - version
+    - wheels
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+        - macos-latest
+        - windows-latest
+    steps: *wheels-steps
   pypi:
     name: nightly / pypi
     needs:
     - context
     - version
     - wheels
+    - wheels-ports
     if: needs.context.outputs.nightly == 'true' && inputs.publish && needs.version.outputs.build == 'true'
     runs-on: ubuntu-latest
     environment:
