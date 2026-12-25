@@ -31,7 +31,7 @@ encoding:
     field: phi
     type: quantitative
     title: "φ (deg)"
-    scale: {domain: [0, 360]}
+    scale: {domain: [-180, 180]}
   y:
     field: theta
     type: quantitative
@@ -69,7 +69,6 @@ a body-fixed frame to see anything; that is [Spatial](spatial.md) and
 ```python
 import numpy as np
 import molpy as mp
-from molpy.compute import BondOrientationalOrder
 
 a = 5.26
 basis = np.array([[0, 0, 0], [0.5, 0.5, 0], [0.5, 0, 0.5], [0, 0.5, 0.5]])
@@ -90,16 +89,29 @@ configuration and goes into the constructor:
 nl = mp.core.NeighborList(4.5)
 nl.build(crystal.coords, crystal.box)
 nlist = nl.neighbors()
-diagram = BondOrientationalOrder(n_theta=36, n_phi=72).compute(neighbors=nlist)
+diagram = mp.compute.BondOrientationalOrder(n_theta=36, n_phi=72).compute(neighbors=nlist)
 
 counts = diagram.raw_counts
 print(counts.shape, diagram.theta_edges.shape)       # -> (36, 72) (37,)
 print(int(counts.sum()), int((counts > 0).sum()))    # -> 3072 28
 ```
 
-`raw_counts` is the integer histogram and `bond_order` the same grid
-normalized as a density on the sphere; the two edge arrays are one longer
-than their axis, as histogram edges always are.
+`raw_counts` records the number of bond directions in each cell. Rows span
+polar angles $\theta \in [0, \pi]$ and columns span azimuths
+$\phi \in [-\pi, \pi]$. The edges are in radians. Integrating
+$\sin\theta\,d\theta\,d\phi$ over a cell gives its solid angle in steradians,
+
+$$
+\Omega_{ij} = (\phi_{j+1} - \phi_j)(\cos\theta_i - \cos\theta_{i+1}).
+$$
+
+`bond_order` is the count divided by $\Omega_{ij}$, in bonds per steradian.
+Integrating this density recovers the total number of directions.
+
+```python
+area = np.outer(-np.diff(np.cos(diagram.theta_edges)), np.diff(diagram.phi_edges))
+np.testing.assert_allclose((diagram.bond_order * area).sum(), counts.sum(), rtol=1e-12)
+```
 
 3072 is 256 × 12: each bond is counted once **from each end**, so the total is
 twice the pair count from the [neighbour list](neighborlist.md). Do not confuse
@@ -111,8 +123,6 @@ Convert edges to centres the usual way when plotting:
 theta = 0.5 * (diagram.theta_edges[:-1] + diagram.theta_edges[1:])
 print(round(float(np.degrees(theta[0])), 1))         # -> 2.5
 ```
-
-Angles are in radians, like the rest of the angular machinery.
 
 ## Environments can be matched atom by atom
 
@@ -144,10 +154,10 @@ cutoff reaches past the first shell and mixes several coordination environments;
 or the molecules tumble and you need a body-fixed frame.
 
 **Bands of intensity near $\theta = 0$ and $\theta = \pi$.**
-Cells near the poles subtend less solid angle, so a *uniform* distribution of
-directions does **not** give uniform counts per cell — it gives counts
-proportional to $\sin\theta$. Divide it out before reading the map, exactly as on
-the [Distribution](distribution.md) page.
+Cells near the poles subtend less solid angle. Even an isotropic sample
+therefore gives fewer counts per cell near the poles than at the equator.
+Use `bond_order` to compare densities across rows. It already accounts for
+each cell's solid angle.
 
 **Everything lands in a few cells and the system is not a crystal.**
 Check that the cutoff is not so small that only one or two neighbours are found

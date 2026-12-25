@@ -10,8 +10,7 @@ use crate::compute::{Axis, Compute, ComputeError, is_half_shell, require_disp};
 
 /// Bond-order diagram calculator.
 ///
-/// Mirrors `freud.environment.BondOrientationalOrder`
-/// ([source](https://github.com/glotzerlab/freud/blob/main/freud/environment/BondOrientationalOrder.cc)).
+/// Computes the lab-frame BOD mode of [`freud.environment.BondOrder`](https://github.com/glotzerlab/freud/blob/v3.6.1/freud/environment/BondOrder.cc).
 ///
 /// Configuration: the `(θ, φ)` bin counts. Data: one snapshot's neighbor
 /// table with the `disp` column. For every neighbor pair `(i, j)` the bond
@@ -19,14 +18,8 @@ use crate::compute::{Axis, Compute, ComputeError, is_half_shell, require_disp};
 /// (the same conversion the spherical harmonics of Steinhardt use) and
 /// accumulated into a `(n_θ × n_φ)` histogram on the unit sphere. A half-shell
 /// table also counts each reversed bond. We normalise by the solid angle of
-/// each pixel (`sin(θ_c) · dθ · dφ`) so that, in the random-bond limit, the
-/// output approaches a constant.
-///
-/// freud supports four normalisation modes (BOD, LBOD, OBCD, ABCD); only
-/// the **Bond Order Diagram (BOD)** is implemented here, which is the
-/// default mode. The remaining three flavours require either per-particle
-/// orientations or per-pair query orientations and can be added in
-/// follow-up phases.
+/// each pixel, `Δφ (cos θ_lo − cos θ_hi)`, so that an isotropic distribution
+/// has constant expected density in bonds per steradian.
 #[derive(Debug, Clone, Copy)]
 pub struct BondOrientationalOrder {
     theta: Axis,
@@ -112,13 +105,15 @@ impl Compute for BondOrientationalOrder {
         }
 
         let d_theta = self.theta.width();
-        let d_phi = self.phi.width();
+        // Factor the cosine difference to avoid cancellation at the poles.
+        let area_factor = 2.0 * self.phi.width() * (0.5 * d_theta).sin();
         let mut bond_order = Array2::<F>::zeros((n_theta, n_phi));
         for i in 0..n_theta {
-            let theta_c = (i as F + 0.5) * d_theta;
-            let solid = theta_c.sin() * d_theta * d_phi;
+            let polar_row = i.min(n_theta - 1 - i);
+            let theta_c = (polar_row as F + 0.5) * d_theta;
+            let inv_area = (area_factor * theta_c.sin()).recip();
             for j in 0..n_phi {
-                bond_order[[i, j]] = counts[[i, j]] as F / solid;
+                bond_order[[i, j]] = counts[[i, j]] as F * inv_area;
             }
         }
 
@@ -179,6 +174,31 @@ mod tests {
             .unwrap()
             .compute(BondOrientationalOrderInput { neighbors: nl })
             .unwrap()
+    }
+
+    #[test]
+    fn density_integrates_to_both_half_shell_directions() {
+        let nl = table(&[[5.0, 5.0, 5.0], [6.0, 6.0, 6.0]], 20.0, 2.0);
+        let sphere = bod(1, 1, &nl);
+        assert_eq!(sphere.raw_counts[[0, 0]], 2);
+        assert!((sphere.bond_order[[0, 0]] - 2.0 / molrs::core::FOUR_PI).abs() < 1e-14);
+
+        for (t, p) in [(2, 4), (3, 5)] {
+            let r = bod(t, p, &nl);
+            let mut expected = Array2::<u64>::zeros((t, p));
+            // Azimuth π/4 and its reverse −3π/4.
+            expected[[0, 5 * p / 8]] = 1;
+            expected[[t - 1, p / 8]] = 1;
+            assert_eq!(r.raw_counts, expected);
+            let mut total = 0.0;
+            for ((i, j), &density) in r.bond_order.indexed_iter() {
+                let area = (r.phi_edges[j + 1] - r.phi_edges[j])
+                    * (r.theta_edges[i].cos() - r.theta_edges[i + 1].cos());
+                assert!((density * area - expected[[i, j]] as F).abs() < 1e-14);
+                total += density * area;
+            }
+            assert!((total - 2.0).abs() < 1e-14);
+        }
     }
 
     #[test]

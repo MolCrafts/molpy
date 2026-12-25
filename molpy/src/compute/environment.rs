@@ -64,8 +64,8 @@ impl PyLocalDescriptorsResult {
 }
 
 py_result! {
-    /// The bond-orientation histogram on the sphere
-    /// (``molrs::compute::BondOrientationalOrderResult``).
+    /// Bond counts and density (``bond_order``, bonds per steradian) on a
+    /// ``(polar theta, azimuth phi)`` grid (``molrs::compute::BondOrientationalOrderResult``).
     PyBondOrientationalOrderResult(BondOrientationalOrderResult) as "BondOrientationalOrderResult" {
         bond_order, raw_counts, theta_edges, phi_edges
     }
