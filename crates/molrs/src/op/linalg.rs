@@ -95,8 +95,8 @@ pub fn eigh_sym_4x4(a: &[[F; 4]; 4]) -> ([F; 4], [[F; 4]; 4]) {
 /// matrix `a`, stored row-major (`a[p * n + q]`, upper triangle read).
 ///
 /// The one cyclic-Jacobi solver; [`eigh_sym_3x3`] and [`eigh_sym_4x4`] are
-/// this, fixed-size, and share its contract: `λ` sorted descending (a stable
-/// sort, so equal eigenvalues keep their index order), and `V` row-major with
+/// this, fixed-size, and share its contract: `λ` sorted descending (equal
+/// eigenvalues keep their index order), and `V` row-major with
 /// column `k` (`V[r * n + k]`) the unit eigenvector of `λ[k]`. A zero (or
 /// empty) matrix returns zero eigenvalues and the identity basis.
 pub(crate) fn eigh_sym(a: &[F], n: usize) -> (Vec<F>, Vec<F>) {
@@ -113,16 +113,25 @@ pub(crate) fn eigh_sym_leading(a: &[F], n: usize, k: usize) -> (Vec<F>, Vec<F>) 
     if k == 0 {
         return (Vec::new(), Vec::new());
     }
+    let upper = |i: usize, j: usize| i.min(j) * n + i.max(j);
+    // Break ties by index even when reusing the initial permutation.
+    let sort_diagonal = |order: &mut [usize], matrix: &[F]| {
+        order.sort_unstable_by(|&i, &j| {
+            matrix[j * n + j]
+                .total_cmp(&matrix[i * n + i])
+                .then(i.cmp(&j))
+        });
+    };
     let mut order: Vec<usize> = (0..n).collect();
     if k < n {
-        order.sort_by(|&i, &j| a[j * n + j].total_cmp(&a[i * n + i]));
+        sort_diagonal(&mut order, a);
     }
     let mut m = vec![0.0; n * n];
     let mut vt = vec![0.0; n * n];
     for (p, &i) in order.iter().enumerate() {
         vt[p * n + i] = 1.0;
         for (q, &j) in order.iter().enumerate().skip(p) {
-            m[p * n + q] = a[i.min(j) * n + i.max(j)];
+            m[p * n + q] = a[upper(i, j)];
         }
     }
 
@@ -193,16 +202,11 @@ pub(crate) fn eigh_sym_leading(a: &[F], n: usize, k: usize) -> (Vec<F>, Vec<F>) 
         // no omitted eigenvector can displace a selected one.
         let smallest = (0..k).map(|i| m[i * n + i]).fold(F::INFINITY, F::min);
         if smallest > 0.0 {
-            // The dense product needs both triangles of the discarded block.
-            for i in k..n {
-                for j in k..i {
-                    m[i * n + j] = m[j * n + i];
-                }
-            }
-            let matrix = ndarray::ArrayView2::from_shape((n, n), &m).expect("square matrix");
-            // Scale before squaring so small covariance units cannot make
-            // the bound underflow and erroneously certify the selected axes.
-            let tail = &matrix.slice(ndarray::s![k.., k..]) / smallest;
+            // Read the symmetric block from the upper triangle and scale
+            // before squaring to avoid underflow in small covariance units.
+            let tail = ndarray::Array2::from_shape_fn((n - k, n - k), |(i, j)| {
+                m[upper(k + i, k + j)] / smallest
+            });
             let square = tail.dot(&tail);
             if frobenius(square.as_slice().expect("contiguous square")) < 1.0 {
                 break;
@@ -211,9 +215,7 @@ pub(crate) fn eigh_sym_leading(a: &[F], n: usize, k: usize) -> (Vec<F>, Vec<F>) 
         active = n;
     }
 
-    let mut order: Vec<usize> = (0..n).collect();
-    // Stable sort: equal eigenvalues keep their index order.
-    order.sort_by(|&i, &j| m[j * n + j].total_cmp(&m[i * n + i]));
+    sort_diagonal(&mut order, &m);
 
     let mut vals = vec![0.0; k];
     let mut vecs = vec![0.0; n * k];

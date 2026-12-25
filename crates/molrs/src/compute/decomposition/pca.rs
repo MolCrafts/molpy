@@ -181,7 +181,7 @@ impl Compute for Pca {
         // Sum offsets so even a non-binary constant centers to exactly zero.
         let origin = z.row(0);
         let mut mean = Array1::<F>::zeros(n_cols);
-        for row in z.rows() {
+        for row in z.rows().into_iter().skip(1) {
             ndarray::Zip::from(&mut mean)
                 .and(row)
                 .and(origin)
@@ -359,14 +359,18 @@ mod tests {
         }
     }
 
+    fn covariance_pca(n_components: usize, rows: &Array2<F>) -> PcaResult {
+        Pca::new(n_components)
+            .unwrap()
+            .with_standardize(false)
+            .compute(PcaInput { features: rows })
+            .unwrap()
+    }
+
     #[test]
     fn covariance_recovers_rotated_axes_and_sample_variances() {
         let rows = array![[3., 4.], [-1., 0.], [2., 1.], [0., 3.]];
-        let fit = Pca::new(2)
-            .unwrap()
-            .with_standardize(false)
-            .compute(PcaInput { features: &rows })
-            .unwrap();
+        let fit = covariance_pca(2, &rows);
         assert_eq!(fit.mean, array![1., 2.]);
         assert_eq!(fit.scale, array![1., 1.]);
         assert!((&fit.variance - array![16. / 3., 4. / 3.]).abs().sum() < 1e-12);
@@ -393,11 +397,7 @@ mod tests {
             [0., -2. * a, -a * b],
             [0., 0., -a],
         ];
-        let fit = Pca::new(3)
-            .unwrap()
-            .with_standardize(false)
-            .compute(PcaInput { features: &rows })
-            .unwrap();
+        let fit = covariance_pca(3, &rows);
         let held = Array2::<F>::eye(3);
         let scores = fit.transform(PcaInput { features: &held }).unwrap();
         let angle = 0.5 * (4. * b).atan2(3. - b * b);
@@ -408,11 +408,7 @@ mod tests {
     #[test]
     fn truncated_fit_keeps_the_full_trace() {
         let rows = array![[2., 0.], [-2., 0.], [0., 1.], [0., -1.]];
-        let fit = Pca::new(1)
-            .unwrap()
-            .with_standardize(false)
-            .compute(PcaInput { features: &rows })
-            .unwrap();
+        let fit = covariance_pca(1, &rows);
         assert!((fit.total_variance - 10. / 3.).abs() < 1e-12);
         assert!((fit.variance[0] / fit.total_variance - 0.8).abs() < 1e-12);
     }
@@ -444,11 +440,7 @@ mod tests {
     #[test]
     fn repeated_variances_preserve_the_plane() {
         let rows = array![[1., 0., 0.], [-1., 0., 0.], [0., 1., 0.], [0., -1., 0.]];
-        let fit = Pca::new(2)
-            .unwrap()
-            .with_standardize(false)
-            .compute(PcaInput { features: &rows })
-            .unwrap();
+        let fit = covariance_pca(2, &rows);
         assert_eq!(fit.variance, array![2. / 3., 2. / 3.]);
         assert_eq!(
             fit.axes.dot(&fit.axes.t()),
