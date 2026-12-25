@@ -5,6 +5,7 @@ use crate::op::F;
 use ndarray::{Array3, ArrayView2};
 
 /// Count visits on a nonperiodic Cartesian grid, including its upper faces.
+/// Internal faces at `origin + i * spacing` belong to voxel `i`.
 /// Each frame supplies selected positions in Å without alignment or wrapping.
 ///
 /// ```
@@ -31,8 +32,9 @@ impl LabDensity {
     /// invalid voxel volumes and shapes too large for an array.
     pub fn new(grid: RegularGrid) -> Result<Self, ComputeError> {
         let dims = grid.dims();
+        let basis = grid.basis();
         let cartesian = matches!(
-            grid.basis(),
+            basis,
             [[dx, 0., 0.], [0., dy, 0.], [0., 0., dz]] if dx > 0. && dy > 0. && dz > 0.
         );
         let volume = grid.voxel_volume();
@@ -51,18 +53,7 @@ impl LabDensity {
             });
         }
         let lower = grid.origin();
-        let upper = grid.voxel_corner(dims);
-        let axis = |i: usize| {
-            let a = Axis::new(lower[i], upper[i], dims[i])?;
-            let width = a.width();
-            if !width.is_finite() || lower[i] + width <= lower[i] || upper[i] - width >= upper[i] {
-                return Err(ComputeError::OutOfRange {
-                    field: "LabDensity voxel width",
-                    value: width.to_string(),
-                });
-            }
-            Ok(a)
-        };
+        let axis = |i: usize| Axis::from_spacing(lower[i], basis[i][i], dims[i]);
         Ok(Self {
             grid,
             axes: [axis(0)?, axis(1)?, axis(2)?],
@@ -128,13 +119,15 @@ impl Accumulate for LabDensityAccumulator {
             });
         };
         let [x, y, z] = self.config.axes;
+        let (_, ny, nz) = self.counts.dim();
+        let counts = self.counts.as_slice_mut().expect("row-major histogram");
         for row in positions.rows() {
             // A miss on any axis excludes the point from the entire grid.
             if let Some(i) = x.index_closed(row[0])?
                 && let Some(j) = y.index_closed(row[1])?
                 && let Some(k) = z.index_closed(row[2])?
             {
-                self.counts[[i, j, k]] += 1;
+                counts[(i * ny + j) * nz + k] += 1;
             }
         }
         self.n_frames = n_frames;
@@ -188,6 +181,33 @@ mod tests {
     use ndarray::{Array2, array};
 
     #[test]
+    fn decimal_faces_use_the_supplied_spacing() -> Result<(), ComputeError> {
+        let grid = RegularGrid::new(
+            [0., -1., 2.],
+            [[0.1, 0., 0.], [0., 0.5, 0.], [0., 0., 2.]],
+            [3, 1, 1],
+            [false; 3],
+        )?;
+        let lab = LabDensity::new(grid)?;
+        let face: F = 0.1;
+        let upper = 3. * face;
+        for (x, visits) in [
+            (face.next_down(), [1, 0, 0]),
+            (face, [0, 1, 0]),
+            (face.next_up(), [0, 1, 0]),
+            (upper, [0, 0, 1]),
+            (upper.next_up(), [0, 0, 0]),
+        ] {
+            let frame = array![[x, -0.5, 4.]];
+            let result = lab.compute(&[frame.view(), Array2::zeros((0, 3)).view()])?;
+            let expected = Array3::from_shape_vec([3, 1, 1], visits.to_vec()).unwrap();
+            assert_eq!(result.counts, expected, "x = {x}");
+            assert_eq!(result.density, expected.mapv(|n| n as F * 5.));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn shifted_unequal_voxels_include_all_upper_faces() -> Result<(), ComputeError> {
         let grid = RegularGrid::new(
             [-1., 2., 0.],
@@ -239,10 +259,14 @@ mod tests {
 
     #[test]
     fn impossible_shapes_and_bounds_are_refused_before_allocation() -> Result<(), ComputeError> {
-        let basis = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let mut basis = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
         for (origin, dims) in [([0.; 3], [usize::MAX, 2, 2]), ([F::MAX; 3], [2; 3])] {
             assert!(LabDensity::new(RegularGrid::new(origin, basis, dims, [false; 3])?).is_err());
         }
+        // At 2^53 the face offsets round to 0, 2, 2, 4, 4.
+        basis[0][0] = 1.125;
+        let grid = RegularGrid::new([2_f64.powi(53), 0., 0.], basis, [4, 1, 1], [false; 3])?;
+        assert!(LabDensity::new(grid).is_err());
         Ok(())
     }
 }
