@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 
 use crate::compute::ElapsedMsd;
 use crate::compute::HelixGeometry;
+use crate::compute::Rmsd;
 use crate::compute::Rmsf;
 use crate::compute::SiteRdf;
 use crate::compute::{
@@ -32,6 +33,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         ElapsedMsd::spec(),
         Vacf::spec(),
         BinaryTransport::spec(),
+        Rmsd::spec(),
         RouseModes::spec(),
         OriginMoments::spec(),
         TorsionStates::spec(),

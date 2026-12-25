@@ -504,6 +504,7 @@ pub use time_series::{
     Unwrap, UnwrapAccumulator, UnwrapInput, Vacf, Window,
 };
 pub use time_series::{ElapsedMsd, ElapsedMsdAccumulator, ElapsedMsdFrame, ElapsedMsdResult};
+pub use time_series::{Rmsd, RmsdInput, RmsdResult};
 pub use time_series::{Rmsf, RmsfAccumulator, RmsfFrame, RmsfResult};
 #[cfg(feature = "voronoi")]
 pub use voronoi::{

@@ -36,6 +36,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "ElapsedMsd": {},
     "Vacf": {"max_lag": 4},
     "BinaryTransport": {"charge": 1.0},
+    "Rmsd": {},
     "RouseModes": {"beads": 4, "modes": 2},
     "OriginMoments": {"n_groups": 2, "stride": 1},
     "TorsionStates": {"trans_cutoff": 2.0, "chain_length": 3},

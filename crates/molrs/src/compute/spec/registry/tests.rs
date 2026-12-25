@@ -145,6 +145,7 @@ fn cases() -> Result<Vec<Case>, ComputeError> {
         case(ElapsedMsd),
         case(Vacf::new(8)),
         case(BinaryTransport::new(1.0)?),
+        case(Rmsd::new()),
         case(RouseModes::new(4, 2)?),
         case(OriginMoments::new(2, 1)?),
         case(TorsionStates::new(2.0, 3)?),

@@ -8168,6 +8168,31 @@ class BinaryTransportResult:
     def t_plus(self) -> float: ...
 
 @final
+class Rmsd:
+    """Fit each frame once and measure ordered reporting groups."""
+    def __new__(cls) -> Self: ...
+    def compute(
+        self,
+        *,
+        positions: ArrayF,
+        reference: ArrayF,
+        fit: Sequence[int],
+        groups: Sequence[Sequence[int]],
+        weights: ArrayF | None = None,
+        group_weights: ArrayF | None = None,
+    ) -> RmsdResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class RmsdResult:
+    @property
+    def fitted(self) -> ArrayF: ...
+    @property
+    def groups(self) -> ArrayF: ...
+
+@final
 class HelixGeometry:
     """Local and global geometry of ordered alpha-carbon segments."""
     def __new__(cls, *, ref_axis: Sequence[float] | ArrayF | None = ...) -> Self: ...

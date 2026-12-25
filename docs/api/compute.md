@@ -110,6 +110,7 @@ analysis family has its own page under [Compute](../compute/index.md).
 | hbond | `HBonds` (including `guess_hydrogens`, `guess_acceptors`, `donor_hydrogen_pairs`) | [HBond](../compute/hbond.md) |
 | helix | `HelixGeometry` | [Helix geometry](../compute/helix.md) |
 | voronoi | `RadicalVoronoi`, `VoronoiIntegration`, `VoronoiDomainAnalysis`, `VoronoiVoidAnalysis`, `MolecularMoments`, `FiniteFieldPolarizability` | [Voronoi](../compute/voronoi.md) |
+| rmsd | `Rmsd` | [RMSD](../compute/rmsd.md) |
 | msd | `Msd`, `Unwrap` → `LinearFit` | [MSD](../compute/msd.md) |
 | rmsf | `Rmsf` → `RmsfResult.residues` | [RMSF](../compute/rmsf.md) |
 | vacf | `Vacf` → `CumulativeTrapezoid` → `Plateau` | [VACF](../compute/vacf.md) |

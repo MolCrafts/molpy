@@ -116,6 +116,7 @@ nav = [
       { "Voronoi" = "compute/voronoi.md" },
     ] },
     { "Transport" = [
+      { "RMSD" = "compute/rmsd.md" },
       { "MSD" = "compute/msd.md" },
       { "RMSF" = "compute/rmsf.md" },
       { "PMSD" = "compute/pmsd.md" },
