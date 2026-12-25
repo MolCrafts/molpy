@@ -12,13 +12,14 @@ pub(super) struct Inertia {
 }
 
 impl Inertia {
-    // Divide all displacements by the same running scale before squaring.
-    // A positive scalar multiplier of the tensor leaves its axes unchanged.
+    // A power-of-two scale protects the squares from overflow without rounding
+    // the bonds. Exact cancellation in xz selects the signed QR frame below.
     pub(super) fn add(&mut self, bond: Vec3) {
         let scale = bond.iter().map(|x| x.abs()).fold(0., F::max);
         if scale == 0. {
             return;
         }
+        let scale = libm::scalbn(1., libm::ilogb(scale));
         if scale > self.scale {
             let ratio = (self.scale / scale).powi(2);
             self.diag = self.diag.map(|v| v * ratio);
@@ -145,6 +146,20 @@ impl Inertia {
 mod tests {
     use super::*;
     use molrs::op::{eigh_sym_3x3, vec3};
+
+    #[test]
+    fn cancelling_xz_preserves_the_signed_frame() {
+        let bonds = [[-2., -2., 3.], [3., -1., 3.], [-1., 3., -3.], [3., 1., -2.]];
+        for factor in [1., 2.0_f64.powi(600), 2.0_f64.powi(-600)] {
+            let mut inertia = Inertia::default();
+            for bond in bonds {
+                inertia.add(bond.map(|x| factor * x));
+            }
+            // I_xz = 6 - 9 - 3 + 6. The third bond projects onto positive x.
+            assert_eq!(inertia.off[1], 0.);
+            assert!(vec3::dot(inertia.axes()[0], bonds[2]) > 0.);
+        }
+    }
 
     #[test]
     fn principal_axes_diagonalize_the_tensor() {
