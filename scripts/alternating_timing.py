@@ -77,7 +77,7 @@ async def alternate(
                 result.pids[role] = proc.pid
                 reads[asyncio.create_task(proc.stdout.readline())] = role
 
-            while len(result.ready) < 2:
+            while len(result.ready) < len(workers):
                 role, msg = await receive()
                 if role in result.ready or msg != {"worker": role, "phase": "ready"}:
                     raise ValueError(f"{role}: unexpected readiness message {msg!r}")
@@ -85,31 +85,30 @@ async def alternate(
 
         for index in range(4):
             phase = "trial" if index else "warmup"
-            for role in ("A", "B"):
+            events = result.trials if index else result.warmups
+            for role, proc in workers.items():
                 stage = f"{role} {phase} {index}"
                 request = dict(worker=role, phase=phase, index=index)
-                token = secrets.token_hex(16)
+                request["token"] = secrets.token_hex(16)
                 async with asyncio.timeout(timeout):
-                    stream = workers[role].stdin
-                    stream.write(
-                        (json.dumps(dict(request, token=token)) + "\n").encode()
-                    )
-                    await stream.drain()
+                    proc.stdin.write((json.dumps(request) + "\n").encode())
+                    await proc.stdin.drain()
                     sender, msg = await receive()
                 if sender != role or not isinstance(msg, dict):
                     raise ValueError(f"unexpected reply from {sender}: {msg!r}")
                 seconds = msg.pop("seconds", None)
                 if (
-                    msg.pop("token", None) != token
-                    or type(msg.get("index")) is not int
+                    type(msg.get("index")) is not int
                     or msg != request
                     or type(seconds) not in (int, float)
                     or not math.isfinite(seconds)
                     or seconds <= 0
                 ):
+                    msg.pop("token", None)
                     raise ValueError(f"invalid reply {msg!r} with seconds={seconds!r}")
-                events = result.trials if index else result.warmups
-                events.append(dict(request, seconds=seconds))
+                del request["token"]
+                request["seconds"] = seconds
+                events.append(request)
 
         stage = "shutdown"
         for proc in workers.values():
