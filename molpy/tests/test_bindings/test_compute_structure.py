@@ -95,6 +95,27 @@ class TestDensity:
         assert out.correlation.shape == (5,)
         assert out.bin_counts.dtype == np.uint64
 
+    def test_correlation_at_zero_distance(self, box):
+        points = np.array([[0.0, 0, 0], [0, 0, 0], [1.25, 0, 0]])
+        search = mp.core.NeighborList(2.0)
+        search.build(points, box)
+        cf = mp.compute.CorrelationFunction(4, 2.0, 0.0)
+        for source in (search, search.neighbors(disp=False)):
+            out = cf.compute(
+                pairs=source,
+                values_a=np.array([2.0, 1.0, 4.0]),
+                values_b=np.array([4.0, 4.0, 5.0]),
+            )
+            np.testing.assert_array_equal(out.bin_counts, [2, 0, 4, 0])
+            np.testing.assert_array_equal(out.correlation, [6, 0, 11.75, 0])
+
+        cross = mp.core.NeighborQuery(box, points[1:], 2.0).query(points[:1])
+        out = cf.compute(
+            pairs=cross, values_a=np.array([2.0]), values_b=np.array([3.0, 5.0])
+        )
+        np.testing.assert_array_equal(out.bin_counts, [1, 0, 1, 0])
+        np.testing.assert_array_equal(out.correlation, [6, 0, 10, 0])
+
     def test_local_density(self, points, table):
         out = mc.LocalDensity(2.0).compute(pairs=table)
         assert out.density.shape == (len(points),)
