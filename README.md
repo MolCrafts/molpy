@@ -88,16 +88,16 @@ for optional extras and nightly builds.
 ## Building from source
 
 The Rust toolchain is pinned by `rust-toolchain.toml`. The repository's checks
-are run by [`molci`](https://github.com/MolCrafts/molcrafts-ci), at the revision
-recorded in `.github/partners.env`.
+are in `scripts/check.sh`; [`molci`](https://github.com/MolCrafts/molcrafts-ci)
+runs them as `.github/ci.toml` says.
 
 ```bash
 git clone https://github.com/MolCrafts/molpy.git
 cd molpy
-uv tool install "molcrafts-ci @ git+https://github.com/MolCrafts/molcrafts-ci@$(sed -n 's/^CI_REF=//p' .github/partners.env)"
-molci doctor --install-hooks
+uv tool install "molcrafts-ci @ git+https://github.com/MolCrafts/molcrafts-ci@v1"   # once per machine
+uvx pre-commit install
 uv --directory molpy sync --extra dev
-molci verify --full
+molci check
 ```
 
 Each binding is its own Cargo workspace, built with
