@@ -180,23 +180,20 @@ mod tests {
     #[test]
     fn density_integrates_to_both_half_shell_directions() {
         let nl = table(&[[5.0, 5.0, 5.0], [6.0, 6.0, 6.0]], 20.0, 2.0);
-        let sphere = bod(1, 1, &nl);
-        assert_eq!(sphere.raw_counts[[0, 0]], 2);
-        assert!((sphere.bond_order[[0, 0]] - 2.0 / molrs::core::FOUR_PI).abs() < 1e-14);
-
-        for (t, p) in [(2, 4), (3, 5)] {
+        for (t, p) in [(1, 1), (2, 4), (3, 5)] {
             let r = bod(t, p, &nl);
             let mut expected = Array2::<u64>::zeros((t, p));
             // Azimuth π/4 and its reverse −3π/4.
-            expected[[0, 5 * p / 8]] = 1;
-            expected[[t - 1, p / 8]] = 1;
+            expected[[0, 5 * p / 8]] += 1;
+            expected[[t - 1, p / 8]] += 1;
             assert_eq!(r.raw_counts, expected);
             let mut total = 0.0;
             for ((i, j), &density) in r.bond_order.indexed_iter() {
                 let area = (r.phi_edges[j + 1] - r.phi_edges[j])
                     * (r.theta_edges[i].cos() - r.theta_edges[i + 1].cos());
-                assert!((density * area - expected[[i, j]] as F).abs() < 1e-14);
-                total += density * area;
+                let count = density * area;
+                assert!((count - expected[[i, j]] as F).abs() < 1e-14);
+                total += count;
             }
             assert!((total - 2.0).abs() < 1e-14);
         }
