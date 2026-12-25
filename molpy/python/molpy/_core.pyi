@@ -7656,6 +7656,25 @@ class HBond:
 class HBonds:
     """Geometric hydrogen-bond detection, frame by frame
     (``molrs::compute::HBonds``)."""
+    @staticmethod
+    def guess_hydrogens(
+        masses: ArrayF,
+        charges: ArrayF,
+        *,
+        categories: npt.NDArray[np.uint64] | None = None,
+        min_mass: float = 0.9,
+        max_mass: float = 1.1,
+        min_charge: float = 0.3,
+    ) -> ArrayU32: ...
+    @staticmethod
+    def guess_acceptors(
+        charges: ArrayF,
+        *,
+        categories: npt.NDArray[np.uint64] | None = None,
+        max_charge: float = -0.5,
+    ) -> ArrayU32: ...
+    @staticmethod
+    def donor_hydrogen_pairs(topology: Topology, hydrogens: ArrayU32) -> ArrayU32: ...
     def __new__(
         cls,
         *,
@@ -7668,8 +7687,8 @@ class HBonds:
         self,
         *,
         positions: ArrayF,
-        donors: Sequence[Sequence[int]],
-        acceptors: Sequence[int],
+        donors: ArrayU32 | Sequence[Sequence[int]],
+        acceptors: ArrayU32 | Sequence[int],
         pairs: Sequence[Neighbors],
     ) -> HBondsResult: ...
     @staticmethod
