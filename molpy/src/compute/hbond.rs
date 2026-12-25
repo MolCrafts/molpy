@@ -1,7 +1,7 @@
 //! Geometric hydrogen bonds (`molrs::compute::HBonds`): the bonds of every
 //! frame, their presence series and per-frame networks.
 
-use crate::array::{ArrayArg1, ArrayArg3};
+use crate::array::{ArrayArg1, ArrayArg2, ArrayArg3};
 use molrs::compute::{Compute, HBond, HBondCriterion, HBonds, HBondsInput, HBondsResult};
 use numpy::{IntoPyArray, PyArray1, PyArray2};
 use pyo3::prelude::*;
@@ -191,11 +191,26 @@ impl PyHBonds {
         &self,
         py: Python<'_>,
         positions: ArrayArg3<'_, f64>,
-        donors: Vec<[u32; 2]>,
+        donors: &Bound<'_, PyAny>,
         acceptors: Vec<u32>,
         pairs: Vec<PyRef<'_, PyNeighbors>>,
     ) -> Result<PyHBondsResult> {
-        let donors: Vec<(u32, u32)> = donors.into_iter().map(|[d, h]| (d, h)).collect();
+        // Read donor_hydrogen_pairs output without creating Python objects per row.
+        let donors: Vec<(u32, u32)> = if let Ok(array) = donors.extract::<ArrayArg2<'_, u32>>()
+            && array.as_array().ncols() == 2
+        {
+            array
+                .as_array()
+                .outer_iter()
+                .map(|row| (row[0], row[1]))
+                .collect()
+        } else {
+            donors
+                .extract::<Vec<[u32; 2]>>()?
+                .into_iter()
+                .map(|[d, h]| (d, h))
+                .collect()
+        };
         let pairs: Vec<_> = pairs.iter().map(|table| &table.inner).collect();
         let out = {
             let input = HBondsInput {
