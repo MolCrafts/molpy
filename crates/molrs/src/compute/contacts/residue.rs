@@ -1,8 +1,8 @@
 //! Residue distances following MDTraj geometry/contact.py compute_contacts.
 use crate::compute::{Compute, ComputeError, ParamDefault};
-use crate::core::{Block, Frame, Hierarchy, Mic, Points, SimBox, keys};
+use crate::core::{Block, Frame, Hierarchy, Points, SimBox, keys};
 use crate::op::{
-    F,
+    F, Vec3,
     vec3::{dot, sub},
 };
 use ndarray::{Array2, ArrayView3};
@@ -152,10 +152,15 @@ impl ResidueContacts {
         })
     }
 
-    fn reduce(&self, points: &Points<'_>, mic: Option<&Mic>, left: &[usize], right: &[usize]) -> F {
+    fn reduce(
+        &self,
+        points: &Points<'_>,
+        image: impl Fn(Vec3) -> Vec3,
+        left: &[usize],
+        right: &[usize],
+    ) -> F {
         let squared = |i, j| {
-            let d = sub(points.point(i), points.point(j));
-            let d = mic.map_or(d, |m| m.apply(d));
+            let d = image(sub(points.point(i), points.point(j)));
             dot(d, d)
         };
         if left.len() == 1 && right.len() == 1 {
@@ -348,7 +353,12 @@ impl Compute for ResidueContacts {
                 .filter(|b| !b.is_free())
                 .map(SimBox::mic);
             for (out, &[i, j]) in distances.row_mut(k).iter_mut().zip(&pairs) {
-                *out = self.reduce(&points, mic.as_ref(), group(i), group(j));
+                // Specialize the inner atom loops so free displacements stay in registers.
+                let (left, right) = (group(i), group(j));
+                *out = match &mic {
+                    Some(m) => self.reduce(&points, |d| m.apply(d), left, right),
+                    None => self.reduce(&points, std::convert::identity, left, right),
+                };
             }
         }
         let residue_pairs = Array2::from_shape_fn((pairs.len(), 2), |(i, j)| pairs[i][j]);
