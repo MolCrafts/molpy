@@ -24,7 +24,8 @@ impl RmsfResult {
                 data.reals("masses")?.view(),
                 data.index("n_residues")?,
             )?
-            .to_vec())
+            .into_raw_vec_and_offset()
+            .0)
     }
 }
 

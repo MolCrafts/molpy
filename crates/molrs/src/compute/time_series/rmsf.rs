@@ -37,6 +37,7 @@ pub struct RmsfFrame<'a> {
 #[derive(Debug, Clone, Default)]
 pub struct RmsfAccumulator {
     n_frames: usize,
+    origin: Vec<Vec3>,
     mean: Vec<Vec3>,
     m2: Vec<F>,
     fit: Option<FitReference>,
@@ -180,15 +181,18 @@ impl Accumulate for RmsfAccumulator {
             })
         };
         if self.n_frames == 0 {
-            self.mean = points.iter().copied().map(aligned).collect();
+            // Keep small changes representable in the running mean even far from zero.
+            self.origin = points.iter().copied().map(aligned).collect();
+            self.mean.resize(n, [0.; 3]);
             self.m2.resize(n, 0.);
             self.n_frames = 1;
             return Ok(());
         }
         let inv = 1. / (self.n_frames + 1) as F;
         let factor = self.n_frames as F * inv;
-        for ((mean, m2), &point) in self.mean.iter_mut().zip(&mut self.m2).zip(points) {
-            let y = aligned(point);
+        let moments = self.mean.iter_mut().zip(&mut self.m2);
+        for ((mean, m2), (&point, &origin)) in moments.zip(points.iter().zip(&self.origin)) {
+            let y = sub(aligned(point), origin);
             let delta = sub(y, *mean);
             *mean = add(*mean, scale(delta, inv));
             *m2 += factor * dot(delta, delta);
@@ -218,7 +222,8 @@ impl RmsfResult {
     ///
     /// # Errors
     /// Both arrays must match the selection. Indices must be below
-    /// `n_residues` and masses finite and nonnegative.
+    /// `n_residues` and masses finite and nonnegative. The output buffers
+    /// must fit in memory.
     pub fn residues(
         &self,
         residue_indices: &[usize],
@@ -237,8 +242,17 @@ impl RmsfResult {
                 });
             }
         }
-        let mut sums = Array1::<F>::zeros(n_residues);
-        let mut totals = vec![0.; n_residues];
+        let mut sums = Vec::new();
+        let mut totals = Vec::new();
+        for buffer in [&mut sums, &mut totals] {
+            buffer
+                .try_reserve_exact(n_residues)
+                .map_err(|_| ComputeError::OutOfRange {
+                    field: "n_residues",
+                    value: n_residues.to_string(),
+                })?;
+            buffer.resize(n_residues, 0.);
+        }
         for ((&i, &mass), &v) in residue_indices.iter().zip(masses).zip(&self.variance) {
             if i >= n_residues {
                 return Err(ComputeError::OutOfRange {
@@ -258,7 +272,7 @@ impl RmsfResult {
         for (sum, mass) in sums.iter_mut().zip(totals) {
             *sum = if mass > 0. { (*sum / mass).sqrt() } else { -1. };
         }
-        Ok(sums)
+        Ok(Array1::from_vec(sums))
     }
 }
 
@@ -311,6 +325,41 @@ mod tests {
         for (&value, expected) in acc.finish()?.rmsf.iter().zip([2., 2., 0., 0.]) {
             assert!((value - expected).abs() < 1e-12);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn one_ulp_fluctuation_is_translation_invariant() -> Result<(), ComputeError> {
+        let mut acc = Rmsf.accumulator();
+        let offset = 2_f64.powi(40);
+        let step = 2_f64.powi(-12);
+        for d in [0., step, 0.] {
+            acc.push(RmsfFrame {
+                positions: array![[d, 0., 0.], [offset + d, 0., 0.]].view(),
+                reference: None,
+            })?;
+        }
+        let out = acc.finish()?;
+        assert_eq!(out.rmsf[0], out.rmsf[1]);
+        let expected = step * 2_f64.sqrt() / 3.;
+        assert!((out.rmsf[0] - expected).abs() <= expected * F::EPSILON);
+        Ok(())
+    }
+
+    #[test]
+    fn impossible_residue_count_returns_an_error() -> Result<(), ComputeError> {
+        let mut acc = Rmsf.accumulator();
+        acc.push(RmsfFrame {
+            positions: array![[0., 0., 0.]].view(),
+            reference: None,
+        })?;
+        assert!(matches!(
+            acc.finish()?.residues(&[0], array![1.].view(), usize::MAX),
+            Err(ComputeError::OutOfRange {
+                field: "n_residues",
+                ..
+            })
+        ));
         Ok(())
     }
 
