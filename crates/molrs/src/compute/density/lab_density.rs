@@ -32,8 +32,9 @@ impl LabDensity {
     /// invalid voxel volumes and shapes too large for an array.
     pub fn new(grid: RegularGrid) -> Result<Self, ComputeError> {
         let dims = grid.dims();
+        let basis = grid.basis();
         let cartesian = matches!(
-            grid.basis(),
+            basis,
             [[dx, 0., 0.], [0., dy, 0.], [0., 0., dz]] if dx > 0. && dy > 0. && dz > 0.
         );
         let volume = grid.voxel_volume();
@@ -52,15 +53,17 @@ impl LabDensity {
             });
         }
         let lower = grid.origin();
-        let basis = grid.basis();
         let axis = |i: usize| {
             let a = Axis::from_spacing(lower[i], basis[i][i], dims[i])?;
-            let width = a.width();
-            if !width.is_finite() || a.min() + width <= a.min() || a.max() - width >= a.max() {
-                return Err(ComputeError::OutOfRange {
-                    field: "LabDensity voxel width",
-                    value: width.to_string(),
-                });
+            // Rounding the upper face can shrink the effective voxel width.
+            let effective = (a.max() - a.min()) / a.n_bins() as F;
+            for width in [a.width(), effective] {
+                if !width.is_finite() || a.min() + width <= a.min() || a.max() - width >= a.max() {
+                    return Err(ComputeError::OutOfRange {
+                        field: "LabDensity voxel width",
+                        value: width.to_string(),
+                    });
+                }
             }
             Ok(a)
         };
@@ -269,10 +272,14 @@ mod tests {
 
     #[test]
     fn impossible_shapes_and_bounds_are_refused_before_allocation() -> Result<(), ComputeError> {
-        let basis = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let mut basis = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
         for (origin, dims) in [([0.; 3], [usize::MAX, 2, 2]), ([F::MAX; 3], [2; 3])] {
             assert!(LabDensity::new(RegularGrid::new(origin, basis, dims, [false; 3])?).is_err());
         }
+        // At 2^53 the face offsets round to 0, 2, 2, 4, 4.
+        basis[0][0] = 1.125;
+        let grid = RegularGrid::new([2_f64.powi(53), 0., 0.], basis, [4, 1, 1], [false; 3])?;
+        assert!(LabDensity::new(grid).is_err());
         Ok(())
     }
 }
