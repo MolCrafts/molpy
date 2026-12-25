@@ -1,6 +1,6 @@
 """molpy.compute.Compute is a runtime_checkable Protocol every batch compute
-class satisfies; mp.compute.Stream the one every stream (Msd, Vacf, Rdf, SiteRdf,
-ContactSurvival, EnergyDrift, Unwrap) satisfies."""
+class satisfies; mp.compute.Stream the one every stream (Msd, ElapsedMsd, Vacf, Rdf,
+SiteRdf, ContactSurvival, EnergyDrift, Unwrap) satisfies."""
 
 from __future__ import annotations
 
@@ -45,6 +45,7 @@ class TestComputeProtocol:
         computes, streams = _compute_classes(), _stream_classes()
         stream_only = {
             "Msd",
+            "ElapsedMsd",
             "Vacf",
             "Rdf",
             "SiteRdf",

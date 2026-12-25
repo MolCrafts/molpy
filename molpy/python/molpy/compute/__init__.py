@@ -16,14 +16,12 @@ Every compute class has the same two steps:
   ``CombinedDistribution``, ``SpatialDistribution``) takes one list per field,
   an entry per frame. Nothing here reads a ``Frame``.
 
-These are **streams only**, as in the core (``molrs::compute::Stream``):
-``Msd``, ``Vacf``, ``Rdf``, ``SiteRdf``, ``ContactSurvival`` and ``EnergyDrift`` have no ``compute``.
-``x.accumulator()`` hands out an accumulator (:class:`CorrelatorAccumulator` /
-:class:`RdfAccumulator` / :class:`SiteRdfAccumulator` / :class:`ContactSurvivalAccumulator` /
-:class:`EnergyDriftAccumulator`);
-``push`` one frame at a time and ``finish()`` reads the result, which does not
-consume the accumulator — memory stays bounded whatever the trajectory
-length.
+``Msd``, ``ElapsedMsd``, ``Vacf``, ``Rdf``, ``SiteRdf``, ``ContactSurvival`` and ``EnergyDrift``
+are **streams only** (``molrs::compute::Stream``). Call ``x.accumulator()``,
+then ``push`` one frame at a time. You can keep pushing after ``finish()``.
+For regular sampling, ``Msd`` limits the history to ``max_lag``. For irregular
+sampling, :class:`ElapsedMsdAccumulator` retains every frame and stores
+particle sums for each distinct elapsed time.
 
 ``Unwrap`` supports both contracts. Each push into its
 :class:`UnwrapAccumulator` returns the continuous coordinates for that frame.
@@ -92,6 +90,9 @@ from molpy._core import (
     DistributionFunction,
     DistributionResult,
     EinsteinHelfandSpectrum,
+    ElapsedMsd,
+    ElapsedMsdAccumulator,
+    ElapsedMsdResult,
     EnergyDrift,
     EnergyDriftAccumulator,
     EnergyDriftResult,
@@ -265,6 +266,9 @@ __all__ = [
     "EinsteinHelfandSpectrum",
     "ContactSurvival",
     "ContactSurvivalAccumulator",
+    "ElapsedMsd",
+    "ElapsedMsdAccumulator",
+    "ElapsedMsdResult",
     "EnergyDrift",
     "EnergyDriftAccumulator",
     "EnergyDriftResult",

@@ -126,6 +126,7 @@ macro_rules! bound {
 fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
     let specs = bound![
         Correlator,
+        ElapsedMsd,
         Msd,
         Vacf,
         BinaryTransport,
@@ -476,6 +477,28 @@ fn a_given_option_is_applied_and_only_it() {
 }
 
 // ------------------------------------------------------- per-family seams
+
+#[wasm_bindgen_test]
+fn elapsed_msd_groups_physical_lags() {
+    let frame = |time: F| {
+        object(vec![
+            ("a", shaped(vec![time, 0., 0., 0., 0., 0.], &[2, 3])),
+            ("time", JsValue::from(time)),
+        ])
+    };
+    let msd = ElapsedMsd::new();
+    let frames = list(vec![frame(0.), frame(1.), frame(3.), frame(4.)]);
+    let result = ok(msd.compute(&frames));
+    assert_eq!(result.inner.lag_times.to_vec(), [0., 1., 2., 3., 4.]);
+    assert_eq!(result.inner.counts.to_vec(), [4, 2, 1, 2, 1]);
+    assert_eq!(result.inner.mean.to_vec(), [0., 0.5, 2., 4.5, 8.]);
+    assert_eq!(
+        result.inner.per_item.column(0).to_vec(),
+        [0., 1., 4., 9., 16.]
+    );
+    assert_eq!(result.inner.per_item.column(1).to_vec(), [0.; 5]);
+    assert!(msd.compute(&list(vec![frame(1.), frame(1.)])).is_err());
+}
 
 #[wasm_bindgen_test]
 fn time_series_curve_feeds_a_fit_through_its_handle() {
