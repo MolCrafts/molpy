@@ -57,16 +57,17 @@ fn wrap(t: F) -> F {
 
 // NeRF normalizes the central bond and the perpendicular part of its
 // reference bond with a sqrt(epsilon) floor. Reject undefined frames.
-fn check_plane(arm: Vec3, axis: Vec3) -> Result<(), ComputeError> {
+fn check_plane(arm: Vec3, axis: Vec3) -> Result<F, ComputeError> {
     let length = norm(axis);
-    let height = norm(cross(arm, axis)) / length;
+    let area = norm(cross(arm, axis));
+    let height = area / length;
     if !(length >= F::EPSILON.sqrt() && height >= F::EPSILON.sqrt() && height.is_finite()) {
         return Err(ComputeError::OutOfRange {
             field: "BAT reference plane",
             value: format!("axis length {length}, height {height}"),
         });
     }
-    Ok(())
+    Ok(area)
 }
 
 impl Compute for Bat {
@@ -106,13 +107,13 @@ impl Compute for Bat {
             };
             let u = delta(j, i);
             let v = delta(l, j);
-            check_plane(v, u)?;
+            let area = check_plane(v, u)?;
             let phi = u[1].atan2(u[0]);
             let theta = u[0].hypot(u[1]).atan2(u[2]);
             let (sp, cp) = phi.sin_cos();
             let (st, ct) = theta.sin_cos();
             let omega = dot([-sp, cp, 0.], v).atan2(dot([cp * ct, sp * ct, -st], v));
-            let alpha = norm(cross(u, v)).atan2(-dot(u, v));
+            let alpha = area.atan2(-dot(u, v));
             let mut row = coordinates.row_mut(f);
             let out = row.as_slice_mut().unwrap();
             out[..3].copy_from_slice(&to_vec3(frame.row(i)));
@@ -121,10 +122,10 @@ impl Compute for Bat {
                 let x = delta(a, b);
                 let y = delta(c, b);
                 let z = delta(d, c);
-                check_plane(x, y)?;
+                let area = check_plane(x, y)?;
                 check_plane(z, y)?;
                 out[9 + p] = norm(x);
-                out[9 + k + p] = norm(cross(x, y)).atan2(dot(x, y));
+                out[9 + k + p] = area.atan2(dot(x, y));
                 let t = dihedral(x, [0.; 3], y, add(y, z));
                 let primary = order.primary()[p];
                 let shift = if primary == p {
@@ -195,7 +196,8 @@ impl Compute for BatCartesian {
             xyz[l] = transform_point(&pose, third);
             check_plane(sub(xyz[l], xyz[j]), sub(xyz[j], xyz[i]))?;
             for (p, &[a, b, c, d]) in order.placements().iter().enumerate() {
-                check_plane(sub(xyz[c], xyz[d]), sub(xyz[b], xyz[c]))?;
+                let axis = sub(xyz[c], xyz[b]);
+                check_plane(sub(xyz[d], xyz[c]), axis)?;
                 let primary = order.primary()[p];
                 let shift = if primary == p {
                     0.
@@ -211,6 +213,7 @@ impl Compute for BatCartesian {
                     row[9 + k + p],
                     t,
                 );
+                check_plane(sub(xyz[a], xyz[b]), axis)?;
             }
         }
         require_finite(&positions, "reconstructed positions")?;

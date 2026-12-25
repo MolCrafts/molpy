@@ -399,19 +399,20 @@ pub fn place_from_internal_coords(
     let ab = sub(b, a);
     let bc = sub(c, b);
     let axis = unit_or_zero(bc);
+    let normal = cross(ab, axis);
     let reference = unit_or_zero(ab);
     let cosine = dot(reference, axis);
     // Use the BAT bond-angle sine for well-conditioned frames. Near
     // collinearity, 1 - cos² loses precision, so normalize the cross
     // product directly. Keep the same floor for degenerate arms.
     let n = if cosine.abs() <= std::f64::consts::FRAC_1_SQRT_2
-        && norm(ab) >= F::EPSILON.sqrt()
+        && norm(normal) >= F::EPSILON.sqrt()
         && norm(bc) >= F::EPSILON.sqrt()
     {
         let sine = (1. - cosine * cosine).sqrt();
         cross(reference, axis).map(|v| v / sine)
     } else {
-        unit_or_zero(cross(ab, axis))
+        unit_or_zero(normal)
     };
     let m = cross(n, axis);
     let (st, ct) = angle.sin_cos();
@@ -871,6 +872,15 @@ mod tests {
         let c = [x, 0., 0.];
         let d = place_from_internal_coords(a, b, c, 5.5, FRAC_PI_4, 0.);
         assert_eq!(d[0] - x, -6.);
+    }
+
+    #[test]
+    fn nerf_translates_the_complete_displacement_with_short_plane_height() {
+        // The arm exceeds the floor, but its transverse component does not.
+        let floor = F::EPSILON.sqrt();
+        let a = [-0.75 * floor, 0.8 * floor, 0.];
+        let d = place_from_internal_coords(a, [0.; 3], [1., 0., 0.], 1., FRAC_PI_2, 0.);
+        assert!((d[1] - 0.8).abs() < TOL);
     }
 
     #[test]

@@ -85,6 +85,30 @@ fn signed_torsions_and_edits() {
 }
 
 #[test]
+fn terminal_edit_must_define_a_plane() {
+    let order = &branched();
+    let floor = f64::EPSILON.sqrt();
+    let decode = |length, angle| {
+        let mut rows = Array2::ones((1, 18));
+        rows[[0, 11]] = length;
+        rows[[0, 14]] = angle;
+        BatCartesian.compute(BatCartesianInput {
+            order,
+            coordinates: rows.view(),
+        })
+    };
+    assert!(decode(0.5 * floor, FRAC_PI_2).is_err());
+    assert!(decode(1., 0.5 * floor).is_err());
+    let xyz = decode(2. * floor, FRAC_PI_2).unwrap().positions;
+    Bat.compute(BatInput {
+        order,
+        positions: xyz.view(),
+        boxes: None,
+    })
+    .unwrap();
+}
+
+#[test]
 fn root_translation_rounds_once() {
     let order = BatOrder
         .compute(BatOrderInput {
