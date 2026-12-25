@@ -106,12 +106,11 @@ impl Sasa {
     }
 
     // Blockers are relative to the sampled centre to avoid translating
-    // each point into world coordinates. Try the last blocker first.
-    fn exposed(&self, radius: F, blockers: &[(Vec3, F)]) -> usize {
+    // each point into world coordinates.
+    fn exposed(&self, radius: F, blockers: &mut [(Vec3, F)]) -> usize {
         if blockers.is_empty() {
             return self.directions.len();
         }
-        let mut last = 0;
         let mut count = 0;
         for &u in &self.directions {
             let point = scale(u, radius);
@@ -119,10 +118,9 @@ impl Sasa {
                 let delta = sub(point, center);
                 dot(delta, delta) < r2
             };
-            if let Some(k) = blockers[last..].iter().position(blocks) {
-                last += k;
-            } else if let Some(k) = blockers[..last].iter().position(blocks) {
-                last = k;
+            // Keep frequent blockers near the front as the spiral advances.
+            if let Some(k) = blockers.iter().position(blocks) {
+                blockers.swap(0, k);
             } else {
                 count += 1;
             }
