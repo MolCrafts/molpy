@@ -732,6 +732,16 @@ fn order_tables_flow_from_steinhardt_to_solid_liquid() {
 }
 
 #[wasm_bindgen_test]
+fn environment_vector_threshold() {
+    let sites = [[1., 1., 1.], [2., 1., 1.], [5., 1., 1.], [5., 2.125, 1.]];
+    let input = object(vec![("neighbors", neighbors(&sites, 10., 1.25).into())]);
+    for (threshold, register, count) in [(0.2, false, 4), (0.125, true, 2), (0.2, true, 1)] {
+        let matcher = ok(EnvironmentMatch::new(threshold, Some(register), Some(1)));
+        assert_eq!(ok(matcher.compute(&input)).inner.n_clusters, count);
+    }
+}
+
+#[wasm_bindgen_test]
 fn groups_take_any_partition_and_feature_matrix() {
     let sites = [
         [1.0, 1.0, 1.0],

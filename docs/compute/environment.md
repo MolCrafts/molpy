@@ -118,16 +118,30 @@ Angles are in radians, like the rest of the angular machinery.
 
 The diagram pools every atom into one map. Sometimes the question is the
 opposite one: which atoms share the *same* environment? `EnvironmentMatch`
-compares each atom's set of neighbour vectors with every other atom's, and
-groups atoms whose sets agree to within an RMSD threshold. In a perfect
-crystal every site is equivalent, so there is exactly one group:
+pairs the bonds of two nonempty environments one to one. Every pair of
+vectors must differ by **strictly less** than `threshold` in Å. In the lab
+frame two opposite bonds of equal length therefore differ by twice their
+length. The sorted lengths in `fingerprints` alone cannot establish a match.
+In this FCC crystal every site has the same set of bond vectors.
 
 ```python
-from molpy.compute import EnvironmentMatch
-
-matched = EnvironmentMatch(rmsd_threshold=0.1).compute(neighbors=nlist)
-print(matched.n_clusters, len(matched.cluster_idx))  # -> 1 256
+matched = mp.compute.EnvironmentMatch(threshold=0.1).compute(neighbors=nlist)
+assert matched.n_clusters == 1 and len(matched.cluster_idx) == 256
 ```
+
+With `registration=True`, each candidate assignment gets a least-squares
+rotation about the central atom. Reflections and translations are excluded.
+A single bond at or beyond the threshold rules out that assignment even
+when the RMSD is small. This tests the fitted rotation for each assignment,
+without searching for a rotation that minimises the largest error. Unlike
+freud's greedy pairing and sampled registration, the search considers every
+assignment that survives the geometric bounds. Its worst-case cost grows
+factorially, so registration refuses more than eight neighbours by default
+(`max_neighbors_for_registration`).
+
+Matches link atoms into connected components. Two atoms can therefore share
+a label through a third even when they do not match directly. An atom with
+no bonds forms its own class.
 
 The result labels every atom with its environment class, and it is a
 partition: it can be passed wherever a compute takes a `partition`, for

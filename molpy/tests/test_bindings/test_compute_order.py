@@ -158,6 +158,29 @@ class TestEnvironment:
         assert len(result.cluster_idx) == len(points)
         assert result.n_clusters >= 1
 
+    def test_environment_vector_threshold(self):
+        a = np.diag([1.0, 1.5, 2.0])
+        rotated = a[[2, 0, 1]] @ np.array([[0, 1, 0], [-1, 0, 0], [0, 0, 1]])
+        stretched = rotated.copy()
+        stretched[0, 2] += 0.125
+        nb = mp.core.Neighbors(
+            False,
+            12,
+            3,
+            [0] * 3 + [1] * 3 + [2] * 3,
+            list(range(3, 12)),
+            disp=np.vstack([a, rotated, stretched]).tolist(),
+        )
+        fixed = mp.compute.EnvironmentMatch(threshold=0.125)
+        aligned = mp.compute.EnvironmentMatch(threshold=0.125, registration=True)
+        np.testing.assert_array_equal(fixed.compute(neighbors=nb).cluster_idx, [0, 1, 2])
+        np.testing.assert_array_equal(aligned.compute(neighbors=nb).cluster_idx, [0, 0, 1])
+        limited = mp.compute.EnvironmentMatch(
+            0.125, registration=True, max_neighbors_for_registration=2
+        )
+        with pytest.raises(ValueError, match="registration limit"):
+            limited.compute(neighbors=nb)
+
     def test_angular_separation_global(self):
         out = mc.AngularSeparationGlobal().compute(
             query=identity_quaternions(3), reference=identity_quaternions(2)
