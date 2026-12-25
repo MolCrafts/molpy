@@ -73,10 +73,17 @@ impl Axis {
     /// edge can shift internal faces by one or more representable values.
     pub(crate) fn from_spacing(min: F, width: F, n_bins: usize) -> Result<Self, ComputeError> {
         let max = min + n_bins as F * width;
-        Ok(Self {
-            width,
-            ..Self::new(min, max, n_bins)?
-        })
+        let axis = Self::new(min, max, n_bins)?;
+        // Rounding the upper face can shrink the effective voxel width.
+        for step in [width, axis.width] {
+            if !step.is_finite() || min + step <= min || max - step >= max {
+                return Err(ComputeError::OutOfRange {
+                    field: "LabDensity voxel width",
+                    value: step.to_string(),
+                });
+            }
+        }
+        Ok(Self { width, ..axis })
     }
 
     /// Lower edge of bin 0.

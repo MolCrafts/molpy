@@ -53,20 +53,7 @@ impl LabDensity {
             });
         }
         let lower = grid.origin();
-        let axis = |i: usize| {
-            let a = Axis::from_spacing(lower[i], basis[i][i], dims[i])?;
-            // Rounding the upper face can shrink the effective voxel width.
-            let effective = (a.max() - a.min()) / a.n_bins() as F;
-            for width in [a.width(), effective] {
-                if !width.is_finite() || a.min() + width <= a.min() || a.max() - width >= a.max() {
-                    return Err(ComputeError::OutOfRange {
-                        field: "LabDensity voxel width",
-                        value: width.to_string(),
-                    });
-                }
-            }
-            Ok(a)
-        };
+        let axis = |i: usize| Axis::from_spacing(lower[i], basis[i][i], dims[i]);
         Ok(Self {
             grid,
             axes: [axis(0)?, axis(1)?, axis(2)?],
