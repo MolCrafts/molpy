@@ -118,9 +118,9 @@ pub(crate) fn eigh_sym_leading(a: &[F], n: usize, k: usize) -> (Vec<F>, Vec<F>) 
         order.sort_by(|&i, &j| a[j * n + j].total_cmp(&a[i * n + i]));
     }
     let mut m = vec![0.0; n * n];
-    let mut v = vec![0.0; n * n];
+    let mut vt = vec![0.0; n * n];
     for (p, &i) in order.iter().enumerate() {
-        v[i * n + p] = 1.0;
+        vt[p * n + i] = 1.0;
         for (q, &j) in order.iter().enumerate() {
             m[p * n + q] = a[i.min(j) * n + i.max(j)];
         }
@@ -170,12 +170,11 @@ pub(crate) fn eigh_sym_leading(a: &[F], n: usize, k: usize) -> (Vec<F>, Vec<F>) 
                         m[q * n + r] = new_arq;
                     }
                 }
-                // V ← V · J
-                for r in 0..n {
-                    let vrp = v[r * n + p];
-                    let vrq = v[r * n + q];
-                    v[r * n + p] = c * vrp + s * vrq;
-                    v[r * n + q] = -s * vrp + c * vrq;
+                // Store V transposed so each rotation streams two contiguous rows.
+                let (before_q, from_q) = vt.split_at_mut(q * n);
+                let row_p = &mut before_q[p * n..(p + 1) * n];
+                for (x, y) in row_p.iter_mut().zip(&mut from_q[..n]) {
+                    (*x, *y) = (c * *x + s * *y, -s * *x + c * *y);
                 }
             }
         }
@@ -211,7 +210,7 @@ pub(crate) fn eigh_sym_leading(a: &[F], n: usize, k: usize) -> (Vec<F>, Vec<F>) 
     for (col, &i) in order.iter().take(k).enumerate() {
         vals[col] = m[i * n + i];
         for r in 0..n {
-            vecs[r * k + col] = v[r * n + i];
+            vecs[r * k + col] = vt[i * n + r];
         }
     }
     (vals, vecs)
