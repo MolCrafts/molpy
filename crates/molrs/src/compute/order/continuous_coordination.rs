@@ -86,6 +86,8 @@ impl ContinuousCoordination {
                     1.0 => scaled,
                     2.0 => scaled * scaled,
                     4.0 => scaled.powi(4),
+                    -1.0 => scaled.recip(),
+                    0.5 => scaled.sqrt(),
                     _ => scaled.powf(m),
                 };
             }
