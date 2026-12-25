@@ -18,20 +18,18 @@ molpy lives in the molrs repository, at `molpy/`. Fork that repository, then:
 ```bash
 git clone https://github.com/YOUR_USERNAME/molpy.git
 cd molpy
-molci doctor --install-hooks
-molci run python
-molci run docs
+uv tool install "molcrafts-ci @ git+https://github.com/MolCrafts/molcrafts-ci@v1"   # once per machine
+uvx pre-commit install
+scripts/check.sh python
+scripts/check.sh docs
 ```
 
 ## Hooks and CI
 
-Every gate is implemented in MolCrafts CI, called by the hooks
-and by CI alike; `molci verify` (the pre-push hook) requires them all, reusing valid
-successes. The Python ones are `python` (build one molpy wheel from the checkout,
-check types and run the whole Python suite on it), `types`
-(`molpy/python/molpy/_core.pyi` against the compiled module) and `docs` (this
-manual, `--strict`). CI runs `python` on every OS leg of `test / python` and
-`docs` in `test / docs`.
+`scripts/check.sh` holds the checks and `.github/ci.toml` says when they run. A
+commit checks its own files, a push runs the Rust and Python suites it affects,
+and `master` runs everything on every platform. A pull request from a fork gets
+the push checks on Linux.
 **Never `git commit --no-verify` or `git push --no-verify`, and never merge a
 red pull request.** Releases are frozen until the molpy-unification API fold
 ([release process](docs/developer/release-process.md)).

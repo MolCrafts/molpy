@@ -1,0 +1,57 @@
+# When each check of scripts/check.sh runs: MolCrafts/molcrafts-ci/docs/ci.md.
+[tools]
+python = "3.12"
+rust = true
+
+[check.repository]
+run = "scripts/check.sh repository"
+
+[check.rust]
+paths = ["crates/molrs/*", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/*"]
+run = "scripts/check.sh rust"
+
+[check.rustdoc]
+stage = "master"
+run = "scripts/check.sh rustdoc"
+
+[check.python]
+paths = ["molpy/*", "crates/*", "rust-toolchain.toml", ".cargo/*"]
+os = ["linux", "macos", "windows"]
+timeout = 45
+run = "scripts/check.sh python"
+
+[check.types]
+paths = ["molpy/src/*", "molpy/python/*.pyi", "molpy/stubtest-allowlist.txt"]
+run = "scripts/check.sh types"
+
+[check.binders]
+stage = "master"
+run = "scripts/check.sh binders"
+
+[check.cxx]
+stage = "master"
+os = ["linux", "macos"]
+run = "scripts/check.sh cxx"
+
+[check.capi]
+stage = "master"
+os = ["linux", "windows"]
+run = "scripts/check.sh capi"
+
+[check.wasm]
+stage = "master"
+node = "24"
+setup = "scripts/ci/setup-wasm.sh"
+run = "scripts/check.sh wasm"
+
+[check.wheel]
+stage = "master"
+run = "scripts/check.sh wheel docs conformance"
+
+[check.crate]
+stage = "master"
+run = "scripts/check.sh crate"
+
+[check.lint]
+stage = "master"
+run = "uvx pre-commit run --all-files --show-diff-on-failure"

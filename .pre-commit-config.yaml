@@ -1,7 +1,28 @@
+# On commit: the staged files. On push: the pushed files, then the checks of
+# .github/ci.toml that the push affects. master tests everything.
 default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit, pre-push]
+
 repos:
-  - repo: https://github.com/MolCrafts/molcrafts-ci
-    rev: f545bed45f7b6314d81b926fdb7e819f040eeafd
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6  # the version in molpy/pyproject.toml
     hooks:
-      - id: molci-commit
-      - id: molci-push
+      - id: ruff-check
+      - id: ruff-format
+        files: ^molpy/(python|tests)/
+
+  - repo: local
+    hooks:
+      - id: rustfmt
+        name: rustfmt
+        entry: rustfmt --edition 2024
+        language: system
+        types: [rust]
+      - id: molci
+        name: molci push
+        entry: molci push
+        language: system
+        pass_filenames: false
+        always_run: true
+        verbose: true
+        stages: [pre-push]

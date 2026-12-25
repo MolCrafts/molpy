@@ -41,11 +41,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Gate tools. molci run python builds one non-editable wheel and installs
+# Tools of scripts/check.sh. Its python check builds one non-editable wheel and installs
 # it into this locked environment; `maturin develop` builds it in place.
 dev = [
     "maturin>=1.0,<2.0",
-    # The `types` gate: mypy.stubtest holds molpy/_core.pyi to the compiled
+    # The types check: mypy.stubtest holds molpy/_core.pyi to the compiled
     # extension, and mypy --strict holds the stub to itself.
     "mypy>=1.13",
     "pytest>=6.0.0",
@@ -135,7 +135,7 @@ python-version = "3.14"
 root = ["python"]
 
 [tool.ty.rules]
-# Every rule is an error (the `python` gate's `ty check` fails on any), except
+# Every rule is an error (the python check's `ty check` fails on any), except
 # one style rule: `@override` on overriding methods.
 all = "error"
 missing-override-decorator = "ignore"
@@ -162,7 +162,7 @@ filterwarnings = [
     "ignore::pytest.PytestUnraisableExceptionWarning",
 ]
 
-# The `types` gate (molci run types): the stub python/molpy/_core.pyi
+# The types check (scripts/check.sh types): the stub python/molpy/_core.pyi
 # is the native module's type contract, checked strictly from the source tree
 # (`mypy_path`) against the installed extension (stubtest). molpy's
 # pure-Python modules are followed for their names only.
@@ -178,10 +178,11 @@ follow_imports = "silent"
 module = ["molpy._core"]
 follow_imports = "normal"
 
-# Conformance reuses the tested wheel; these sources share the CI/partner pins.
+# `scripts/check.sh conformance`: molrec's suite, and the snapshot it writes.
+# The molrec commit below also names the suite that runs.
 [dependency-groups]
 ci = ["molrec", "molcrafts-ci"]
 
 [tool.uv.sources]
 molrec = { git = "https://github.com/MolCrafts/molrec", rev = "5707ec1d49d2049796ef46fb61c0775b986e753a" }
-molcrafts-ci = { git = "https://github.com/MolCrafts/molcrafts-ci", rev = "f545bed45f7b6314d81b926fdb7e819f040eeafd" }
+molcrafts-ci = { git = "https://github.com/MolCrafts/molcrafts-ci", branch = "v1" }

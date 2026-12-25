@@ -33,19 +33,14 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         fetch-depth: 0
-    - uses: MolCrafts/molcrafts-ci/actions/setup-molci@f545bed45f7b6314d81b926fdb7e819f040eeafd
-    - name: The tag is the package version, on master
+    - uses: MolCrafts/molcrafts-ci/actions/setup-molci@v1
+    - name: The tag is the package version, on master, and master tested this commit
       if: needs.context.outputs.publish == 'true'
-      run: |
-        version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-        [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::tag $GITHUB_REF_NAME is not v$version"; exit 1; }
-        molci run partners
-    - name: Exact upstream master verification
-      uses: MolCrafts/molcrafts-ci/actions/release-verify@f545bed45f7b6314d81b926fdb7e819f040eeafd
       env:
-        GH_TOKEN: ${{ github.token }}
-      with:
-        publish: ${{ needs.context.outputs.publish }}
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        scripts/check.sh repository
+        molci release-ready --version "$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
   crate-check:
     name: release / crate (dry run)
     needs:
@@ -55,9 +50,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-    - uses: MolCrafts/molcrafts-ci/actions/setup-molci@f545bed45f7b6314d81b926fdb7e819f040eeafd
     - uses: MolCrafts/molcrafts-ci/actions/setup-rust@f545bed45f7b6314d81b926fdb7e819f040eeafd
-    - run: molci run package-crate
+    - run: scripts/check.sh crate
   crate:
     name: release / crate
     needs:
@@ -99,12 +93,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-    - uses: MolCrafts/molcrafts-ci/actions/setup-molci@f545bed45f7b6314d81b926fdb7e819f040eeafd
     - uses: MolCrafts/molcrafts-ci/actions/setup-rust@f545bed45f7b6314d81b926fdb7e819f040eeafd
       with:
         cache: release-wasm
     - uses: MolCrafts/molcrafts-ci/actions/setup-wasm@f545bed45f7b6314d81b926fdb7e819f040eeafd
-    - run: molci run package-wasm
+    - run: scripts/check.sh npm
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: npm-pkg
