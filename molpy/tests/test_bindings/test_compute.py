@@ -115,7 +115,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "BondOrientationalOrder": {"n_theta": 4, "n_phi": 8},
     "LocalDescriptors": {"l_max": 4},
     "LocalBondProjection": {},
-    "EnvironmentMatch": {"rmsd_threshold": 0.1},
+    "EnvironmentMatch": {"threshold": 0.1},
     "AngularSeparationGlobal": {},
     "AngularSeparationNeighbor": {},
     "PmftR12": {"r_max": 2.0, "n_r": 4, "n_t1": 4, "n_t2": 4},

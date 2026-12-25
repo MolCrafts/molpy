@@ -131,7 +131,9 @@ impl LocalBondProjection {
     }
 }
 
-/// Cluster particles whose neighbour environments match within an RMSD.
+/// Cluster nonempty environments by one-to-one bond vector matches.
+/// Each distance must be strictly below `threshold` (Å), optionally after
+/// fitting a proper rotation about the origin per assignment.
 #[wasm_bindgen]
 pub struct EnvironmentMatch {
     inner: mc::EnvironmentMatch,
@@ -141,11 +143,11 @@ pub struct EnvironmentMatch {
 impl EnvironmentMatch {
     #[wasm_bindgen(constructor)]
     pub fn new(
-        rmsd_threshold: F,
+        threshold: F,
         registration: Option<bool>,
         max_neighbors_for_registration: Option<usize>,
     ) -> Result<EnvironmentMatch, JsError> {
-        let inner = mc::EnvironmentMatch::new(rmsd_threshold)?
+        let inner = mc::EnvironmentMatch::new(threshold)?
             .given(registration, |c, v| Ok(c.with_registration(v)))?
             .given(max_neighbors_for_registration, |c, v| {
                 c.with_max_neighbors_for_registration(v)

@@ -7488,11 +7488,13 @@ class EnergyDriftResult:
 
 @final
 class EnvironmentMatch:
-    """Cluster particles whose neighbour environments match within
-    ``rmsd_threshold`` (``molrs::compute::EnvironmentMatch``)."""
+    """Pair all bond vectors one-to-one at distances strictly below threshold (Å).
+
+    Registration fits a proper origin-fixed rotation for each assignment.
+    """
     def __new__(
         cls,
-        rmsd_threshold: float,
+        threshold: float,
         *,
         registration: bool | None = None,
         max_neighbors_for_registration: int | None = None,
