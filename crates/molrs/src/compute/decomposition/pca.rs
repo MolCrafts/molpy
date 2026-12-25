@@ -4,7 +4,7 @@ use molrs::op::F;
 use ndarray::{Array1, Array2, ArrayView1};
 
 use crate::compute::{Compute, ComputeError, FeatureMatrix};
-use crate::op::linalg::eigh_sym;
+use crate::op::linalg::eigh_sym_leading;
 
 /// Principal component analysis: the projection of every sample onto the
 /// `n_components` leading principal axes of the centered, optionally standardized features.
@@ -22,7 +22,7 @@ use crate::op::linalg::eigh_sym;
 ///    deviation. Use [`Pca::with_standardize`] with `false` for Cartesian
 ///    coordinates, where stationary columns are valid.
 /// 2. Compute the sample covariance `C = Zᵀ Z / (n_rows − 1)` of these rows.
-/// 3. Full symmetric eigendecomposition of `C` (the crate's one cyclic-Jacobi
+/// 3. Symmetric eigendecomposition of `C` (the crate's one cyclic-Jacobi
 ///    solver); the `n_components` largest eigenpairs are the axes and their
 ///    explained variances. The eigenvalues are reported as computed, never
 ///    clamped. Each axis's sign is fixed so its largest-magnitude loading is
@@ -209,9 +209,10 @@ impl Compute for Pca {
 
         let cov = z.t().dot(&z) / n_minus_1;
         let total_variance = cov.diag().sum();
-        let (values, vectors) = eigh_sym(cov.as_slice().expect("contiguous Gram matrix"), n_cols);
         let k = self.n_components;
-        let mut axes = Array2::from_shape_fn((n_cols, k), |(r, c)| vectors[r * n_cols + c]);
+        let (values, vectors) =
+            eigh_sym_leading(cov.as_slice().expect("contiguous Gram matrix"), n_cols, k);
+        let mut axes = Array2::from_shape_vec((n_cols, k), vectors).expect("n_cols × k axes");
         for mut axis in axes.columns_mut() {
             let largest = axis
                 .iter()
@@ -228,7 +229,7 @@ impl Compute for Pca {
             mean,
             scale,
             total_variance,
-            variance: Array1::from_iter(values.into_iter().take(k)),
+            variance: Array1::from_vec(values),
         })
     }
 }
@@ -377,6 +378,31 @@ mod tests {
             fit.transform(PcaInput { features: &rows }).unwrap(),
             fit.coords
         );
+    }
+
+    #[test]
+    fn a_large_variance_does_not_hide_a_weak_rotation() {
+        // In units of 2a²/5 the yz covariance block is [[4, 2b], [2b, 1+b²]].
+        let a = 2.0_f64.powi(-13);
+        let b = 2.0_f64.powi(-20);
+        let rows = array![
+            [8., 0., 0.],
+            [0., 2. * a, a * b],
+            [0., 0., a],
+            [-8., 0., 0.],
+            [0., -2. * a, -a * b],
+            [0., 0., -a],
+        ];
+        let fit = Pca::new(3)
+            .unwrap()
+            .with_standardize(false)
+            .compute(PcaInput { features: &rows })
+            .unwrap();
+        let held = Array2::<F>::eye(3);
+        let scores = fit.transform(PcaInput { features: &held }).unwrap();
+        let angle = 0.5 * (4. * b).atan2(3. - b * b);
+        assert!((scores[[2, 1]] / angle.sin() - 1.).abs() < 1e-12);
+        assert!((scores[[1, 2]] / angle.sin() + 1.).abs() < 1e-12);
     }
 
     #[test]
