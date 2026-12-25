@@ -225,18 +225,26 @@ impl<C: PairCoordinate> Compute for Pmft<C> {
         let shape: Vec<usize> = axes.iter().map(Axis::n_bins).collect();
         let mut counts = ArrayD::<u64>::zeros(IxDyn(&shape));
         let bins = counts.as_slice_mut().expect("new grid is contiguous");
-        let mut push = |point: Vec3| -> Result<(), ComputeError> {
-            // Axis::index bounds each digit of the row-major offset.
-            let mut offset = 0;
-            for (axis, x) in axes.iter().zip(point) {
-                let Some(bin) = axis.index(x)? else {
+        // Expose each fixed axis to the bond loop so the compiler can hoist
+        // the scale and rounding margin used by Axis::index.
+        #[inline(always)]
+        fn push(axes: &[Axis], bins: &mut [u64], [x, y, z]: Vec3) -> Result<(), ComputeError> {
+            let Some(i) = axes[0].index(x)? else {
+                return Ok(());
+            };
+            let Some(j) = axes[1].index(y)? else {
+                return Ok(());
+            };
+            let mut offset = i * axes[1].n_bins() + j;
+            if let Some(axis) = axes.get(2) {
+                let Some(k) = axis.index(z)? else {
                     return Ok(());
                 };
-                offset = offset * axis.n_bins() + bin;
+                offset = offset * axis.n_bins() + k;
             }
             bins[offset] += 1;
             Ok(())
-        };
+        }
         // Neighbor lists usually group rows by query. Cache just the last
         // projection so unsorted tables and isolated sites need no extra storage.
         let mut last_query = None;
@@ -266,9 +274,9 @@ impl<C: PairCoordinate> Compute for Pmft<C> {
                 cached = None;
             }
             let project = cached.get_or_insert_with(|| C::projection(oi));
-            push(project(d, oj))?;
+            push(axes, bins, project(d, oj))?;
             if symmetric {
-                push(C::projection(oj)([-d[0], -d[1], -d[2]], oi))?;
+                push(axes, bins, C::projection(oj)([-d[0], -d[1], -d[2]], oi))?;
             }
         }
 
