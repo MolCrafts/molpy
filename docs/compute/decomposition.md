@@ -13,25 +13,45 @@ label saying which state each configuration is in.
 Principal component analysis takes a table with one row per sample and one
 column per descriptor, and rotates the coordinate axes so that the first new
 axis lies along the direction of greatest variance, the second along the
-greatest remaining variance, and so on. Keeping only the leading axes is what
-turns the rotation into a reduction, and how many to keep is the one thing you
-configure: `Pca(n_components)`.
+greatest remaining variance, and so on. Keeping only the first `n_components` axes reduces the number of
+coordinates needed to describe each sample.
 
-The reason it works as *analysis* rather than mere compression: descriptors are
-usually redundant. $q_4$, $q_6$, coordination number, and local density all rise
-and fall together when a region crystallizes. PCA notices that they are one
-underlying variable wearing four hats, and hands you that variable.
+When descriptors use different units, a change of units can change which
+direction has the greatest variance. By default, `Pca(n_components)` subtracts
+each column's mean and divides by its sample standard deviation. This fits
+the correlation matrix. The variances of all components then sum to the
+number of columns. This mode requires at least three samples and refuses
+columns with a sample standard deviation below $10^{-12}$.
 
-**The columns must be standardized.** This is not a refinement, it is a
-prerequisite. PCA maximizes variance, and variance has units. A coordination
-number of order 12 and a $q_6$ of order 0.5 differ by a factor of 24, so on raw
-columns the first principal component is "coordination number" no matter what
-the physics is. Subtract the mean and divide by the standard deviation of each
-column, and PCA is comparing shapes of distributions instead of choices of unit.
-`Pca` does exactly this before it decomposes anything, so the axes it reports
-are those of the correlation matrix, and the variances of all components add
-up to the number of columns. A column with no variance at all carries no
-direction and is refused rather than divided by zero.
+## Cartesian motion in a fixed reference frame
+
+For Cartesian coordinates, the amplitude of motion matters. Use
+`standardize=False` to keep those amplitudes and fit the covariance matrix
+with divisor $T-1$ for $T$ frames. Two frames suffice and stationary
+coordinates are valid. Put one frame on each row, with the three coordinates
+of each selected atom together in the same atom order throughout. If you
+want internal motion, align all frames to a common reference before fitting
+or projecting. Neither operation aligns frames.
+
+```python
+import molpy as mp
+import numpy as np
+
+frames = np.array([[1., 2., 7.], [5., 2., 7.], [3., 3., 7.], [3., 1., 7.]])
+fit = mp.compute.Pca(2, standardize=False).compute(features=frames)
+later = np.array([[6., 4., 7.]])
+scores = fit.transform(features=later)
+np.testing.assert_allclose(scores, [[3., 2.]])
+```
+
+Each column of `fit.axes` gives one principal direction in feature order.
+For coordinates in Å, `fit.coords` contains training scores in Å and
+`fit.variance` gives the corresponding variances in Å², largest first.
+The fitted `mean` and `scale` let you compare later frames in the same basis.
+In either mode, `transform` computes
+`((later - fit.mean) / fit.scale) @ fit.axes`. In covariance mode all scales
+are one. For equal variances the individual directions within that subspace
+can vary between fits.
 
 ## Does it work? Crystal against liquid
 
@@ -186,8 +206,9 @@ they can be handed on again, as the `partition` of `CenterOfMass` or
 
 **k-means splits along your largest-magnitude column.**
 `Kmeans` measures plain Euclidean distance on the features it is given, and it
-does not standardize them. Feed it the `Pca` result, which is standardized, or
-standardize the columns yourself.
+does not standardize them. Standardize descriptors before clustering if their
+units differ. Passing a `Pca` result uses the projected scores, whose
+variances are the retained eigenvalues even when the inputs were standardized.
 
 **The projection looks like one blob but k-means reports clean clusters.**
 Believe the projection. This is k-means doing what it always does.
