@@ -49,6 +49,7 @@ mod piercing;
 mod pmft;
 mod porosity;
 mod rdf;
+mod residue_contacts;
 mod shape;
 mod spectroscopy;
 mod time_series;
@@ -78,6 +79,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     percolation::register(m)?;
     piercing::register(m)?;
     contacts::register(m)?;
+    residue_contacts::register(m)?;
     shape::register(m)?;
     decomposition::register(m)?;
     kmeans::register(m)?;

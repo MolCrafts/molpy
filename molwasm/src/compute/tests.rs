@@ -199,6 +199,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         Percolation,
         RingPiercing,
         CloseContacts,
+        ResidueContacts,
         CenterOfMass,
         GyrationTensor,
         InertiaTensor,
@@ -425,6 +426,7 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     holds_spec_defaults(Percolation::new(), &[]);
     holds_spec_defaults(ok(RingPiercing::new(1.0)), &[]);
     holds_spec_defaults(CloseContacts::new(2), &[]);
+    holds_spec_defaults(ok(ResidueContacts::new(None, None, None)), &[]);
     holds_spec_defaults(CenterOfMass::new(), &[]);
     holds_spec_defaults(GyrationTensor::new(), &[]);
     holds_spec_defaults(InertiaTensor::new(), &[]);
@@ -859,4 +861,49 @@ fn errors_are_the_core_compute_error() {
         ("channel", JsValue::from(0)),
     ])));
     assert!(err.contains("TimeCorrelation"), "{err}");
+}
+
+#[wasm_bindgen_test]
+fn residue_contacts_preserve_topology_and_pair_order() {
+    let mut atoms = molrs::core::Block::new();
+    atoms
+        .insert("res_id", ndarray::array![1_u64, 1, 2, 3].into_dyn(), None)
+        .unwrap();
+    atoms
+        .insert(
+            "name",
+            ndarray::Array1::from_vec(["CA", "CB", "ca", "O"].map(String::from).to_vec())
+                .into_dyn(),
+            None,
+        )
+        .unwrap();
+    let mut frame = molrs::core::Frame::new();
+    frame.insert("atoms", atoms);
+    let topology: JsValue = Frame::from_rs(frame).unwrap().into();
+    let data = object(vec![
+        ("topology", topology.clone()),
+        (
+            "positions",
+            shaped(
+                vec![0., 0., 0., 8., 0., 0., 9., 0., 0., 3., 0., 0.],
+                &[1, 4, 3],
+            ),
+        ),
+        ("boxes", list(vec![js_box(10.)])),
+        ("residue_pairs", naturals(&[1, 0, 2, 0])),
+    ]);
+    let soft = ok(ResidueContacts::new(Some("closest".into()), None, Some(2.)));
+    let out = ok(soft.compute(&data));
+    assert!((out.inner.distances[[0, 0]] - 2. / (2. + 2_f64.ln())).abs() < 1e-12);
+    let ca = ok(ResidueContacts::new(Some("ca".into()), None, None));
+    let out = ok(ca.compute(&data));
+    assert_eq!(out.inner.retained, [true, false]);
+    assert_eq!(out.inner.residue_pairs, ndarray::array![[1, 0]]);
+    assert!(ResidueContacts::new(None, None, Some(-1.)).is_err());
+    assert!(
+        Frame::try_from_js_value(topology)
+            .unwrap()
+            .has("atoms")
+            .unwrap()
+    );
 }

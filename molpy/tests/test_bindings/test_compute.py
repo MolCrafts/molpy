@@ -130,6 +130,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "Percolation": {},
     "RingPiercing": {"radius_fraction": 1.0},
     "CloseContacts": {"exclude_bonds": 2},
+    "ResidueContacts": {},
     "CenterOfMass": {},
     "GyrationTensor": {},
     "InertiaTensor": {},

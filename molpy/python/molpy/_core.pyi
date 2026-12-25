@@ -6957,6 +6957,43 @@ class CloseContactsResult:
     def n_contacts(self) -> int: ...
 
 @final
+class ResidueContacts:
+    """Minimum or soft minimum atom distance for each residue pair."""
+    def __new__(
+        cls,
+        *,
+        scheme: str | None = None,
+        ignore_nonprotein: bool | None = None,
+        soft_min_beta: float | None = None,
+    ) -> Self: ...
+    def compute(
+        self,
+        *,
+        topology: Frame,
+        positions: ArrayF,
+        residue_pairs: Sequence[Sequence[int]]
+        | npt.NDArray[np.integer[Any]]
+        | None = None,
+        boxes: Sequence[Box] | None = None,
+        protein: Sequence[bool] | ArrayBool | None = None,
+    ) -> ResidueContactsResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class ResidueContactsResult:
+    """Distances in Å, ordered pairs, candidate retention and atom selection."""
+    @property
+    def distances(self) -> ArrayF: ...
+    @property
+    def residue_pairs(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def retained(self) -> ArrayBool: ...
+    @property
+    def selected(self) -> ArrayBool: ...
+
+@final
 class CombinedDistribution:
     """Joint distribution of 2 or 3 internal coordinates over frames
     (``molrs::compute::CombinedDistribution``)."""

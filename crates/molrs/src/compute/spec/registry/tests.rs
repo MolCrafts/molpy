@@ -220,6 +220,7 @@ fn cases() -> Result<Vec<Case>, ComputeError> {
         case(Percolation::new()),
         case(RingPiercing::new(1.0)?),
         case(CloseContacts::new(2)),
+        case(crate::compute::ResidueContacts::default()),
         case(CenterOfMass::new()),
         case(GyrationTensor::new()),
         case(InertiaTensor::new()),

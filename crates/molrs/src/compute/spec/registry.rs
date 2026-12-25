@@ -103,6 +103,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         Percolation::spec(),
         RingPiercing::spec(),
         CloseContacts::spec(),
+        crate::compute::ResidueContacts::spec(),
         CenterOfMass::spec(),
         GyrationTensor::spec(),
         InertiaTensor::spec(),

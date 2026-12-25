@@ -53,9 +53,9 @@
 //! # Ok::<(), molrs::compute::ComputeError>(())
 //! ```
 //!
-//! # Compute reads no frames
+//! # Trajectory inputs
 //!
-//! No type here takes a `Frame`, and no type here names a field. Reading the
+//! ResidueContacts takes a topology `Frame` for atom metadata. Reading the
 //! velocity column, the masses or the quaternions out of a frame is the
 //! caller's step, through the `Frame`/`Block` API; the analysis receives the
 //! arrays. So one kernel serves a trajectory file, an in-memory MD run and a
@@ -391,7 +391,10 @@ mod voronoi;
 // Re-exports
 pub use binning::{Axis, Histogram, UpperEdge};
 pub use cluster::{Cluster, ClusterInput, ClusterResult};
-pub use contacts::{CloseContacts, CloseContactsInput, CloseContactsResult};
+pub use contacts::{
+    CloseContacts, CloseContactsInput, CloseContactsResult, ResidueContactScheme, ResidueContacts,
+    ResidueContactsInput, ResidueContactsResult,
+};
 pub use contract::{Accumulate, Batch, Compute, FeatureMatrix, Partition, Stream, Verdict};
 pub use decomposition::{Pca, PcaInput, PcaResult};
 pub use density::{

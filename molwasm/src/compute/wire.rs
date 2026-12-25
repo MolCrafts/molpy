@@ -15,6 +15,7 @@
 //! | `IndexLists` | an array of `Uint32Array` or `number[]`, one per list |
 //! | `Mask` | `Uint8Array` or `boolean[]` |
 //! | `Positions`, `Vectors`, `Quaternions`, `Series` | a shaped array (below) |
+//! | `Frame` | a topology `Frame` handle |
 //! | `Trajectory`, `Field` | a shaped array of rank 3 |
 //! | `Images` | `Int32Array` or `number[]`, flat, the shape of the positions |
 //! | `SimBox` / `Boxes` | a `Box` / an array of `Box` |
@@ -401,7 +402,6 @@ impl<'a> Fields<'a> {
     }
 
     /// A per-item flag mask (`Mask`).
-    #[cfg(feature = "voronoi")]
     pub(crate) fn mask(&self, key: &str) -> Result<Vec<bool>, ComputeError> {
         let expected = "a Uint8Array or boolean[]";
         let value = self.require(key, expected)?;

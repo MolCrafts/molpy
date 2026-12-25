@@ -14,7 +14,7 @@ Every compute class has the same two steps:
   pair sources, ``Box`` objects, partitions, feature matrices and the results
   of other computes. A compute over frames (``DistributionFunction``,
   ``CombinedDistribution``, ``SpatialDistribution``) takes one list per field,
-  an entry per frame. Nothing here reads a ``Frame``.
+  an entry per frame. ``ResidueContacts`` takes a topology ``Frame`` for atom metadata.
 
 Five are **streams only**, as in the core (``molrs::compute::Stream``):
 ``Msd``, ``Vacf``, ``Rdf``, ``ContactSurvival`` and ``EnergyDrift`` have no ``compute``.
@@ -165,6 +165,8 @@ from molpy._core import (
     RdfResult,
     RegularGrid,
     ReorientationAcf,
+    ResidueContacts,
+    ResidueContactsResult,
     RingPiercing,
     RingPiercingResult,
     RotationalAutocorrelation,
@@ -328,6 +330,8 @@ __all__ = [
     "PcaResult",
     "Percolation",
     "PercolationResult",
+    "ResidueContacts",
+    "ResidueContactsResult",
     "RingPiercing",
     "RingPiercingResult",
     "Plateau",
