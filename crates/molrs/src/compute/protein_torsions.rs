@@ -293,12 +293,14 @@ impl Compute for ProteinTorsions {
             for (i, ((frame, cell), mut row)) in
                 positions.outer_iter().zip(b).zip(a.rows_mut()).enumerate()
             {
-                let angles = cell.dihedral_angles(frame.into_dyn(), &paths).map_err(|e| {
-                    // The geometry kernel numbers a single frame from zero.
-                    let message = e.to_string();
-                    let detail = message.trim_end_matches(" in frame 0");
-                    error(format!("{detail} in frame {i}"))
-                })?;
+                let angles = cell
+                    .dihedral_angles(frame.into_dyn(), &paths)
+                    .map_err(|e| {
+                        // The geometry kernel numbers a single frame from zero.
+                        let message = e.to_string();
+                        let detail = message.trim_end_matches(" in frame 0");
+                        error(format!("{detail} in frame {i}"))
+                    })?;
                 row.assign(&angles);
             }
             a
@@ -482,6 +484,10 @@ mod tests {
                 ..input
             })
             .unwrap_err();
-        assert!(error.to_string().contains("undefined dihedral 0 in frame 1"));
+        assert!(
+            error
+                .to_string()
+                .contains("undefined dihedral 0 in frame 1")
+        );
     }
 }
