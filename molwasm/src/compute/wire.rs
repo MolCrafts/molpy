@@ -408,21 +408,29 @@ impl<'a> Fields<'a> {
             .collect()
     }
 
+    /// An optional per-item flag mask.
+    pub(crate) fn opt_mask(&self, key: &str) -> Result<Option<Vec<bool>>, ComputeError> {
+        self.optional(key, |value| {
+            let expected = "a Uint8Array or boolean[]";
+            if let Some(bytes) = value.dyn_ref::<js_sys::Uint8Array>() {
+                return Ok(bytes.to_vec().into_iter().map(|b| b != 0).collect());
+            }
+            if !Array::is_array(value) {
+                return Err(self.fail(key, expected, value));
+            }
+            Array::from(value)
+                .iter()
+                .map(|flag| flag.as_bool())
+                .collect::<Option<_>>()
+                .ok_or_else(|| self.fail(key, expected, value))
+        })
+    }
+
     /// A per-item flag mask (`Mask`).
+    #[cfg(feature = "voronoi")]
     pub(crate) fn mask(&self, key: &str) -> Result<Vec<bool>, ComputeError> {
-        let expected = "a Uint8Array or boolean[]";
-        let value = self.require(key, expected)?;
-        if let Some(bytes) = value.dyn_ref::<js_sys::Uint8Array>() {
-            return Ok(bytes.to_vec().into_iter().map(|b| b != 0).collect());
-        }
-        if !Array::is_array(&value) {
-            return Err(self.fail(key, expected, &value));
-        }
-        Array::from(&value)
-            .iter()
-            .map(|flag| flag.as_bool())
-            .collect::<Option<_>>()
-            .ok_or_else(|| self.fail(key, expected, &value))
+        self.opt_mask(key)?
+            .ok_or_else(|| self.fail(key, "a Uint8Array or boolean[]", &JsValue::UNDEFINED))
     }
 
     /// A rank-2 real array; with `cols`, a flat array is read as rows of

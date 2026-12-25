@@ -38,14 +38,8 @@ impl Sasa {
         let data = Fields::new(data, "Sasa")?;
         let positions = data.matrix("positions", Some(3))?;
         let radii = data.reals("radii")?;
-        let residues = data
-            .opt_value("residues")?
-            .map(|_| data.indices("residues"))
-            .transpose()?;
-        let selection = data
-            .opt_value("selection")?
-            .map(|_| data.mask("selection"))
-            .transpose()?;
+        let residues = data.opt_indices("residues")?;
+        let selection = data.opt_mask("selection")?;
         let input = mc::SasaInput {
             positions: positions.view(),
             radii: radii.view(),

@@ -1135,8 +1135,12 @@ fn sasa_keeps_unselected_blockers() {
         let original = get(&input, key);
         Reflect::set(&input, &key.into(), &true.into()).unwrap();
         assert!(calc.compute(&input).is_err());
-        Reflect::set(&input, &key.into(), &original).unwrap();
+        // A second read of either optional property throws.
+        let getter = Closure::once_into_js(move || original);
+        let descriptor = object(vec![("get", getter)]);
+        Object::define_property(input.unchecked_ref(), &key.into(), descriptor.unchecked_ref());
     }
+    assert!(calc.compute(&input).is_ok());
 }
 
 #[wasm_bindgen_test]
