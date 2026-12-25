@@ -117,6 +117,20 @@ impl EnvironmentMatch {
         if a == b {
             return Ok(true);
         }
+        // An exact permutation proves a zero-residual identity fit. Consume
+        // each partner once, preserving the original order for the search.
+        if mags.0 == mags.1 {
+            let mut unmatched = b.to_vec();
+            for x in a {
+                let Some(i) = unmatched.iter().position(|y| y == x) else {
+                    break;
+                };
+                unmatched.swap_remove(i);
+            }
+            if unmatched.is_empty() {
+                return Ok(true);
+            }
+        }
         // Adjacent ± pairs cancel exactly at the centroid, so superpose
         // fits only a rotation. Swap whole pairs during the search.
         let symmetric = |v: &[Vec3]| v.iter().map(|&x| [x, scale(x, -1.)]).collect::<Vec<_>>();
@@ -476,6 +490,17 @@ mod tests {
         assert!(!lab_match(&a, &b, 0.125));
         assert!(!lab_match(&[a[1]; 2], &b, 0.2));
         assert!(lab_match(&[a[1]; 2], &[a[1]; 2], 0.01));
+    }
+
+    #[test]
+    fn registration_preserves_multiplicity_under_permutation() {
+        let x = [1., 0., 0.];
+        let y = [0., 1., 0.];
+        let a = [x, x, x, y];
+        let mags = magnitudes_sorted(&a);
+        let m = EnvironmentMatch::new(0.01).unwrap().with_registration(true);
+        assert!(m.matches(&a, &[y, x, x, x], (&mags, &mags)).unwrap());
+        assert!(!m.matches(&a, &[x, x, y, y], (&mags, &mags)).unwrap());
     }
 
     #[test]
