@@ -7128,7 +7128,7 @@ class CorrelatorAccumulator:
 
 @final
 class Cubatic:
-    """Cubatic order of ``(N, 3)`` directors by simulated annealing
+    """Cubatic order of ``(N, 4)`` scalar-first quaternions by simulated annealing
     (``molrs::compute::Cubatic``)."""
     def __new__(
         cls,
@@ -7140,18 +7140,26 @@ class Cubatic:
         n_steps: int | None = None,
         n_chains: int | None = None,
     ) -> Self: ...
-    def compute(self, *, directors: ArrayF) -> CubaticResult: ...
+    def compute(self, *, orientations: ArrayF) -> CubaticResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
 
 @final
 class CubaticResult:
-    """The cubatic order and its director basis (``molrs::compute::CubaticResult``)."""
+    """Cubatic order, fitted frame, fourth-rank tensors and particle scores (``molrs::compute::CubaticResult``)."""
+    @property
+    def cubatic_tensor(self) -> ArrayF: ...
     @property
     def director_basis(self) -> ArrayF: ...
     @property
+    def global_tensor(self) -> ArrayF: ...
+    @property
     def order(self) -> float: ...
+    @property
+    def orientation(self) -> ArrayF: ...
+    @property
+    def particle_order(self) -> ArrayF: ...
 
 @final
 class CumulativeTrapezoid:

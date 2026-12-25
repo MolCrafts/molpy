@@ -770,6 +770,30 @@ fn local_bond_projection_preserves_scale_and_undefined_directions() {
 }
 
 #[wasm_bindgen_test]
+fn cubatic_frame_order() {
+    let calc = ok(Cubatic::new(None, None, None, None, None, None));
+    let frames = reals(&[1., 0., 0., 0., 0.5, 0.5, 0.5, 0.5]);
+    let result = ok(calc.compute(&object(vec![("orientations", frames)])));
+    let json = ok(result.to_json());
+    assert!((get(&json, "order").as_f64().unwrap() - 1.).abs() < 1e-12);
+    assert_eq!(Array::from(&get(&json, "particle_order")).length(), 2);
+    for key in ["global_tensor", "cubatic_tensor"] {
+        assert_eq!(Array::from(&get(&get(&json, key), "data")).length(), 81);
+    }
+    assert!(
+        calc.compute(&object(vec![("directors", reals(&[0., 0., 1.]))]))
+            .is_err()
+    );
+    assert!(
+        calc.compute(&object(vec![
+            ("orientations", reals(&[1., 0., 0., 0.])),
+            ("directors", reals(&[0., 0., 1.])),
+        ]))
+        .is_err()
+    );
+}
+
+#[wasm_bindgen_test]
 fn bond_order_uses_pair_weights() {
     let sites = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
     let data = object(vec![

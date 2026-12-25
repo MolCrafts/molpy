@@ -221,14 +221,10 @@ fn unit_rows<const D: usize>(
                 }
                 unit[c] = v;
             }
-            let norm = unit.iter().map(|v| v * v).sum::<F>().sqrt();
-            if norm == 0.0 {
-                return Err(ComputeError::OutOfRange {
-                    field,
-                    value: format!("row {item} has zero norm; an orientation needs one"),
-                });
-            }
-            Ok(unit.map(|v| v / norm))
+            molrs::op::direction(unit).ok_or_else(|| ComputeError::OutOfRange {
+                field,
+                value: format!("row {item} has zero norm; an orientation needs one"),
+            })
         })
         .collect()
 }

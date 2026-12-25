@@ -159,8 +159,10 @@ py_result! {
 }
 
 py_result! {
-    /// The cubatic order and its director basis (``molrs::compute::CubaticResult``).
-    PyCubaticResult(CubaticResult) as "CubaticResult" { order, director_basis }
+    /// Cubatic order, fitted frame, fourth-rank tensors and particle scores (``molrs::compute::CubaticResult``).
+    PyCubaticResult(CubaticResult) as "CubaticResult" {
+        order, orientation, director_basis, global_tensor, cubatic_tensor, particle_order
+    }
 }
 
 /// Steinhardt bond-orientational order (``molrs::compute::Steinhardt``).
@@ -391,7 +393,7 @@ impl PyNematic {
 
 described!(PyNematic, Nematic);
 
-/// Cubatic order of ``(N, 3)`` directors by simulated annealing
+/// Cubatic order of ``(N, 4)`` scalar-first quaternions by simulated annealing
 /// (``molrs::compute::Cubatic``).
 ///
 /// Parameters
@@ -399,7 +401,7 @@ described!(PyNematic, Nematic);
 /// seed, n_steps, n_chains : int, optional
 /// initial_temp, cooling_rate, min_temp : float, optional
 ///
-/// ``compute(directors=)``.
+/// ``compute(orientations=)``.
 #[pyclass(module = "molpy.compute", name = "Cubatic", frozen)]
 pub(crate) struct PyCubatic {
     inner: Cubatic,
@@ -447,11 +449,12 @@ impl PyCubatic {
         Ok(Self { inner })
     }
 
-    #[pyo3(signature = (*, directors))]
-    fn compute(&self, py: Python<'_>, directors: ArrayArg2<'_, f64>) -> Result<PyCubaticResult> {
+    /// Fit a cubic frame to nonzero quaternion rows (w, x, y, z).
+    #[pyo3(signature = (*, orientations))]
+    fn compute(&self, py: Python<'_>, orientations: ArrayArg2<'_, f64>) -> Result<PyCubaticResult> {
         let out = {
             let input = CubaticInput {
-                directors: directors.as_array(),
+                orientations: orientations.as_array(),
             };
             py.detach(|| self.inner.compute(input))
         }?;

@@ -315,10 +315,45 @@ Note the 0.058 for the isotropic case. That is not zero, and with $N$ particles
 it never will be: $S$ has a finite-size floor of roughly $1/\sqrt{N}$. Always
 compare weak order against a randomized control at the same $N$.
 
-`Cubatic` reads the same director array and asks the harder question of
-four-fold, cube-like alignment. It has no closed form and searches for the
-best cubic frame by simulated annealing, which is why its constructor carries
-a `seed` and the annealing schedule.
+### Cubatic order
+
+Two cubes can share a vertical axis while their horizontal faces point in
+different directions. To measure this twist, `Cubatic` takes one scalar-first
+quaternion $(w,x,y,z)$ per particle. It normalizes each row and rejects
+zero or nonfinite rows. Here the second cube turns 30° about $z$.
+
+```python
+import molpy as mp
+import numpy as np
+
+half_angle = np.deg2rad(30) / 2
+frames = np.array([[1., 0., 0., 0.],
+                   [np.cos(half_angle), 0., 0., np.sin(half_angle)]])
+fit = mp.compute.Cubatic(seed=7).compute(orientations=frames)
+print(round(fit.order, 6))          # 0.895833
+print(fit.particle_order.tolist())  # both scores are 11/16
+```
+
+For the three rotated unit axes $u_a$ of a frame $q$, its tensor is
+$H(q)=2\sum_a u_a^{\otimes 4}-D$, where
+$D_{ijkl}=\frac25(\delta_{ij}\delta_{kl}+\delta_{ik}\delta_{jl}+\delta_{il}\delta_{jk})$.
+The `global_tensor` is the mean $G$ of these tensors. The fit maximizes
+
+$$
+S(q)=1-\frac{\lVert G-H(q)\rVert_F^2}{\lVert H(q)\rVert_F^2}.
+$$
+
+The fitted quaternion `orientation` gives the columns of `director_basis`,
+the tensor `cubatic_tensor` and the score `order`. Cubic symmetries can
+give several equivalent orientations. Each entry of `particle_order`
+evaluates $S$ at that particle's own frame against the same $G$.
+
+Each of `n_chains` seeded searches tries at most `n_steps` rotations of up
+to 0.1 radians. The temperature starts at `initial_temp`, multiplies by
+`cooling_rate` after each accepted move and stops the search at or below
+`min_temp`. Each chain refines its best frame by maximizing over rotations
+in each of the three coordinate planes for up to 32 sweeps. The highest
+refined score wins.
 
 ### Two-dimensional systems
 
