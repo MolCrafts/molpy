@@ -84,6 +84,8 @@ radii = np.zeros(n_atoms)                       # equal radii -> plain Voronoi
 
 cells = RadicalVoronoi().compute(positions=xyz, simbox=box, radii=radii)
 volumes = cells.volumes
+coord = mp.compute.ContinuousCoordination().compute(cells=cells).coord
+print(coord.shape)  # -> (400, 3)
 
 print(volumes.shape)                                    # -> (400,)
 print(round(float(volumes.sum()), 1), box_length**3)    # -> 8000.0 8000.0
@@ -95,6 +97,23 @@ Run that assertion on your own system before anything else: if it fails, the box
 or the coordinates are wrong and nothing downstream is worth reading. On a
 trajectory, read `frame.coords` and `frame.box` from each frame and tessellate
 it; each snapshot is one call.
+
+The [coordination indices](order.md#continuous-coordination) use each
+face's `pyramid_volume`, including repeated neighbors. For ordinary
+tessellations computed elsewhere, use
+`mp.compute.VoronoiCells.from_faces(volumes, offsets, neighbors, weights, distances, dimension)`.
+Group directed faces by generator with `np.uintp` offsets of length $N+1$
+starting at zero and ending at the face count, and `np.uintp` neighbor
+indices. Supply float64 cell volumes, face areas and image distances
+in Å³, Å² and Å. In two dimensions use cell areas and edge lengths
+instead. Keep every image's own distance. The supplied cell measures
+normalize the pyramids directly. Coordination and domain analysis accept
+both dimensions. Void analysis requires 3D cells because it reports cavity
+volumes in Å³.
+
+Rust and WebAssembly builds with the `compute` feature can import faces
+and evaluate all three indices. Enable `voronoi` to construct cells from
+positions with `RadicalVoronoi`.
 
 `cells.neighbors(i)` lists the cells face-adjacent to cell `i`, `cells.faces[i]`
 the faces themselves with their areas, and `cells.total_volume()` the sum. For

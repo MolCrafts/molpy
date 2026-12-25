@@ -62,6 +62,7 @@ mod time_series;
 mod upstream;
 #[cfg(feature = "voronoi")]
 mod voronoi;
+mod voronoi_cells;
 mod wire;
 
 #[cfg(test)]
@@ -88,6 +89,7 @@ pub use structure::*;
 pub use time_series::*;
 #[cfg(feature = "voronoi")]
 pub use voronoi::*;
+pub use voronoi_cells::VoronoiCells;
 
 use molrs::compute as mc;
 use wasm_bindgen::prelude::*;

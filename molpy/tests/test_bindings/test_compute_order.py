@@ -71,8 +71,82 @@ class TestOrder:
         assert isinstance(solid, mc.SolidLiquidResult)
         assert solid.is_solid.shape == (len(points),)
 
-        coord = mc.ContinuousCoordination(2.0).compute(qlm=table, neighbors=nb)
-        assert coord.coord.shape == (len(points),)
+    def test_coordination_native_periodic_faces(self):
+        calc = mp.compute.ContinuousCoordination()
+        for n in (1, 2):
+            cells = mp.compute.RadicalVoronoi().compute(
+                positions=np.array([[-0.5, 0, 0], [0.5, 0, 0]])[:n],
+                simbox=mp.Box(mp.core.Cell.lengths([4.0] * 3)),
+                radii=np.zeros(n),
+            )
+            assert cells.dimension == 3
+            result = calc.compute(cells=cells)
+            assert result.coord.shape == (n, 3)
+            power, log, exp = result.coord.T
+            assert power.shape == log.shape == exp.shape == (n,)
+            if n == 1:
+                np.testing.assert_allclose(result.coord, 6.0)
+            else:
+                np.testing.assert_allclose(result.coord[:, 0], 72 / 13)
+                np.testing.assert_allclose(
+                    log, 6 - np.log(0.75) / np.log(6), rtol=1e-12
+                )
+                np.testing.assert_allclose(exp, 4 + 2 * np.cosh(1 / 12), rtol=1e-12)
+                fractions = sorted(f.pyramid_volume / 32 for f in cells.faces[0])
+                np.testing.assert_allclose(fractions, [1 / 12, *([1 / 6] * 4), 1 / 4])
+
+    @pytest.mark.parametrize("log", [False, True])
+    @pytest.mark.parametrize("exp", [False, True])
+    def test_coordination_import(self, log, exp):
+        cells = mp.compute.VoronoiCells.from_faces(
+            np.array([16.0]),
+            np.array([0, 4], dtype=np.uintp),
+            np.zeros(4, dtype=np.uintp),
+            np.full(4, 4.0),
+            np.full(4, 4.0),
+            dimension=2,
+        )
+        assert cells.dimension == 2
+        with pytest.raises(ValueError, match="Voronoi cell dimension"):
+            mp.compute.VoronoiVoidAnalysis().compute(
+                cells=cells, is_void=[True], box_volume=64.0
+            )
+        for powers in ([], [0.5, -1, 0.5]):
+            calc = mp.compute.ContinuousCoordination(
+                powers=powers, compute_log=log, compute_exp=exp
+            )
+            coord = calc.compute(cells=cells).coord
+            assert coord.shape == (1, len(powers) + log + exp)
+            np.testing.assert_allclose(coord, 4.0)
+
+    def test_coordination_invalid_geometry(self):
+        with pytest.raises(ValueError, match="powers"):
+            mp.compute.ContinuousCoordination(powers=[np.inf])
+        args = dict(
+            volumes=np.ones(2),
+            offsets=np.array([0, 1, 2], dtype=np.uintp),
+            neighbors=np.array([1, 0], dtype=np.uintp),
+            weights=np.ones(2),
+            distances=np.ones(2),
+            dimension=3,
+        )
+        with pytest.raises(ValueError, match="faces"):
+            mp.compute.ContinuousCoordination().compute(
+                cells=mp.compute.VoronoiCells.from_faces(**args)
+            )
+        for bad in (
+            dict(dimension=4),
+            dict(offsets=np.array([0, 3, 2], dtype=np.uintp)),
+            dict(offsets=np.array([1, 1, 2], dtype=np.uintp)),
+            dict(offsets=np.array([0, 1, 1], dtype=np.uintp)),
+            dict(neighbors=np.array([2, 0], dtype=np.uintp)),
+            dict(volumes=np.zeros(2)),
+            dict(weights=np.ones(1)),
+            dict(weights=np.array([np.nan, 1.0])),
+            dict(distances=np.zeros(2)),
+        ):
+            with pytest.raises(ValueError):
+                mp.compute.VoronoiCells.from_faces(**(args | bad))
 
     def test_steinhardt_wl_setting(self, fcc):
         _, nb = fcc

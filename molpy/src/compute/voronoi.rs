@@ -25,7 +25,7 @@ use crate::core::simbox::PyBox;
 py_result! {
     /// One face of a Voronoi cell (``molrs::compute::VoronoiFace``): its
     /// ``area`` and the ``neighbor`` across it (negative for a boundary).
-    PyVoronoiFace(VoronoiFace) as "VoronoiFace" { area, neighbor }
+    PyVoronoiFace(VoronoiFace) as "VoronoiFace" { area, neighbor, pyramid_volume }
 }
 
 impl ToPy for Vec<VoronoiFace> {
@@ -43,11 +43,40 @@ impl ToPy for Vec<Vec<VoronoiFace>> {
 py_result! {
     /// A tessellation (``molrs::compute::VoronoiCells``): the ``volumes`` of
     /// the cells and the ``faces`` of each.
-    PyVoronoiCells(VoronoiCells) as "VoronoiCells" { volumes, faces }
+    PyVoronoiCells(VoronoiCells) as "VoronoiCells" { dimension, volumes, faces }
 }
 
 #[pymethods]
 impl PyVoronoiCells {
+    /// Import directed faces of ordinary Voronoi cells in dimension d.
+    ///
+    /// Args:
+    ///     volumes: Cell measures in Å^d (float64).
+    ///     offsets: N+1 row boundaries from zero to the face count (uintp).
+    ///     neighbors: Generator indices, one per periodic face (uintp).
+    ///     weights: Edge lengths or face areas in Å^(d−1) (float64).
+    ///     distances: Generator distances to those exact images in Å (float64).
+    ///     dimension: 2 or 3.
+    #[staticmethod]
+    fn from_faces(
+        volumes: ArrayArg1<'_, f64>,
+        offsets: ArrayArg1<'_, usize>,
+        neighbors: ArrayArg1<'_, usize>,
+        weights: ArrayArg1<'_, f64>,
+        distances: ArrayArg1<'_, f64>,
+        dimension: usize,
+    ) -> Result<Self> {
+        Ok(VoronoiCells::from_faces(
+            volumes.as_array(),
+            offsets.as_array(),
+            neighbors.as_array(),
+            weights.as_array(),
+            distances.as_array(),
+            dimension,
+        )?
+        .into())
+    }
+
     /// The summed volume of every cell.
     fn total_volume(&self) -> f64 {
         self.inner.total_volume()

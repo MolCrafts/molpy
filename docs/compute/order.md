@@ -259,9 +259,33 @@ classifies 10 of 30 000 atom-frames (0.03 %) as solid. The defaults (`q_threshol
 exactly why you must retune them on a real system, where the margin is narrow
 and the answer depends on where you put the line.
 
-The same table feeds `ContinuousCoordination(power)`, a smooth alternative that
-weighs each bond by how coherent it is instead of counting the bonds that pass
-a threshold.
+### Continuous coordination
+
+A tiny Voronoi face can appear as atoms move and change the integer face
+count by one. Continuous coordination measures how much of the cell each
+face represents. For an ordinary cell of volume $V$ in $d$ dimensions, a
+face of measure $A_j$ at image distance $r_j$ contributes the fraction
+$f_j=A_j r_j/(2dV)$. Each periodic image counts separately, including
+images of the central particle.
+
+For $k$ faces, `ContinuousCoordination().compute(cells=cells).coord` gives one
+row per particle. The default columns are
+
+$$
+C_2=1/\sum_j f_j^2,\qquad
+C_{\log}=-\sum_j\ln(f_j)/\ln(k),\qquad
+C_{\exp}=\sum_j\exp(f_j-1/k).
+$$
+
+All three equal $k$ for equal fractions. Use `powers` to request
+$C_m=k^{2-m}/\sum_j f_j^m$ in any order, including repeated, negative
+or fractional powers. The log and exp columns follow unless disabled by
+`compute_log=False` or `compute_exp=False`. An empty power list selects
+only the enabled columns. With both flags off this gives shape `(N, 0)`.
+
+See [Voronoi cells](voronoi.md) for a working example. Radical cells use
+the actual signed pyramid volumes. Every fraction must be positive and
+finite, and the log index needs at least two faces.
 
 ### Orientational order of anisotropic particles
 
@@ -416,8 +440,7 @@ number of your lattice before anything else.
 
 **`TypeError: argument 'l': 'int' object is not an instance of 'Sequence'`.**
 Pass `l=[6]`, not `l=6`. `Steinhardt` evaluates several degrees at once, so its
-`l` is always a list. `SolidLiquid` and `ContinuousCoordination` take no `l` at
-all: they read the degree from the `qlm` table you give them.
+`l` is always a list. `SolidLiquid` reads the degree from the `qlm` table you give them.
 
 **`result.qlm(6)` is `None`.**
 You did not ask `Steinhardt` for $\ell = 6$. A table exists only for the

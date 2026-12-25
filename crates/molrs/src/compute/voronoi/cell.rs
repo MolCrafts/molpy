@@ -1,80 +1,8 @@
 //! Per-cell geometry for the radical (Laguerre) Voronoi tessellation.
 
+use crate::compute::{VORONOI_BOUNDARY, VoronoiFace};
 use crate::op::vec3::{cross, dot, norm, sub};
 use molrs::op::F;
-
-/// One bounding face of a cell: its area and the index of the neighbour cell
-/// across it. `neighbor < 0` ([`VORONOI_BOUNDARY`]) marks a residual
-/// initial-box face; a [`RadicalVoronoi`](crate::compute::RadicalVoronoi)
-/// tessellation never leaves one, because every periodic cell is bounded by
-/// real neighbours — its own images at the least.
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-pub struct VoronoiFace {
-    /// Face area (Å²).
-    pub area: F,
-    /// Index of the generator across this face (an atom/probe index), or a
-    /// negative sentinel for an unclipped initial-box face.
-    pub neighbor: i64,
-}
-
-/// Boundary sentinel for an initial-box face that was never clipped away.
-pub const VORONOI_BOUNDARY: i64 = -1;
-
-/// Result of a radical-Voronoi tessellation: one entry per generator.
-///
-/// A cell is built by *successive half-space clipping* of an initially
-/// box-sized convex polyhedron against the radical plane of each candidate
-/// neighbour — the same plane-cut semantics as voro++'s
-/// `voronoicell_base::nplane` (`src/v_cell.cpp`), with the radical (power)
-/// offset from `radius_poly` (`src/v_rad_option.h`). voro++ maintains an
-/// incremental vertex/edge structure for speed; molrs uses a direct
-/// convex-polyhedron clip (deliberate deviation, documented on
-/// [`RadicalVoronoi`](crate::compute::RadicalVoronoi)) — slower but numerically identical: the cut plane,
-/// the kept half-space, and the resulting face/area/neighbour relations match.
-///
-/// # References
-/// - Rycroft, *Chaos* **2009**, 19, 041111 (voro++ cell-by-cell algorithm).
-/// - Aurenhammer, *SIAM J. Comput.* **1987**, 16, 78 (power diagrams).
-#[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-pub struct VoronoiCells {
-    /// Cell volume per generator (Å³).
-    pub volumes: Vec<F>,
-    /// Bounding faces per generator.
-    pub faces: Vec<Vec<VoronoiFace>>,
-}
-
-impl VoronoiCells {
-    /// Sum of all cell volumes — equals the box volume for a correct periodic
-    /// tessellation (the headline invariant).
-    pub fn total_volume(&self) -> F {
-        self.volumes.iter().sum()
-    }
-
-    /// Number of generators (cells).
-    pub fn len(&self) -> usize {
-        self.volumes.len()
-    }
-
-    /// Whether the tessellation is empty.
-    pub fn is_empty(&self) -> bool {
-        self.volumes.is_empty()
-    }
-
-    /// Sorted, de-duplicated neighbour generator indices of cell `i`
-    /// (negative box sentinels dropped).
-    pub fn neighbors(&self, i: usize) -> Vec<i64> {
-        let mut v: Vec<i64> = self.faces[i]
-            .iter()
-            .map(|f| f.neighbor)
-            .filter(|&n| n >= 0)
-            .collect();
-        v.sort_unstable();
-        v.dedup();
-        v
-    }
-}
 
 /// A convex polyhedron as vertices + outward-oriented face loops (vertex
 /// indices). Built as a box, then clipped by [`Poly::clip`].
@@ -215,7 +143,7 @@ impl Poly {
     }
 
     /// Cell volume via outward-face tetrahedra from the origin (the generator,
-    /// which is interior): `V = (1/6) Σ_face Σ_fan v0·(va×vb)`.
+    /// possibly outside a radical cell): `V = (1/6) Σ_face Σ_fan v0·(va×vb)`.
     pub(crate) fn volume(&self) -> F {
         let mut v6 = 0.0;
         for (_, lp) in &self.faces {
@@ -246,6 +174,8 @@ impl Poly {
                 }
                 VoronoiFace {
                     area: 0.5 * norm(an),
+                    // an = twice the oriented area. The generator is at the origin.
+                    pyramid_volume: dot(self.verts[lp[0]], an) / 6.0,
                     neighbor: *nid,
                 }
             })

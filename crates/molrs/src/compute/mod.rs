@@ -241,7 +241,7 @@
 //! |---|---|---|
 //! | `disp` — bond *directions* | [`Steinhardt`], [`Hexatic`], [`Pmft`], [`BondOrientationalOrder`], [`LocalDescriptors`], [`LocalBondProjection`], [`EnvironmentMatch`] | `NeighborColumns::DISP` or `FULL` |
 //! | `dist_sq` — distances | [`Rdf`], [`CorrelationFunction`], [`LocalDensity`], [`PairPresence`] (each takes any `PairSource`); [`HBonds`] | `NeighborColumns::DIST_SQ` or `FULL` |
-//! | indices only — connectivity | [`Cluster`], [`AngularSeparationNeighbor`], and the pairs of a [`QlmTable`] in [`SolidLiquid`] and [`ContinuousCoordination`] | any policy, `INDICES_ONLY` included |
+//! | indices only — connectivity | [`Cluster`], [`AngularSeparationNeighbor`], and the pairs of a [`QlmTable`] in [`SolidLiquid`] | any policy, `INDICES_ONLY` included |
 //!
 //! `FULL` means *every column is present*. It never means a bidirectional pair
 //! list — pair direction is an independent property, recorded by the table's
@@ -345,7 +345,7 @@
 //! | `dynamics` | [`VanHove`] G(r, t), [`PairPresence`] and its [`Presence`] series |
 //! | `hbond` | [`HBonds`]: detection, presence series and network components |
 //! | `helix` | [`HelixGeometry`]: local windows and fitted axes of alpha-carbon segments |
-//! | `order` | the one bond-harmonic average ([`QlmTable`]) behind [`Steinhardt`], [`Hexatic`], [`SolidLiquid`], [`ContinuousCoordination`]; [`Nematic`], [`Cubatic`] |
+//! | `order` | the one bond-harmonic average ([`QlmTable`]) behind [`Steinhardt`], [`Hexatic`], [`SolidLiquid`]; Voronoi-based [`ContinuousCoordination`]; [`Nematic`], [`Cubatic`] |
 //! | `environment` | [`BondOrientationalOrder`], [`LocalDescriptors`], [`LocalBondProjection`], [`EnvironmentMatch`], angular separation |
 //! | `pmft` | one [`Pmft`] over a [`PairCoordinate`] ([`R12`], [`Xy`], [`Xyt`], [`Xyz`]) |
 //! | `cluster` | [`Cluster`]: connected components of a neighbour table, optionally merged by a partition |
@@ -391,6 +391,7 @@ mod spectroscopy;
 mod time_series;
 #[cfg(feature = "voronoi")]
 mod voronoi;
+mod voronoi_cells;
 
 // Re-exports
 pub use bat::{
@@ -454,10 +455,12 @@ pub use helix::{HelixGeometry, HelixGeometryInput, HelixGeometryResult};
 pub use kinetic::{KineticEnergy, KineticEnergyInput, KineticEnergyResult};
 pub use kmeans::{Kmeans, KmeansInput, KmeansResult};
 pub use order::{
-    ContinuousCoordination, ContinuousCoordinationInput, ContinuousCoordinationResult, Cubatic,
-    CubaticInput, CubaticResult, Hexatic, HexaticInput, HexaticResult, Nematic, NematicInput,
-    NematicResult, QlmTable, SolidLiquid, SolidLiquidInput, SolidLiquidResult, Steinhardt,
-    SteinhardtInput, SteinhardtResult,
+    ContinuousCoordination, ContinuousCoordinationInput, ContinuousCoordinationResult,
+};
+pub use order::{
+    Cubatic, CubaticInput, CubaticResult, Hexatic, HexaticInput, HexaticResult, Nematic,
+    NematicInput, NematicResult, QlmTable, SolidLiquid, SolidLiquidInput, SolidLiquidResult,
+    Steinhardt, SteinhardtInput, SteinhardtResult,
 };
 pub use percolation::{Percolation, PercolationInput, PercolationResult};
 pub use piercing::{RingPiercing, RingPiercingInput, RingPiercingResult};
@@ -522,10 +525,11 @@ pub use time_series::{Rmsf, RmsfAccumulator, RmsfFrame, RmsfResult};
 #[cfg(feature = "voronoi")]
 pub use voronoi::{
     FiniteFieldPolarizability, FiniteFieldPolarizabilityInput, LengthUnit, MolecularMoments,
-    RadicalVoronoi, RadicalVoronoiInput, VORONOI_BOUNDARY, VoronoiCells, VoronoiDomainAnalysis,
-    VoronoiDomainInput, VoronoiDomainResult, VoronoiFace, VoronoiIntegration,
-    VoronoiIntegrationInput, VoronoiVoidAnalysis, VoronoiVoidInput, VoronoiVoidResult,
+    RadicalVoronoi, RadicalVoronoiInput, VoronoiDomainAnalysis, VoronoiDomainInput,
+    VoronoiDomainResult, VoronoiIntegration, VoronoiIntegrationInput, VoronoiVoidAnalysis,
+    VoronoiVoidInput, VoronoiVoidResult,
 };
+pub use voronoi_cells::{VORONOI_BOUNDARY, VoronoiCells, VoronoiFace};
 
 // ---------------------------------------------------------------------------
 // Tests — spec neighborlist-03-compute, task 1: the column requirement helpers

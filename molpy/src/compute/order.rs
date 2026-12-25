@@ -14,13 +14,13 @@ use pyo3::prelude::*;
 use super::error::Result;
 use super::output::{ToPy, complex_array, list, py_result};
 use super::spec::described;
+use super::voronoi::PyVoronoiCells;
 use crate::core::neighborlist::PyNeighbors;
 
 /// Per-particle bond averages ``q_lm`` (or planar ``ψ_k``) of one order
 /// (``molrs::compute::QlmTable``).
 ///
-/// Read from ``SteinhardtResult.qlm(l)``; the input of ``SolidLiquid`` and
-/// ``ContinuousCoordination``.
+/// Read from ``SteinhardtResult.qlm(l)``; the input of ``SolidLiquid``.
 #[pyclass(module = "molpy.compute", name = "QlmTable", frozen)]
 pub(crate) struct PyQlmTable {
     pub(crate) inner: QlmTable,
@@ -149,7 +149,7 @@ py_result! {
     /// Continuous coordination per particle
     /// (``molrs::compute::ContinuousCoordinationResult``).
     PyContinuousCoordinationResult(ContinuousCoordinationResult) as "ContinuousCoordinationResult" {
-        l, coord
+        coord
     }
 }
 
@@ -329,9 +329,12 @@ impl PySolidLiquid {
 
 described!(PySolidLiquid, SolidLiquid);
 
-/// Continuous coordination number (``molrs::compute::ContinuousCoordination``).
+/// Continuous coordination from Voronoi facet pyramids.
 ///
-/// ``compute(qlm=, neighbors=)`` with a ``QlmTable``.
+/// Args:
+///     powers: Finite powers in output order (default [2]).
+///     compute_log: Append the logarithmic index (default True).
+///     compute_exp: Append the exponential index (default True).
 #[pyclass(module = "molpy.compute", name = "ContinuousCoordination", frozen)]
 pub(crate) struct PyContinuousCoordination {
     inner: ContinuousCoordination,
@@ -340,23 +343,27 @@ pub(crate) struct PyContinuousCoordination {
 #[pymethods]
 impl PyContinuousCoordination {
     #[new]
-    fn new(power: f64) -> Result<Self> {
+    #[pyo3(signature = (*, powers=None, compute_log=None, compute_exp=None))]
+    fn new(
+        powers: Option<Vec<f64>>,
+        compute_log: Option<bool>,
+        compute_exp: Option<bool>,
+    ) -> Result<Self> {
         Ok(Self {
-            inner: ContinuousCoordination::new(power)?,
+            inner: ContinuousCoordination::new(powers, compute_log, compute_exp)?,
         })
     }
 
-    #[pyo3(signature = (*, qlm, neighbors))]
+    /// Compute one row per cell, counting each periodic image separately.
+    #[pyo3(signature = (*, cells))]
     fn compute(
         &self,
         py: Python<'_>,
-        qlm: PyRef<'_, PyQlmTable>,
-        neighbors: PyRef<'_, PyNeighbors>,
+        cells: PyRef<'_, PyVoronoiCells>,
     ) -> Result<PyContinuousCoordinationResult> {
         let out = {
             let input = ContinuousCoordinationInput {
-                qlm: &qlm.inner,
-                neighbors: &neighbors.inner,
+                cells: &cells.inner,
             };
             py.detach(|| self.inner.compute(input))
         }?;
