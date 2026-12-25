@@ -174,7 +174,7 @@ py_result! {
 /// average, wl, wl_normalize : bool, optional
 ///     Neighbour-averaged ``q_l``; also ``w_l``; normalize ``w_l``.
 ///
-/// ``compute(neighbors=..., weights=None)`` over a half-shell self-query ``Neighbors``.
+/// ``compute(neighbors=..., weights=None)``.
 #[pyclass(module = "molpy.compute", name = "Steinhardt", frozen)]
 pub(crate) struct PySteinhardt {
     inner: Steinhardt,
@@ -203,10 +203,13 @@ impl PySteinhardt {
         Ok(Self { inner })
     }
 
-    /// Average bond harmonics over a half-shell self-query table.
+    /// Average outgoing harmonics. Particles without usable bonds get NaN.
     ///
     /// Args:
-    ///     neighbors: Pairs with displacement vectors.
+    ///     neighbors: Half-shell pairs or directed rows with displacement
+    ///         vectors. Both indices must use the same particle numbering.
+    ///         Supplied squared distances set the polar angle. Averaging
+    ///         includes every outgoing neighbor and propagates NaN.
     ///     weights: Optional 1-D float64 array in pair order. Weights must be
     ///         finite and nonnegative with positive total per particle with
     ///         usable bonds. Defaults to unit weights.
@@ -244,10 +247,11 @@ impl PyHexatic {
         })
     }
 
-    /// Average bond harmonics over a half-shell self-query table.
+    /// Average outgoing harmonics. Particles without usable bonds get NaN.
     ///
     /// Args:
-    ///     neighbors: Pairs with displacement vectors.
+    ///     neighbors: Half-shell pairs or directed rows with displacement
+    ///         vectors. Both indices must use the same particle numbering.
     ///     weights: Optional 1-D float64 array in pair order. Weights must be
     ///         finite and nonnegative with positive total per particle with
     ///         usable bonds. Defaults to unit weights.

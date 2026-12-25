@@ -80,7 +80,8 @@ impl Steinhardt {
         Ok(Self { inner })
     }
 
-    /// `{ neighbors, weights? }`.
+    /// `{ neighbors, weights? }`. Half shells credit both ends. Directed rows
+    /// use one particle numbering and credit only the query. Empty means NaN.
     pub fn compute(&self, data: &JsValue) -> Result<SteinhardtResult, JsError> {
         let data = Fields::new(data, "Steinhardt")?;
         let neighbors = data.neighbors("neighbors")?;
@@ -108,7 +109,8 @@ impl Hexatic {
         })
     }
 
-    /// `{ neighbors, weights? }`.
+    /// `{ neighbors, weights? }`. Half shells credit both ends. Directed rows
+    /// use one particle numbering and credit only the query. Empty means NaN.
     pub fn compute(&self, data: &JsValue) -> Result<HexaticResult, JsError> {
         let data = Fields::new(data, "Hexatic")?;
         let neighbors = data.neighbors("neighbors")?;
