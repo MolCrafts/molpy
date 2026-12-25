@@ -39,3 +39,7 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Optimize the core's numerical tests while keeping debug assertions and overflow checks.
+[profile.test.package."molcrafts-molrs"]
+opt-level = 2
