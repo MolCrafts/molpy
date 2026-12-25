@@ -7844,8 +7844,10 @@ class LinearFitResult:
 
 @final
 class LocalBondProjection:
-    """Projections of each bond onto ``(M, 3)`` axes, in the particle frame when
-    ``(N, 4)`` orientations are given (``molrs::compute::LocalBondProjection``)."""
+    """Project directed bonds onto finite nonzero ``(M, 3)`` axes at their supplied scale.
+    Optional ``(n_points, 4)`` quaternions ``(w, x, y, z)`` express each bond
+    ``(i, j)`` in point ``j``'s frame. Omit them for lab coordinates.
+    """
     def __init__(self) -> None: ...
     def compute(
         self,
@@ -7860,8 +7862,12 @@ class LocalBondProjection:
 
 @final
 class LocalBondProjectionResult:
-    """Bond projections onto the given axes
-    (``molrs::compute::LocalBondProjectionResult``)."""
+    """Both arrays have shape ``(n_pairs, n_axes)`` in neighbor table order.
+    ``projections`` holds signed dot products. ``normed_projections`` divides
+    them by bond length and contains NaN for zero-length bonds.
+    """
+    @property
+    def normed_projections(self) -> ArrayF: ...
     @property
     def projections(self) -> ArrayF: ...
 

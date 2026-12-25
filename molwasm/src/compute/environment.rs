@@ -25,7 +25,8 @@ output! {
 }
 
 output! {
-    /// Projections of each bond onto the reference vectors.
+    /// `projections` holds signed dot products in pair order. `normed_projections`
+    /// divides them by bond length, yielding NaN for coincident points.
     LocalBondProjectionResult => mc::LocalBondProjectionResult
 }
 
@@ -97,7 +98,7 @@ impl LocalDescriptors {
     }
 }
 
-/// Bond projections onto reference vectors, in each particle's frame.
+/// Project each directed bond onto reference vectors at their supplied scale.
 #[wasm_bindgen]
 pub struct LocalBondProjection {
     inner: mc::LocalBondProjection,
@@ -114,7 +115,8 @@ impl LocalBondProjection {
     }
 
     /// `{ neighbors, proj_vectors, orientations? }`: `proj_vectors` `M × 3`,
-    /// `orientations` `N × 4`.
+    /// finite and nonzero. Optional `(w, x, y, z)` quaternions of shape
+    /// `n_points × 4` express bond `(i, j)` in point `j`'s frame. Omit for lab axes.
     pub fn compute(&self, data: &JsValue) -> Result<LocalBondProjectionResult, JsError> {
         let data = Fields::new(data, "LocalBondProjection")?;
         let neighbors = data.neighbors("neighbors")?;
