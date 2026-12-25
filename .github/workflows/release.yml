@@ -201,7 +201,7 @@ jobs:
       with:
         targets: wasm32-unknown-emscripten
         cache: release-py-pyodide
-    - uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e
+    - uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93
       env:
         CIBW_PLATFORM: pyodide
         CIBW_BUILD: cp314-pyodide_wasm32
