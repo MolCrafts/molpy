@@ -276,6 +276,46 @@ impl Accumulate for PersistenceLengthAccumulator {
     }
 }
 
+// The forward difference amplifies one ulp in exp by roughly 1/sqrt(eps).
+// Use the same range reduction and polynomial as NumPy's high-accuracy
+// vector exp (Intel SVML __svml_exp8_ha), even on scalar targets.
+fn decay(x: f64) -> f64 {
+    use std::f64::consts::{LN_2, LOG2_E, SQRT_2};
+
+    // 2^(i/16) = hi * (1 + lo), with lo retaining the rounding error.
+    const POWERS: [(f64, f64); 16] = [
+        (1., 0.),
+        (1.0442737824274138, 8.189317638195515e-17),
+        (1.0905077326652577, -2.7939114859515733e-17),
+        (1.1387886347566916, 7.826573258636076e-17),
+        (1.189207115002721, 3.3484623336251524e-17),
+        (1.241857812073484, 3.750854201303127e-17),
+        (1.2968395546510096, 1.9572585293112036e-17),
+        (1.3542555469368927, 5.68648095791174e-17),
+        (SQRT_2, -6.835808657661922e-17),
+        (1.4768261459394993, -2.3591094770850053e-17),
+        (1.5422108254079407, 5.1548301170786783e-17),
+        (1.6104903319492543, 1.5341410053603723e-17),
+        (1.681792830507429, 4.875160526227062e-17),
+        (1.7562521603732995, 1.685487290628973e-17),
+        (1.8340080864093424, 1.790126907604513e-17),
+        (1.9152065613971474, -5.545065618639427e-17),
+    ];
+    if !(-707.0..=0.).contains(&x) {
+        return x.exp();
+    }
+    // x = k ln(2)/16 + r, 0 <= r < ln(2)/16.
+    let k = (x * (16. * LOG2_E)).floor() as i32;
+    let t = -(k as f64) / 16.;
+    let r = t.mul_add(2.3190468138462996e-17, t.mul_add(LN_2, x));
+    let (hi, lo) = POWERS[k.rem_euclid(16) as usize];
+    let p = r.mul_add(0.0014193283516881214, 0.008331512908898442);
+    let q = r.mul_add(0.0416667205488057, 0.1666666658485894);
+    let s = r.mul_add(0.5000000000059126, 0.999999999999984);
+    let poly = p.mul_add(r * r, q).mul_add(r * r, s);
+    libm::scalbn(hi.mul_add(r.mul_add(poly, lo), hi), k.div_euclid(16))
+}
+
 impl PersistenceLengthResult {
     /// Fit exp(−distance / length) by unweighted least squares over every lag.
     /// Returns the length in Å and the fitted values at the sampled distances.
@@ -288,7 +328,7 @@ impl PersistenceLengthResult {
             field: "persistence length",
             value: "no identifiable finite positive exponential fit".into(),
         };
-        let residual = |a: f64| self.distances.mapv(|x| (-x / a).exp()) - &self.correlation;
+        let residual = |a: f64| self.distances.mapv(|x| decay(-x / a)) - &self.correlation;
         let mut a: f64 = 1.;
         let mut r = residual(a);
         let mut cost = r.dot(&r);
@@ -302,20 +342,23 @@ impl PersistenceLengthResult {
             let h = f64::EPSILON.sqrt() * a.abs();
             let j = (residual(a + h) - &r) / h;
             evals += 1;
-            let curvature = j.dot(&j);
-            let gradient = j.dot(&r);
+            let curvature = j.iter().map(|v| v * v).sum::<f64>();
+            let norm = curvature.sqrt();
             if curvature == 0. || !curvature.is_finite() {
                 return Err(undefined());
             }
-            if gradient == 0. {
+            // Project onto the normalized Jacobian before solving R step = −Qᵀr.
+            // Forming Jᵀr first changes the rounding of subsequent differences.
+            let projection = j.iter().zip(&r).map(|(v, y)| (v / norm) * y).sum::<f64>();
+            if projection == 0. {
                 break;
             }
-            scale = scale.max(curvature.sqrt());
+            scale = scale.max(norm);
             let first = evals == 2;
             if first {
                 radius = 100. * scale * a;
             }
-            let free = -gradient / curvature;
+            let free = -projection / norm;
             loop {
                 if evals >= 400 {
                     return Err(undefined());
@@ -338,7 +381,7 @@ impl PersistenceLengthResult {
                 } else {
                     -1.
                 };
-                let slope = step * gradient / cost;
+                let slope = step * projection * norm / cost;
                 let predicted = -2. * slope - curvature * step * step / cost;
                 let ratio = actual / predicted;
                 if ratio <= 0.25 {
@@ -385,7 +428,7 @@ impl PersistenceLengthResult {
         {
             return Err(undefined());
         }
-        Ok((a, self.distances.mapv(|x| (-x / a).exp())))
+        Ok((a, self.distances.mapv(|x| decay(-x / a))))
     }
 }
 
@@ -393,6 +436,40 @@ impl PersistenceLengthResult {
 mod tests {
     use super::*;
     use ndarray::{Array2, array};
+
+    #[test]
+    fn decay_resolves_each_fractional_power_of_two() {
+        for i in 0..=1024 {
+            let x = -(i as f64) / 32.;
+            assert!((decay(x) - x.exp()).abs() <= f64::EPSILON * x.exp());
+        }
+    }
+
+    #[test]
+    fn shallow_decay_follows_the_projected_least_squares_steps() {
+        // An ensemble of 75% straight chains and 25% uncorrelated
+        // tangents gives 3/4 at each nonzero lag. The zero lag is constant.
+        let result = PersistenceLengthResult {
+            correlation: array![1., 0.75, 0.75, 0.75],
+            distances: array![0., 1., 2., 3.],
+            counts: array![128, 96, 64, 32],
+            spacing: 1.,
+        };
+        // All seven steps are unconstrained. Solve the three-row linearized
+        // problem by projecting the residual onto the unit tangent.
+        let residual = |a: f64| [1., 2., 3.].map(|x| decay(-x / a) - 0.75);
+        let mut a = 1.;
+        for _ in 0..7 {
+            let h = a * f64::EPSILON.sqrt();
+            let y = residual(a);
+            let z = residual(a + h);
+            let [u, v, w] = [0, 1, 2].map(|i| (z[i] - y[i]) / h);
+            let n = (u * u + v * v + w * w).sqrt();
+            a -= (u / n * y[0] + v / n * y[1] + w / n * y[2]) / n;
+        }
+        let (length, _) = result.fit().unwrap();
+        assert!((length - a).abs() <= 1e-9 * a);
+    }
 
     #[test]
     fn paths_pool_by_lag_and_keep_first_spacing() {
