@@ -250,6 +250,58 @@ so they contribute to the first bin when `r_min=0`. That bin has the full
 volume of a sphere with radius `bin_edges[1]`. For a two-dimensional system,
 pass `dimensionality=2` to use ring areas.
 
+### Shared sites and directed pairs
+
+A cross-query performs no identity exclusion. Querying a set against itself
+includes each site paired with itself and both directions of each neighbouring
+pair. For the ordinary RDF of one set, use `query_self()` or a `NeighborList`.
+A positive `r_min` removes *all* zero separations, including distinct particles
+at the same position.
+
+```python
+sites = np.array([[0., 0., 0.], [1.25, 0., 0.]])
+cell = mp.core.Box(mp.core.Cell.lengths([8.] * 3))
+query = mp.core.NeighborQuery(cell, sites, 2.)
+cross = query.query(sites)
+for pairs, expected in [(cross, [2, 0, 2, 0]), (query.query_self(), [0, 0, 1, 0])]:
+    aggregate = mp.compute.Rdf(4, 2., 0.).accumulator()
+    aggregate.push(pairs)
+    np.testing.assert_array_equal(aggregate.finish().n_r, expected)
+```
+
+### A distribution for each pair of sites
+
+To see which sites contribute to a peak, use one `SiteRdf` stream per ordered
+pair of selections. Build the search on the reference selection and pass
+the query selection to `query()` each frame. The result axes are query site,
+reference site and radial bin. Indices are local to each selection. Here the
+only query site is also the second reference site, so their shared identity
+appears at `[0, 1, 0]`.
+
+```python
+by_site = mp.compute.SiteRdf(n_bins=4, r_max=2., r_min=0.).accumulator()
+by_site.push(query.query(sites[1:]))
+resolved = by_site.finish()
+assert resolved.n_r.shape == (1, 2, 4)
+assert resolved.n_r[0, 1, 0] == 1
+np.testing.assert_array_equal(resolved.cdf[0, 0], [0, 0, 1, 1])
+```
+
+Keep each selection in the same order across frames. The stream rejects size
+changes and half-shell tables, but cannot detect a permutation. For $F$ frames,
+`n_r[i, j, k]` is the total count $C_{ijk}$ in shell $k$.
+The inclusive cumulative mean `cdf[i, j, k]` is $\sum_{h=0}^k C_{ijh}/F$,
+starting at `r_min` and excluding the upper edge of bin $k$.
+For shell volume $S_k$, `rdf[i, j, k]` is
+$C_{ijk}\bar V/(F S_k)$ with $\bar V$ equal to `volume / n_frames`.
+Each frame contributes its box volume once. There is no doubling or division
+by selection sizes. Divide `resolved.rdf` by the mean volume for number density,
+or `resolved.n_r` by the frame count for mean counts per shell.
+
+The histogram and each result tensor are dense. Each uses eight bytes per
+query site, reference site and bin combination, even for pairs that never
+meet. Choose small selections when resolving many bins.
+
 ### Coordination at bin edges
 
 `result.coordination()` sums `n_r` through each bin and divides by the total
@@ -282,6 +334,22 @@ from docs_series.structure import radial_distribution
 
 radial_distribution(argon_trajectory())
 ```
+
+## Correlating values on neighbouring particles
+
+If each particle carries a value such as a charge, you can ask how the
+product of two values varies with separation. For each radial bin,
+`mp.compute.CorrelationFunction` averages $A_i B_j$ over the directed pairs
+in that bin. The result gives the number of products in `bin_counts` and
+their mean in `correlation`. Empty bins have a mean of zero.
+
+A [self-query](neighborlist.md) excludes each particle itself and contributes
+both $A_i B_j$ and $A_j B_i$ for each pair of distinct particles. For example,
+two particles at the same position with $A=(2,1)$ and $B=(4,4)$ give two
+products in the first bin when `r_min=0`. Their mean is $(8+4)/2=6$.
+A cross-query contributes each supplied pair once, even when the query and
+reference indices match. A positive `r_min` excludes zero separation in both
+cases.
 
 ## When the curve looks wrong
 

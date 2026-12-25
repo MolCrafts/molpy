@@ -1,15 +1,16 @@
 //! Densities and pair correlations on bins and grids
 //! (`molrs::compute::density`): `CorrelationFunction`, `LocalDensity`,
 //! `GaussianDensity`, `SphereVoxelization` (one snapshot each) and
-//! `SpatialDistribution` (folded over frames), with their outputs.
+//! `LabDensity` and `SpatialDistribution` (folded over frames), with their outputs.
 
 use crate::array::{ArrayArg1, ArrayArg2};
 use molrs::compute::{
-    Compute, CorrelationFunction, CorrelationFunctionInput, CorrelationFunctionResult,
-    GaussianDensity, GaussianDensityInput, GaussianDensityResult, LocalDensity, LocalDensityInput,
-    LocalDensityResult, MassDensity, MassDensityInput, MassDensityResult, SpatialDistribution,
+    Accumulate, Compute, CorrelationFunction, CorrelationFunctionInput, CorrelationFunctionResult,
+    GaussianDensity, GaussianDensityInput, GaussianDensityResult, LabDensity,
+    LabDensityAccumulator, LabDensityResult, LocalDensity, LocalDensityInput, LocalDensityResult,
+    MassDensity, MassDensityInput, MassDensityResult, SpatialDistribution,
     SpatialDistributionFrame, SpatialDistributionResult, SphereVoxelization,
-    SphereVoxelizationInput, SphereVoxelizationResult,
+    SphereVoxelizationInput, SphereVoxelizationResult, Stream,
 };
 
 use pyo3::prelude::*;
@@ -72,14 +73,15 @@ py_result! {
 /// Radial correlation of two per-point value arrays over a pair source
 /// (``molrs::compute::CorrelationFunction``).
 ///
-/// Parameters
-/// ----------
-/// n_bins : int
-/// r_max, r_min : float
+/// Each bin reports the mean of ``values_a[i] * values_b[j]`` over directed
+/// pairs, or zero if empty. A self-query counts both directions for distinct
+/// particles. A cross-query counts each supplied pair once, even if the
+/// indices match. Coincident points contribute when ``r_min=0``.
 ///
-/// ``compute(pairs=, values_a=, values_b=)``: ``pairs`` is a ``Neighbors`` or
-/// a ``NeighborList``; ``values_a`` / ``values_b`` are per query / reference
-/// point.
+/// Args:
+///     n_bins: Number of radial bins.
+///     r_max: Exclusive upper distance in Å.
+///     r_min: Inclusive lower distance in Å.
 #[pyclass(module = "molpy.compute", name = "CorrelationFunction", frozen)]
 pub(crate) struct PyCorrelationFunction {
     inner: CorrelationFunction,
@@ -94,6 +96,12 @@ impl PyCorrelationFunction {
         })
     }
 
+    /// Average products over a built ``NeighborList`` or a ``Neighbors`` table.
+    ///
+    /// Args:
+    ///     pairs: Pair source with squared distances.
+    ///     values_a: One real value per query point.
+    ///     values_b: One real value per reference point.
     #[pyo3(signature = (*, pairs, values_a, values_b))]
     fn compute(
         &self,
@@ -343,6 +351,79 @@ impl PySpatialDistribution {
 described!(PySpatialDistribution, SpatialDistribution);
 
 py_result! {
+    /// Integer visit counts and mean number density in Å⁻³ on the fixed grid.
+    PyLabDensityResult(LabDensityResult) as "LabDensityResult" {
+        counts, density, grid, voxel_volume, n_frames,
+    }
+}
+
+/// Unsmeared laboratory-frame number density in Å⁻³.
+///
+/// Args:
+///     grid: Nonperiodic Cartesian grid with positive diagonal voxel widths.
+#[pyclass(module = "molpy.compute", name = "LabDensity", frozen)]
+pub(crate) struct PyLabDensity {
+    inner: LabDensity,
+}
+
+#[pymethods]
+impl PyLabDensity {
+    #[new]
+    fn new(grid: &PyRegularGrid) -> Result<Self> {
+        Ok(Self {
+            inner: LabDensity::new(grid.inner.clone())?,
+        })
+    }
+
+    /// Average over frames, including empty selections.
+    ///
+    /// Args:
+    ///     positions: One finite (N, 3) array in Å per frame. N may vary.
+    #[pyo3(signature = (*, positions))]
+    fn compute(
+        &self,
+        py: Python<'_>,
+        positions: Vec<ArrayArg2<'_, f64>>,
+    ) -> Result<PyLabDensityResult> {
+        let frames: Vec<_> = positions.iter().map(|frame| frame.as_array()).collect();
+        Ok(py.detach(|| self.inner.compute(&frames))?.into())
+    }
+
+    /// Start an independent histogram on this grid.
+    fn accumulator(&self, py: Python<'_>) -> PyLabDensityAccumulator {
+        PyLabDensityAccumulator {
+            inner: py.detach(|| self.inner.accumulator()),
+        }
+    }
+}
+
+described!(PyLabDensity, LabDensity);
+
+/// Streaming histogram returned by LabDensity.accumulator().
+#[pyclass(module = "molpy.compute", name = "LabDensityAccumulator")]
+pub(crate) struct PyLabDensityAccumulator {
+    inner: LabDensityAccumulator,
+}
+
+#[pymethods]
+impl PyLabDensityAccumulator {
+    /// Add a frame. Invalid input leaves the histogram unchanged.
+    ///
+    /// Args:
+    ///     positions: Finite (N, 3) positions in Å, possibly empty.
+    fn push(&mut self, py: Python<'_>, positions: ArrayArg2<'_, f64>) -> Result<()> {
+        let points = positions.as_array();
+        py.detach(|| self.inner.push(points))?;
+        Ok(())
+    }
+
+    /// Return a snapshot after at least one frame, keeping the stream open.
+    fn finish(&self, py: Python<'_>) -> Result<PyLabDensityResult> {
+        Ok(py.detach(|| self.inner.finish())?.into())
+    }
+}
+
+py_result! {
     /// A series of bulk densities in g/cm³.
     PyMassDensityResult(MassDensityResult) as "MassDensityResult" { density }
 }
@@ -398,6 +479,9 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyLocalDensity>()?;
     m.add_class::<PyGaussianDensity>()?;
     m.add_class::<PySphereVoxelization>()?;
+    m.add_class::<PyLabDensity>()?;
+    m.add_class::<PyLabDensityAccumulator>()?;
+    m.add_class::<PyLabDensityResult>()?;
     m.add_class::<PySpatialDistribution>()?;
     Ok(())
 }

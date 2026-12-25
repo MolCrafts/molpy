@@ -1,6 +1,6 @@
 """molpy.compute.Compute is a runtime_checkable Protocol every batch compute
-class satisfies; mp.compute.Stream the one every stream (Msd, Vacf, Rdf,
-ContactSurvival, EnergyDrift, Unwrap) satisfies."""
+class satisfies; mp.compute.Stream the one every stream (Msd, ElapsedMsd, Rmsf, Vacf, Rdf,
+SiteRdf, ContactSurvival, EnergyDrift, LabDensity, Unwrap) satisfies."""
 
 from __future__ import annotations
 
@@ -43,8 +43,18 @@ class TestComputeProtocol:
 
     def test_every_compute_class_satisfies_its_protocol(self) -> None:
         computes, streams = _compute_classes(), _stream_classes()
-        stream_only = {"Msd", "Vacf", "Rdf", "EnergyDrift", "ContactSurvival"}
-        assert set(streams) == stream_only | {"Unwrap"}
+        stream_only = {
+            "Msd",
+            "ElapsedMsd",
+            "Rmsf",
+            "Vacf",
+            "Rdf",
+            "SiteRdf",
+            "EnergyDrift",
+            "ContactSurvival",
+        }
+        batch_and_stream = {"LabDensity", "Unwrap"}
+        assert set(streams) == stream_only | batch_and_stream
         assert set(computes) == {spec.name for spec in ComputeSpec.all()} - stream_only
         assert not [
             name for name, cls in computes.items() if not issubclass(cls, Compute)
@@ -52,9 +62,9 @@ class TestComputeProtocol:
         assert not [
             name for name, cls in streams.items() if not issubclass(cls, Stream)
         ]
-        assert {name for name, cls in streams.items() if issubclass(cls, Compute)} == {
-            "Unwrap"
-        }
+        assert {
+            name for name, cls in streams.items() if issubclass(cls, Compute)
+        } == batch_and_stream
 
     def test_an_instance_satisfies_the_protocol(self) -> None:
         assert isinstance(mp.compute.Correlator("product", 4), Compute)

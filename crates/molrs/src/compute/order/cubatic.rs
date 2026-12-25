@@ -1,50 +1,26 @@
-//! Cubatic order parameter via simulated annealing.
+//! Cubatic order of complete orientation frames.
 
-use rand::RngExt;
-use rand::SeedableRng;
+mod tensor;
+
+use std::f64::consts::{FRAC_PI_4, FRAC_PI_8};
+
+use molrs::op::{
+    F, Mat3, Quat, Vec3, direction, quat_mul, quat_to_matrix, unit_vector_from_uniform,
+};
+use ndarray::{Array4, ArrayView2};
 use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
 
-use molrs::op::{F, Mat3, Vec3, axis_angle, unit_vector_from_uniform};
-use ndarray::ArrayView2;
+use crate::compute::{Compute, ComputeError, require_quaternions};
+use tensor::Tensor;
 
-use crate::compute::{Compute, ComputeError, require_directions};
-
-/// The lab frame: the starting basis of chain 0.
-const LAB: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-
-/// Cubatic calculator.
+/// Cubatic order of scalar-first quaternions, following
+/// [freud's fourth-rank definition](https://github.com/glotzerlab/freud/blob/v3.6.1/freud/order/Cubatic.cc).
 ///
-/// Mirrors `freud.order.Cubatic`
-/// ([source](https://github.com/glotzerlab/freud/blob/main/freud/order/Cubatic.cc)).
-///
-/// Configuration: the annealing schedule — seed, initial temperature,
-/// cooling rate, the temperature below which a chain stops, steps and
-/// chains, every one validated where it is set. Data: one snapshot's
-/// directors (`N × 3`, each normalised here; a zero director is an error).
-///
-/// Finds the cubic-symmetric global orientation `q*` that maximises the
-/// 4-th rank cubatic order parameter
-///
-/// ```text
-///   P_4(q*) = ⟨ Σ_{a,b,c,d} M_{abcd}(q*) · û_{i,a} û_{i,b} û_{i,c} û_{i,d} ⟩_i
-/// ```
-///
-/// where `M` is the symmetric 4-th rank cubic invariant tensor at
-/// orientation `q*`. The optimisation is a basic simulated annealing
-/// with deterministic RNG seeding.
-///
-/// For tractability the implementation uses the **reduced scalar form**
-/// commonly used in soft-matter literature: project each director onto
-/// the rotated cubic axes `{e_x, e_y, e_z}` and compute
-///
-/// ```text
-///   P_4 = ⟨ (û · e_x)^4 + (û · e_y)^4 + (û · e_z)^4 ⟩ − 3/5
-/// ```
-///
-/// which is `0` for an isotropic ensemble and `> 0` for cubic alignment.
-///
-/// The output is `(order, director_basis)` where `director_basis` is the
-/// 3 × 3 rotation matrix sending the lab frame to the optimal cubic frame.
+/// Each frame contributes H = twice the sum of the three axes' fourth
+/// tensor powers minus the isotropic part. For G = mean H, fit a frame
+/// maximising S(q) = 1 − ‖G − H(q)‖² / ‖H(q)‖² using Frobenius norms.
+/// Each seeded chain refines its best sample by plane rotations.
 #[derive(Debug, Clone, Copy)]
 pub struct Cubatic {
     seed: u64,
@@ -60,8 +36,8 @@ pub struct Cubatic {
 /// The data a [`Cubatic`] analyses.
 #[derive(Debug, Clone, Copy)]
 pub struct CubaticInput<'a> {
-    /// One snapshot's directors, `N × 3` (any non-zero length).
-    pub directors: ArrayView2<'a, F>,
+    /// One snapshot's scalar-first quaternions, `N × 4` (any non-zero length).
+    pub orientations: ArrayView2<'a, F>,
 }
 
 impl Default for Cubatic {
@@ -99,7 +75,7 @@ impl Cubatic {
         Ok(self)
     }
 
-    /// Multiplicative cooling rate per annealing step (default 0.95).
+    /// Multiplicative cooling rate per accepted proposal (default 0.95).
     ///
     /// # Errors
     /// [`ComputeError::OutOfRange`] unless `0 < r < 1`: a rate of 1 never
@@ -124,7 +100,7 @@ impl Cubatic {
         Ok(self)
     }
 
-    /// Annealing steps per chain (default 500).
+    /// Maximum annealing proposals per chain (default 500).
     ///
     /// # Errors
     /// [`ComputeError::OutOfRange`] for 0.
@@ -142,34 +118,58 @@ impl Cubatic {
         Ok(self)
     }
 
-    /// One chain of the annealing from `basis`; its best `(score, basis)`.
-    fn anneal(
-        &self,
-        mut basis: Mat3,
-        units: &[Vec3],
-        rng: &mut StdRng,
-    ) -> Result<(F, Mat3), ComputeError> {
-        let mut score = cubatic_score(&basis, units);
-        let mut best = (score, basis);
+    fn fit(&self, score: &impl Fn(Quat) -> F, chain: usize) -> (F, Quat) {
+        let mut rng = StdRng::seed_from_u64(self.seed.wrapping_add(chain as u64));
+        let mut q = rotation(unit_vector_from_uniform(rng.random()), rng.random());
+        let mut value = score(q);
+        let mut best = (value, q);
         let mut temp = self.initial_temp;
         for _ in 0..self.n_steps {
-            let trial = perturb_basis(&basis, temp, rng)?;
-            let s = cubatic_score(&trial, units);
-            let d = s - score;
-            if d > 0.0 || rng.random::<F>() < (d / temp).exp() {
-                basis = trial;
-                score = s;
-                if score > best.0 {
-                    best = (score, basis);
+            if temp <= self.min_temp {
+                break;
+            }
+            let step = rotation(
+                unit_vector_from_uniform(rng.random()),
+                0.1 * rng.random::<F>(),
+            );
+            let trial = quat_mul(step, q);
+            let next = score(trial);
+            if next > value || rng.random::<F>() < ((next - value) / temp).exp() {
+                (value, q) = (next, trial);
+                temp *= self.cooling_rate;
+                if value > best.0 {
+                    best = (value, q);
                 }
             }
-            temp *= self.cooling_rate;
-            if temp < self.min_temp {
+        }
+
+        // Right multiplication mixes two columns. Their quartic sum has
+        // period π/2, hence only A + B cos(4θ) + C sin(4θ) can remain.
+        for _ in 0..32 {
+            let before = best.0;
+            for axis in [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]] {
+                let (value, q) = best;
+                let turn = |angle| quat_mul(q, rotation(axis, angle));
+                let opposite = score(turn(FRAC_PI_4));
+                let b = (value - opposite) * 0.5;
+                let c = score(turn(FRAC_PI_8)) - (value + opposite) * 0.5;
+                let trial = turn(c.atan2(b) * 0.25);
+                let next = score(trial);
+                if next > value {
+                    best = (next, trial);
+                }
+            }
+            if best.0 - before <= F::EPSILON {
                 break;
             }
         }
-        Ok(best)
+        best
     }
+}
+
+fn rotation([x, y, z]: Vec3, angle: F) -> Quat {
+    let (s, c) = (0.5 * angle).sin_cos();
+    [c, s * x, s * y, s * z]
 }
 
 impl Compute for Cubatic {
@@ -177,39 +177,27 @@ impl Compute for Cubatic {
     type Output = CubaticResult;
 
     /// # Errors
-    /// [`ComputeError::EmptyInput`] for no directors;
-    /// [`ComputeError::DimensionMismatch`] when they are not `N × 3`;
-    /// [`ComputeError::NonFinite`] / [`ComputeError::OutOfRange`] for a
-    /// non-finite or zero director.
+    /// Rejects empty inputs, shapes other than N × 4, zero quaternions
+    /// and non-finite components.
     fn compute(&self, input: CubaticInput<'_>) -> Result<CubaticResult, ComputeError> {
-        let units = require_directions(input.directors, "directors")?;
-        if units.is_empty() {
+        let frames = require_quaternions(input.orientations, "orientations")?;
+        if frames.is_empty() {
             return Err(ComputeError::EmptyInput);
         }
-
-        let mut global_best = (cubatic_score(&LAB, &units), LAB);
-
-        // Each chain starts from a different randomly-rotated basis and
-        // runs the same cooling schedule. Best of all chains wins —
-        // robust against single-chain trapping in local maxima.
-        for chain in 0..self.n_chains {
-            // Per-chain RNG seeded deterministically from (self.seed, chain).
-            let mut rng = StdRng::seed_from_u64(self.seed.wrapping_add(chain as u64));
-            // The lab frame on chain 0, randomly rotated copies on the others.
-            let start = if chain == 0 {
-                LAB
-            } else {
-                perturb_basis(&LAB, std::f64::consts::PI, &mut rng)?
-            };
-            let best = self.anneal(start, &units, &mut rng)?;
-            if best.0 > global_best.0 {
-                global_best = best;
-            }
-        }
-
+        let global = Tensor::mean(&frames);
+        let score = global.objective();
+        let (_, q) = (0..self.n_chains)
+            .map(|chain| self.fit(&score, chain))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .expect("at least one chain");
+        let orientation = direction(q).expect("product of unit rotations");
         Ok(CubaticResult {
-            order: global_best.0,
-            director_basis: global_best.1,
+            order: score(orientation),
+            orientation,
+            director_basis: quat_to_matrix(orientation),
+            global_tensor: global.expanded(),
+            cubatic_tensor: Tensor::mean(&[orientation]).expanded(),
+            particle_order: frames.into_iter().map(score).collect(),
         })
     }
 }
@@ -238,55 +226,22 @@ fn at_least_one(field: &'static str, n: usize) -> Result<usize, ComputeError> {
     }
 }
 
-/// `P_4 = ⟨ (û · e_x)^4 + (û · e_y)^4 + (û · e_z)^4 ⟩ − 3/5`.
-///
-/// Equals `0` for an isotropic director distribution and `+1` when every
-/// director points along a single cubic axis.
-fn cubatic_score(basis: &Mat3, units: &[Vec3]) -> F {
-    let mut acc: F = 0.0;
-    for u in units {
-        for ax in basis {
-            let d = ax[0] * u[0] + ax[1] * u[1] + ax[2] * u[2];
-            let d2 = d * d;
-            acc += d2 * d2;
-        }
-    }
-    acc / units.len() as F - 0.6
-}
-
-/// Apply a random rotation to `basis`: an axis uniform on the unit sphere
-/// ([`unit_vector_from_uniform`]) and an angle drawn from `[0, temp]`
-/// ([`axis_angle`]). The output basis is orthonormal up to floating point.
-fn perturb_basis(basis: &Mat3, temp: F, rng: &mut StdRng) -> Result<Mat3, ComputeError> {
-    let theta = rng.random::<F>() * temp;
-    let u_azimuth = rng.random::<F>();
-    let u_height = rng.random::<F>();
-    let axis = unit_vector_from_uniform([u_height, u_azimuth]);
-    let r_mat = axis_angle(axis, theta).ok_or_else(|| ComputeError::OutOfRange {
-        field: "Cubatic rotation axis",
-        value: format!("{axis:?} is not a direction"),
-    })?;
-    // basis' = R · basis (rotate every cubic axis as a column).
-    let mut out = [[0.0_f64; 3]; 3];
-    for (row, out_row) in out.iter_mut().enumerate() {
-        for (col, v) in out_row.iter_mut().enumerate() {
-            *v = r_mat[row][0] * basis[0][col]
-                + r_mat[row][1] * basis[1][col]
-                + r_mat[row][2] * basis[2][col];
-        }
-    }
-    Ok(out)
-}
-
 /// One snapshot's cubatic order parameter.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct CubaticResult {
-    /// The best `P_4` found.
+    /// Fitted score S(q).
     pub order: F,
-    /// Rotation matrix from the lab frame into the optimal cubic frame
-    /// (columns are the cubic axes).
-    pub director_basis: [[F; 3]; 3],
+    /// Scalar-first unit quaternion of the fitted frame.
+    pub orientation: Quat,
+    /// Columns are the fitted axes in the lab frame.
+    pub director_basis: Mat3,
+    /// Mean fourth-rank tensor G.
+    pub global_tensor: Array4<F>,
+    /// Fourth-rank tensor H(q) of the fitted frame.
+    pub cubatic_tensor: Array4<F>,
+    /// S evaluated at each particle's own orientation against G.
+    pub particle_order: Vec<F>,
 }
 
 crate::compute::spec::compute_spec! {
@@ -300,98 +255,107 @@ crate::compute::spec::compute_spec! {
         n_chains: Int = Cubatic::new().n_chains => s.n_chains;
     }
     inputs {
-        directors: Vectors;
+        orientations: Quaternions;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::Array2;
 
-    fn cubatic(c: Cubatic, dirs: &[[F; 3]]) -> Result<CubaticResult, ComputeError> {
-        let directors = Array2::from_shape_fn((dirs.len(), 3), |(i, k)| dirs[i][k]);
-        c.compute(CubaticInput {
-            directors: directors.view(),
+    const ID: Quat = [1., 0., 0., 0.];
+
+    fn cubatic(q: &[Quat]) -> Result<CubaticResult, ComputeError> {
+        Cubatic::new().with_seed(7).compute(CubaticInput {
+            orientations: ArrayView2::from_shape((q.len(), 4), q.as_flattened()).unwrap(),
         })
     }
 
     #[test]
-    fn perfectly_cubic_alignment_high_order() {
-        // 6 directors along ±x, ±y, ±z. Each is aligned with one of the
-        // cubic axes, so the lab frame already maximises the score:
-        //   P_4 = ⟨1 + 0 + 0⟩ − 3/5 = 1 − 0.6 = 0.4
-        let dirs = vec![
-            [1.0_f64, 0.0, 0.0],
-            [-1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, -1.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [0.0, 0.0, -1.0],
-        ];
-        let r = &cubatic(
-            Cubatic::new().with_seed(1).with_n_steps(200).unwrap(),
-            &dirs,
-        )
+    fn equivalent_frames_have_unit_order() {
+        let r = cubatic(&[
+            ID,
+            [-1., 0., 0., 0.],
+            [0.5; 4],
+            [F::MAX, 0., 0., 0.],
+            [F::MIN_POSITIVE, 0., 0., 0.],
+        ])
         .unwrap();
+        assert!((r.order - 1.).abs() < 1e-12);
+        assert!(r.order <= 1.);
+        assert!(r.particle_order.iter().all(|&s| s <= 1.));
+        assert!(r.particle_order.iter().all(|s| (s - 1.).abs() < 1e-12));
+        assert!((r.global_tensor[[0, 0, 0, 0]] - 0.8).abs() < 1e-12);
+        assert_eq!(r.global_tensor[[0, 0, 1, 1]], -0.4);
+    }
+
+    #[test]
+    fn fitted_frame_recovers_a_rotated_cube() {
+        use molrs::op::{det3, quat_conj};
+
+        let q = [1., 2., 3., 4.];
+        let fit = cubatic(&[q, quat_mul(q, [0.5; 4])]).unwrap();
+        let relative = quat_to_matrix(quat_mul(quat_conj(q), fit.orientation));
+        // The 24 proper cubic rotations are signed permutations with det +1.
+        let symmetry = relative.map(|row| row.map(F::round));
+        assert_eq!(det3(&symmetry), 1.);
+        for (row, expected) in relative.into_iter().zip(symmetry) {
+            assert_eq!(expected.map(F::abs).iter().sum::<F>(), 1.);
+            for (value, target) in row.into_iter().zip(expected) {
+                assert!((value - target).abs() < 1e-7);
+            }
+        }
+    }
+
+    #[test]
+    fn twist_about_common_axis() {
+        let twist = rotation([0., 0., 1.], 30_f64.to_radians());
+        let r = cubatic(&[ID, twist]).unwrap();
+        assert!((r.global_tensor[[0, 0, 0, 0]] - 17. / 40.).abs() < 1e-12);
         assert!(
-            (r.order - 0.4).abs() < 1e-9,
-            "cubic-aligned set: P_4 = {} (expected 0.4)",
-            r.order
+            r.particle_order
+                .iter()
+                .all(|s| (s - 11. / 16.).abs() < 1e-12)
         );
+        assert!((r.order - 43. / 48.).abs() < 1e-12);
+        // The fitted axes bisect the twist, so H_xxxx = 4/5 - sin²(30°).
+        assert!((r.cubatic_tensor[[0, 0, 0, 0]] - 11. / 20.).abs() < 1e-7);
+        assert_eq!(r.orientation, cubatic(&[ID, twist]).unwrap().orientation);
+
+        let q = [0.1, 0.2, 0.3, 0.4];
+        let rotated = cubatic(&[q, quat_mul(q, twist)]).unwrap();
+        assert!((rotated.order - r.order).abs() < 1e-12);
+        for t in [&rotated.global_tensor, &rotated.cubatic_tensor] {
+            for ((i, j, k, l), &v) in t.indexed_iter() {
+                assert_eq!(v, t[[l, k, i, j]]);
+                assert!((0..3).map(|a| t[[a, a, k, l]]).sum::<F>().abs() < 1e-12);
+            }
+        }
     }
 
     #[test]
-    fn body_diagonal_set_below_perfect_cubic() {
-        // 8 directors along the cubic body diagonals (±1, ±1, ±1)/√3.
-        // The body-diagonal ensemble is less cubically aligned than the
-        // perfect ±axis set, so the best achievable P_4 must be strictly
-        // below 0.4 (the perfect-axis value), bounded by the 8-corner
-        // geometry.
-        let s = 1.0_f64 / 3.0_f64.sqrt();
-        let dirs = vec![
-            [s, s, s],
-            [s, s, -s],
-            [s, -s, s],
-            [-s, s, s],
-            [s, -s, -s],
-            [-s, s, -s],
-            [-s, -s, s],
-            [-s, -s, -s],
-        ];
-        let r = &cubatic(
-            Cubatic::new().with_seed(2).with_n_steps(300).unwrap(),
-            &dirs,
-        )
-        .unwrap();
-        // P_4 must be in (-0.6, 0.4) — definitely below the perfect-axis
-        // value (the SA gives ≈ 0.13 for this configuration).
-        assert!(
-            r.order < 0.4 && r.order > -0.6,
-            "body-diagonal set order {} out of physical range",
-            r.order
-        );
+    fn particle_scores_follow_input_rows() {
+        let twist = rotation([0., 0., 1.], 30_f64.to_radians());
+        let r = cubatic(&[twist, ID, ID]).unwrap();
+        // Squared distances from the mean scale as (2/3)² and (1/3)²
+        // of the pair distance, whose normalized square is 5/4.
+        assert_eq!(r.particle_order.len(), 3);
+        for (score, expected) in r.particle_order.iter().zip([4. / 9., 31. / 36., 31. / 36.]) {
+            assert!((score - expected).abs() < 1e-12);
+        }
     }
 
     #[test]
-    fn deterministic_seed() {
-        let dirs = vec![[1.0_f64, 0.0, 0.0], [0.5, 0.5, 0.0]];
-        let a = &cubatic(Cubatic::new().with_seed(7), &dirs).unwrap();
-        let b = &cubatic(Cubatic::new().with_seed(7), &dirs).unwrap();
-        assert_eq!(a.order, b.order);
-    }
-
-    #[test]
-    fn empty_directors_error() {
-        let err = cubatic(Cubatic::new(), &[]).unwrap_err();
-        assert!(matches!(err, ComputeError::EmptyInput));
-    }
-
-    /// A zero director used to be dropped silently; it has no direction.
-    #[test]
-    fn zero_director_is_out_of_range() {
-        let err = cubatic(Cubatic::new(), &[[1.0, 0.0, 0.0], [0.0, 0.0, 0.0]]).unwrap_err();
-        assert!(matches!(err, ComputeError::OutOfRange { .. }));
+    fn invalid_frames_are_refused() {
+        assert!(matches!(cubatic(&[]), Err(ComputeError::EmptyInput)));
+        assert!(matches!(
+            cubatic(&[ID, [0.; 4]]),
+            Err(ComputeError::OutOfRange { .. })
+        ));
+        assert!(matches!(
+            cubatic(&[[F::NAN; 4]]),
+            Err(ComputeError::NonFinite { .. })
+        ));
     }
 
     /// `with_n_chains(0)` used to become 1 silently; every schedule constant

@@ -386,9 +386,37 @@ pub fn superpose(
         g_x += w * dot(*xi, *xi);
     }
 
+    let (rotation, rho, freedom, singular_values) = horn_fit(&s, g_p, g_x, gap_tol);
+    let linear = Rigid {
+        rotation,
+        translation: [0.0; 3],
+    };
+    let mut residual: F = 0.0;
+    for ((pi, xi), &w) in p.iter().zip(&x).zip(&w_kept) {
+        let e = sub(transform_point(&linear, *pi), *xi);
+        residual += w * dot(e, e);
+    }
+    let rc = transform_point(&linear, c_r);
+
+    Ok(Superposition {
+        rigid: Rigid {
+            rotation,
+            translation: sub(c_y, rc),
+        },
+        rmsd: (residual / total).sqrt(),
+        rho,
+        singular_values,
+        center: c_y,
+        freedom,
+    })
+}
+
+/// Proper rotation, gap, freedom and singular values from the centred
+/// cross-covariance and the two sums of squared centred lengths.
+pub(crate) fn horn_fit(s: &Mat3, g_p: F, g_x: F, gap_tol: F) -> (Mat3, F, Freedom, Vec3) {
     // The four ordered Horn eigenvalues also give the three singular
     // values. Avoid squaring the condition number in a second solve of SᵀS.
-    let (lambda, vecs) = eigh_sym_4x4(&horn_matrix(&s));
+    let (lambda, vecs) = eigh_sym_4x4(&horn_matrix(s));
     let singular_values = std::array::from_fn(|j| (0.5 * lambda[0] + 0.5 * lambda[j + 1]).abs());
     let sigma1 = singular_values[0];
 
@@ -420,28 +448,7 @@ pub fn superpose(
         (rotation, rho, freedom)
     };
 
-    let linear = Rigid {
-        rotation,
-        translation: [0.0; 3],
-    };
-    let mut residual: F = 0.0;
-    for ((pi, xi), &w) in p.iter().zip(&x).zip(&w_kept) {
-        let e = sub(transform_point(&linear, *pi), *xi);
-        residual += w * dot(e, e);
-    }
-    let rc = transform_point(&linear, c_r);
-
-    Ok(Superposition {
-        rigid: Rigid {
-            rotation,
-            translation: sub(c_y, rc),
-        },
-        rmsd: (residual / total).sqrt(),
-        rho,
-        singular_values,
-        center: c_y,
-        freedom,
-    })
+    (rotation, rho, freedom, singular_values)
 }
 
 /// Horn's symmetric key matrix `N(S)` for `S = Σ w p xᵀ` (Horn 1987, §4).

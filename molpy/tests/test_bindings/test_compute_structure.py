@@ -95,6 +95,27 @@ class TestDensity:
         assert out.correlation.shape == (5,)
         assert out.bin_counts.dtype == np.uint64
 
+    def test_correlation_at_zero_distance(self, box):
+        points = np.array([[0.0, 0, 0], [0, 0, 0], [1.25, 0, 0]])
+        search = mp.core.NeighborList(2.0)
+        search.build(points, box)
+        cf = mp.compute.CorrelationFunction(4, 2.0, 0.0)
+        for source in (search, search.neighbors(disp=False)):
+            out = cf.compute(
+                pairs=source,
+                values_a=np.array([2.0, 1.0, 4.0]),
+                values_b=np.array([4.0, 4.0, 5.0]),
+            )
+            np.testing.assert_array_equal(out.bin_counts, [2, 0, 4, 0])
+            np.testing.assert_array_equal(out.correlation, [6, 0, 11.75, 0])
+
+        cross = mp.core.NeighborQuery(box, points[1:], 2.0).query(points[:1])
+        out = cf.compute(
+            pairs=cross, values_a=np.array([2.0]), values_b=np.array([3.0, 5.0])
+        )
+        np.testing.assert_array_equal(out.bin_counts, [1, 0, 1, 0])
+        np.testing.assert_array_equal(out.correlation, [6, 0, 10, 0])
+
     def test_local_density(self, points, table):
         out = mc.LocalDensity(2.0).compute(pairs=table)
         assert out.density.shape == (len(points),)
@@ -180,6 +201,37 @@ class TestDiffraction:
         out = mc.StaticStructureFactorDebye([1.0, 2.0]).compute(positions=points)
         assert out.sk.shape == (2,)
         assert out.n_particles == len(points)
+
+    def test_debye_minimum_images(self):
+        positions = np.array([[-3.5, 0.0, 0.0], [3.5, 0.0, 0.0]])[::-1]
+        debye = mp.compute.StaticStructureFactorDebye([0, 1], sinc_tolerance=0)
+        raw = debye.compute(positions=positions).sk
+        assert raw[0] == 2
+        assert raw[1] == pytest.approx(1 + np.sin(7) / 7, rel=1e-10)
+        free = mp.Box.cube(8, pbc=[False] * 3)
+        np.testing.assert_array_equal(
+            debye.compute(positions=positions, simbox=free).sk, raw
+        )
+        wrapped = debye.compute(positions=positions, simbox=mp.Box.cube(8)).sk
+        assert wrapped[0] == 2
+        assert wrapped[1] == pytest.approx(1 + np.sin(1), rel=1e-10)
+        with pytest.raises(TypeError):
+            debye.compute(positions=positions, simbox=8)
+
+    def test_scattering_requires_particles(self, box):
+        for estimator in (
+            mp.compute.StaticStructureFactorDebye([0]),
+            mp.compute.StaticStructureFactorDirect(k_vecs=[[0, 0, 0]]),
+            mp.compute.StaticStructureFactorDirect(k_max=0.5, n_bins=1),
+        ):
+            with pytest.raises(ValueError, match="empty input"):
+                estimator.compute(positions=np.empty((0, 3)), simbox=box)
+            with pytest.raises(ValueError, match="bad shape"):
+                estimator.compute(positions=np.empty((0, 2)), simbox=box)
+
+    def test_direct_origin(self, box, points):
+        iso = mp.compute.StaticStructureFactorDirect(k_max=0.5, n_bins=1)
+        assert iso.compute(positions=points, simbox=box).sk[0] == len(points)
 
     def test_direct_on_explicit_and_isotropic_k(self, box, points):
         explicit = mc.StaticStructureFactorDirect(k_vecs=[[1.0, 0.0, 0.0]])

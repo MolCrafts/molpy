@@ -64,18 +64,19 @@ impl PyLocalDescriptorsResult {
 }
 
 py_result! {
-    /// The bond-orientation histogram on the sphere
-    /// (``molrs::compute::BondOrientationalOrderResult``).
+    /// Bond counts and density (``bond_order``, bonds per steradian) on a
+    /// ``(polar theta, azimuth phi)`` grid (``molrs::compute::BondOrientationalOrderResult``).
     PyBondOrientationalOrderResult(BondOrientationalOrderResult) as "BondOrientationalOrderResult" {
         bond_order, raw_counts, theta_edges, phi_edges
     }
 }
 
 py_result! {
-    /// Bond projections onto the given axes
-    /// (``molrs::compute::LocalBondProjectionResult``).
+    /// Both arrays have shape ``(n_pairs, n_axes)`` in neighbor table order.
+    /// ``projections`` holds signed dot products. ``normed_projections`` divides
+    /// them by bond length and contains NaN for zero-length bonds.
     PyLocalBondProjectionResult(LocalBondProjectionResult) as "LocalBondProjectionResult" {
-        projections
+        projections, normed_projections
     }
 }
 
@@ -167,8 +168,9 @@ impl PyLocalDescriptors {
 
 described!(PyLocalDescriptors, LocalDescriptors);
 
-/// Projections of each bond onto ``(M, 3)`` axes, in the particle frame when
-/// ``(N, 4)`` orientations are given (``molrs::compute::LocalBondProjection``).
+/// Project directed bonds onto finite nonzero ``(M, 3)`` axes at their supplied scale.
+/// Optional ``(n_points, 4)`` quaternions ``(w, x, y, z)`` express each bond
+/// ``(i, j)`` in point ``j``'s frame. Omit them for lab coordinates.
 ///
 /// ``compute(neighbors=, proj_vectors=, orientations=None)``.
 #[pyclass(module = "molpy.compute", name = "LocalBondProjection", frozen)]
@@ -207,16 +209,14 @@ impl PyLocalBondProjection {
 
 described!(PyLocalBondProjection, LocalBondProjection);
 
-/// Cluster particles whose neighbour environments match within
-/// ``rmsd_threshold`` (``molrs::compute::EnvironmentMatch``).
+/// Cluster nonempty environments by one-to-one bond vector matches.
 ///
-/// Parameters
-/// ----------
-/// rmsd_threshold : float
-/// registration : bool, optional
-/// max_neighbors_for_registration : int, optional
+/// Args:
+///     threshold: Every paired vector distance must be strictly below this value (Å).
+///     registration: Fit a proper rotation about the origin per assignment (default False).
+///     max_neighbors_for_registration: Refuse larger registered environments (default 8).
 ///
-/// ``compute(neighbors=)`` returns an ``EnvironmentMatchResult`` (a partition).
+/// ``compute(neighbors=)`` returns the connected components as an ``EnvironmentMatchResult``.
 #[pyclass(module = "molpy.compute", name = "EnvironmentMatch", frozen)]
 pub(crate) struct PyEnvironmentMatch {
     inner: EnvironmentMatch,
@@ -225,13 +225,13 @@ pub(crate) struct PyEnvironmentMatch {
 #[pymethods]
 impl PyEnvironmentMatch {
     #[new]
-    #[pyo3(signature = (rmsd_threshold, *, registration = None, max_neighbors_for_registration = None))]
+    #[pyo3(signature = (threshold, *, registration = None, max_neighbors_for_registration = None))]
     fn new(
-        rmsd_threshold: f64,
+        threshold: f64,
         registration: Option<bool>,
         max_neighbors_for_registration: Option<usize>,
     ) -> Result<Self> {
-        let mut inner = EnvironmentMatch::new(rmsd_threshold)?;
+        let mut inner = EnvironmentMatch::new(threshold)?;
         if let Some(registration) = registration {
             inner = inner.with_registration(registration);
         }

@@ -46,7 +46,7 @@
 //! # Linear algebra tolerances
 //!
 //! Every tolerance of [`inv3`], [`eigh_sym_3x3`] and [`eigh_sym_4x4`] is
-//! **relative** to the matrix norm, so each result is
+//! **relative** to the matrix norm or the local diagonal scale, so each result is
 //! invariant under a uniform rescaling of the input: a structure in nm and the
 //! same structure in Å give the same eigenvectors, and a well-conditioned
 //! matrix of small entries is never declared singular.
@@ -68,7 +68,7 @@ pub use numeric::{
     F, F3, F3View, Fnx3, Fnx3View, I, Idx, Mat3, Pbc3, Quat, Vec3, to_mat3, to_vec3,
 };
 pub use random::standard_normal;
-#[cfg(feature = "builder")]
+#[cfg(any(feature = "builder", feature = "compute"))]
 pub(crate) use rigid::direction;
 pub use rigid::{
     Rigid, alignment_axis_angle, axis_angle, compose_rigid, orthonormal_frame,
@@ -77,6 +77,8 @@ pub use rigid::{
     rotvec_to_matrix, transform_point,
 };
 pub use so3::unit_vector_from_uniform;
+#[cfg(feature = "compute")]
+pub(crate) use superpose::horn_fit;
 pub use superpose::{
     DEFAULT_GAP_TOL, Freedom, Superposition, SuperpositionError, center_points, centroid,
     principal_axes, superpose,

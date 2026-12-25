@@ -15,11 +15,8 @@ use crate::compute::{Compute, ComputeError};
 /// [`ComputeError::BadShape`], never a silent zero. Many snapshots go through
 /// [`Batch`](crate::compute::Batch).
 ///
-/// The table must also be a half-shell
-/// [`SelfQuery`](molrs::core::QueryMode::SelfQuery): every row is
-/// visited once and credited to *both* of its particles, which double-counts on
-/// a [`CrossQuery`](molrs::core::QueryMode::CrossQuery) table, so
-/// that table is [`ComputeError::BadShape`] too.
+/// Directed rows contribute only to the query particle. Both indices must
+/// use the same particle numbering and the two counts must agree.
 ///
 /// Mirrors `freud.order.Hexatic`
 /// ([source](https://github.com/glotzerlab/freud/blob/main/freud/order/HexaticTranslational.cc)).
@@ -36,7 +33,8 @@ use crate::compute::{Compute, ComputeError};
 /// dimensionless complex number with `|ψ_k| ≤ 1`: the magnitude is 1 when the
 /// bonds sit at perfect `2π/k` spacing and 0 when their `k`-fold phases cancel
 /// (four bonds at 90° give `|ψ_6| = 0`), and the argument is the local lattice
-/// orientation. Isolated particles get `|ψ_k| = 0`. It is the planar
+/// orientation. Without usable outgoing bonds both components are NaN.
+/// This is the planar
 /// bond-harmonic average — the same engine as Steinhardt's `q_ℓm`.
 ///
 /// With weights, each phase contributes in proportion to its bond weight
@@ -68,9 +66,9 @@ pub struct Hexatic {
 /// The data a [`Hexatic`] analyses.
 #[derive(Debug, Clone, Copy)]
 pub struct HexaticInput<'a> {
-    /// One snapshot's half-shell self-query table with the `disp` column.
+    /// Half-shell or directed pairs with `disp` and one shared particle numbering.
     pub neighbors: &'a Neighbors,
-    /// One finite, nonnegative weight per pair, shared by both ends. Defaults
+    /// One finite, nonnegative weight per row. Defaults
     /// to ones. Each particle with usable bonds needs positive total weight.
     pub weights: Option<ArrayView1<'a, F>>,
 }
@@ -104,8 +102,8 @@ impl Compute for Hexatic {
     type Output = HexaticResult;
 
     /// # Errors
-    /// [`ComputeError::BadShape`] for a table without `disp` or a cross-query
-    /// table. Invalid weights give [`ComputeError::DimensionMismatch`],
+    /// [`ComputeError::BadShape`] for a table without `disp` or unequal point
+    /// counts. Invalid weights give [`ComputeError::DimensionMismatch`],
     /// [`ComputeError::NonFinite`] or [`ComputeError::OutOfRange`].
     fn compute(&self, input: HexaticInput<'_>) -> Result<HexaticResult, ComputeError> {
         let table = PlanarHarmonic { k: self.k }.average(input.neighbors, input.weights)?;
@@ -243,10 +241,11 @@ mod tests {
     }
 
     #[test]
-    fn isolated_particle_psi_is_zero() {
+    fn isolated_particle_psi_is_undefined() {
         let frame = frame_with(&[[5.0, 5.0, 0.0]], 10.0);
         let nl = nlist_from_frame(&frame, 1.0);
-        assert_eq!(psi(6, &nl)[0], Complex::ZERO);
+        let z = psi(6, &nl)[0];
+        assert!(z.re.is_nan() && z.im.is_nan());
     }
 
     #[test]
@@ -304,70 +303,43 @@ mod tests {
         );
     }
 
-    /// ac-002 (spec neighborlist-03-compute): the accumulator visits each row
-    /// once and credits the bond to *both* endpoints, using the parity of
-    /// `e^{i k (θ + π)}` for the `j` side. That is only exact on a half-shell
-    /// self-query; a **cross-query** table carries the reversed row as well, so
-    /// every bond would be counted twice. The answer is then wrong rather than
-    /// missing, which is why the mode is refused outright instead of computed.
-    ///
-    /// The table is otherwise impeccable — `FULL` storage, so `disp` and
-    /// `dist_sq` both read back `Some` — to pin that it is the *mode* being
-    /// refused and not a missing column.
-    ///
-    /// The pairs are the regular hexagon's own bonds, hard-coded rather than
-    /// searched: centre 0 bonded to its six ring neighbours 1..=6 at unit
-    /// distance and angles `2πk/6`. Both orderings of every bond are present,
-    /// as a cross-query over two copies of the same point set reports them;
-    /// `disp` stays `r_j − r_i`, so the reversed row carries `−disp`.
     #[test]
-    fn hexatic_cross_query_table_is_bad_shape() {
+    fn directed_cycle_keeps_duplicates_and_independent_reverse_weights() {
         use molrs::core::{NeighborColumns, NeighborPair, QueryMode};
-
-        let mut pairs: Vec<NeighborPair> = Vec::with_capacity(12);
-        for k in 0..6u32 {
-            let theta = 2.0 * std::f64::consts::PI * k as F / 6.0;
-            let disp = [theta.cos(), theta.sin(), 0.0];
-            let j = k + 1;
-            pairs.push(NeighborPair {
-                i: 0,
-                j,
-                dist_sq: 1.0,
-                disp,
-            });
-            pairs.push(NeighborPair {
-                i: j,
-                j: 0,
-                dist_sq: 1.0,
-                disp: [-disp[0], -disp[1], -disp[2]],
-            });
-        }
+        let x = [1., 0., 0.];
+        let y = [0., 1., 0.];
+        let pairs = [
+            (1, 0, [-1., 0., 0.]),
+            (0, 1, x),
+            (2, 0, [0., -1., 0.]),
+            (0, 2, y),
+            (0, 1, x),
+            (1, 2, [-1., 1., 0.]),
+        ];
         let nl = Neighbors::from_pairs(
-            pairs,
-            NeighborColumns::FULL,
+            pairs.into_iter().map(|(i, j, disp)| NeighborPair {
+                i,
+                j,
+                disp,
+                dist_sq: 0.,
+            }),
+            NeighborColumns::DISP,
             QueryMode::CrossQuery {
-                n_query_points: 7,
-                n_points: 7,
+                n_points: 3,
+                n_query_points: 3,
             },
         );
-        assert_eq!(nl.n_pairs(), 12, "the guard must see a non-empty table");
-        assert!(
-            nl.disp().is_some() && nl.dist_sq().is_some(),
-            "no column is missing here — the query mode must be what is refused"
-        );
-
-        // Deliberately not `expect_err`: the Ok payload is a ψ_k vector per
-        // frame, and dumping it buries the one thing the failure says.
-        let Err(err) = Hexatic::new(6).unwrap().compute(HexaticInput {
-            neighbors: &nl,
-            weights: None,
-        }) else {
-            panic!("Hexatic::compute must refuse a cross-query table outright, but returned Ok");
-        };
-        assert!(
-            matches!(err, ComputeError::BadShape { .. }),
-            "cross-query Neighbors must be BadShape; got {err:?}"
-        );
+        let result = Hexatic::new(6)
+            .unwrap()
+            .compute(HexaticInput {
+                neighbors: &nl,
+                weights: Some(ArrayView1::from(&[3., 1., 1., 2., 1., 1.])),
+            })
+            .unwrap();
+        // Two +x votes cancel one double-weight +y vote at 0.
+        assert!(result.psi[0].norm() < 1e-14);
+        assert!((result.psi[1] - Complex::new(0.75, 0.25)).norm() < 1e-14);
+        assert!((result.psi[2].re + 1.).abs() < 1e-14);
     }
 
     #[test]

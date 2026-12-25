@@ -2,13 +2,31 @@
 
 mod accumulator;
 mod result;
+mod site;
 
 pub use accumulator::RdfAccumulator;
 pub use result::RdfResult;
+pub use site::{SiteRdf, SiteRdfAccumulator, SiteRdfResult};
 
 use molrs::op::F;
 
 use crate::compute::{Axis, ComputeError, Stream};
+
+fn frame_volume(source: &dyn molrs::core::PairSource) -> Result<F, ComputeError> {
+    let simbox = source.simbox().ok_or_else(|| ComputeError::BadShape {
+        expected: "a pair source searched in a SimBox (its volume normalizes g(r))".into(),
+        got: "a source with no box — attach one with Neighbors::with_simbox".into(),
+    })?;
+    let volume = simbox.volume();
+    if !(volume.is_finite() && volume > 0.0) {
+        return Err(ComputeError::OutOfRange {
+            field: "Rdf::volume",
+            value: volume.to_string(),
+        });
+    }
+    crate::compute::require_dist_sq(source)?;
+    Ok(volume)
+}
 
 /// Radial distribution function g(r).
 ///
@@ -18,15 +36,17 @@ use crate::compute::{Axis, ComputeError, Stream};
 /// [`Neighbors`](molrs::core::Neighbors) table (self- or cross-query) or a
 /// built [`NeighborList`](molrs::core::NeighborList), which streams its pairs
 /// out of the cell list without materializing them (the bounded-memory path
-/// for large `N`). Each source carries the box it was searched in; its volume
-/// normalizes the frame, and a source with no box is an error — the compute
+/// for large `N`). Each source carries its search box. The mean volume
+/// normalizes the histogram, and a source with no box is an error — the compute
 /// never invents one.
 ///
 /// Whether the histogram is doubled (a half-shell self-query) or not (a
 /// directed cross-query) is read from the source's
 /// [`QueryMode`](molrs::core::QueryMode); see [`RdfResult`]. Every frame must
-/// have the same pairing. The source selects pairs by identity. Distinct
-/// particles at zero separation contribute when `r_min` is zero.
+/// have the same pairing. A cross-query keeps shared identities, even when
+/// querying a set against itself. Use `query_self()` or a `NeighborList` to
+/// exclude identities. A positive `r_min` excludes all zero separations,
+/// including those of distinct coincident particles.
 ///
 /// `Rdf` is a [`Stream`] only: [`accumulator`](Stream::accumulator) hands
 /// out an [`RdfAccumulator`]; push one pair source per frame and
@@ -152,7 +172,7 @@ mod tests {
     };
     use ndarray::Array2;
 
-    fn cube(box_len: F) -> SimBox {
+    pub(super) fn cube(box_len: F) -> SimBox {
         SimBox::new(
             Cell::Lengths([box_len; 3]),
             [0.0 as F, 0.0, 0.0],

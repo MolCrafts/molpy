@@ -339,11 +339,12 @@
 //! | `dielectric` | [`DipoleMoment`], [`StaticDielectric`], [`EwaldBoundary`] |
 //! | `kinetic` | [`KineticEnergy`] (and its temperature) of one state |
 //! | `rdf` | [`Rdf`], the pair distribution g(r), and its [`RdfAccumulator`] |
-//! | `density` | [`CorrelationFunction`], [`LocalDensity`], [`GaussianDensity`], [`SphereVoxelization`], [`SpatialDistribution`] |
+//! | `density` | [`CorrelationFunction`], [`LabDensity`], [`LocalDensity`], [`GaussianDensity`], [`SphereVoxelization`], [`SpatialDistribution`] |
 //! | `distribution` | [`DistributionFunction`] and [`CombinedDistribution`] of distances, angles and dihedrals |
 //! | `diffraction` | [`StaticStructureFactorDebye`], [`StaticStructureFactorDirect`], [`DiffractionPattern`] |
 //! | `dynamics` | [`VanHove`] G(r, t), [`PairPresence`] and its [`Presence`] series |
 //! | `hbond` | [`HBonds`]: detection, presence series and network components |
+//! | `helix` | [`HelixGeometry`]: local windows and fitted axes of alpha-carbon segments |
 //! | `order` | the one bond-harmonic average ([`QlmTable`]) behind [`Steinhardt`], [`Hexatic`], [`SolidLiquid`], [`ContinuousCoordination`]; [`Nematic`], [`Cubatic`] |
 //! | `environment` | [`BondOrientationalOrder`], [`LocalDescriptors`], [`LocalBondProjection`], [`EnvironmentMatch`], angular separation |
 //! | `pmft` | one [`Pmft`] over a [`PairCoordinate`] ([`R12`], [`Xy`], [`Xyt`], [`Xyz`]) |
@@ -371,6 +372,7 @@ mod fitting;
 pub(crate) mod fixtures;
 mod grid;
 mod hbond;
+mod helix;
 mod kinetic;
 mod kmeans;
 mod named_enum;
@@ -396,10 +398,11 @@ pub use contract::{Accumulate, Batch, Compute, FeatureMatrix, Partition, Stream,
 pub use decomposition::{Pca, PcaInput, PcaResult};
 pub use density::{
     CorrelationFunction, CorrelationFunctionInput, CorrelationFunctionResult, GaussianDensity,
-    GaussianDensityInput, GaussianDensityResult, LocalDensity, LocalDensityInput,
-    LocalDensityResult, MassDensity, MassDensityInput, MassDensityResult, SpatialDistribution,
-    SpatialDistributionAccumulator, SpatialDistributionFrame, SpatialDistributionResult,
-    SphereVoxelization, SphereVoxelizationInput, SphereVoxelizationResult,
+    GaussianDensityInput, GaussianDensityResult, LabDensity, LabDensityAccumulator,
+    LabDensityResult, LocalDensity, LocalDensityInput, LocalDensityResult, MassDensity,
+    MassDensityInput, MassDensityResult, SpatialDistribution, SpatialDistributionAccumulator,
+    SpatialDistributionFrame, SpatialDistributionResult, SphereVoxelization,
+    SphereVoxelizationInput, SphereVoxelizationResult,
 };
 pub use dielectric::{
     DipoleMoment, DipoleMomentInput, DipoleMomentResult, EwaldBoundary, StaticDielectric,
@@ -438,6 +441,7 @@ pub use fitting::{
 };
 pub use grid::{Gaussian, Indicator, RegularGrid, SpreadKernel, StencilReach};
 pub use hbond::{HBond, HBondCriterion, HBondDistanceKind, HBonds, HBondsInput, HBondsResult};
+pub use helix::{HelixGeometry, HelixGeometryInput, HelixGeometryResult};
 pub use kinetic::{KineticEnergy, KineticEnergyInput, KineticEnergyResult};
 pub use kmeans::{Kmeans, KmeansInput, KmeansResult};
 pub use order::{
@@ -453,7 +457,7 @@ pub use porosity::{
     FreeVolume, FreeVolumeInput, FreeVolumeResult, PoreSizeDistribution, PoreSizeDistributionInput,
     PoreSizeDistributionResult, Sasa, SasaInput, SasaResult,
 };
-pub use rdf::{Rdf, RdfAccumulator, RdfResult};
+pub use rdf::{Rdf, RdfAccumulator, RdfResult, SiteRdf, SiteRdfAccumulator, SiteRdfResult};
 /// Crate-internal: the input guards every neighbor-consuming kernel calls
 /// before it reads `disp` (Å) or `dist_sq` (Å²), or before it updates both
 /// endpoints of a row and so depends on the table being half-shell.
@@ -499,6 +503,8 @@ pub use time_series::{
     TimeCorrelation, TorsionStates, TorsionStatesInput, TorsionStatesResult, Ttcf, TtcfInput,
     Unwrap, UnwrapAccumulator, UnwrapInput, Vacf, Window,
 };
+pub use time_series::{ElapsedMsd, ElapsedMsdAccumulator, ElapsedMsdFrame, ElapsedMsdResult};
+pub use time_series::{Rmsf, RmsfAccumulator, RmsfFrame, RmsfResult};
 #[cfg(feature = "voronoi")]
 pub use voronoi::{
     FiniteFieldPolarizability, FiniteFieldPolarizabilityInput, LengthUnit, MolecularMoments,
