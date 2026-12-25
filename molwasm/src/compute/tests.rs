@@ -170,6 +170,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         LocalDensity,
         GaussianDensity,
         SphereVoxelization,
+        LabDensity,
         SpatialDistribution,
         DistributionFunction,
         CombinedDistribution,
@@ -363,6 +364,11 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
         vec![1, 1, 1],
     ));
     holds_spec_defaults(ok(SpatialDistribution::new(&grid, None)), &[]);
+    assert!(LabDensity::new(&grid).is_err());
+    let open = RegularGrid {
+        inner: molrs::compute::RegularGrid::centered([2.0; 3], [2; 3]).unwrap(),
+    };
+    holds_spec_defaults(ok(LabDensity::new(&open)), &[]);
     let axis = ok(Axis::new(0.0, 4.0, 8));
     holds_spec_defaults(ok(DistributionFunction::new("distance", &axis)), &[]);
     holds_spec_defaults(
@@ -859,4 +865,24 @@ fn errors_are_the_core_compute_error() {
         ("channel", JsValue::from(0)),
     ])));
     assert!(err.contains("TimeCorrelation"), "{err}");
+}
+
+#[wasm_bindgen_test]
+fn lab_density_counts_empty_frames_and_serializes_exact_visits() {
+    let grid = ok(RegularGrid::new(
+        vec![0.0; 3],
+        vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        vec![1; 3],
+        vec![0; 3],
+    ));
+    let lab = ok(LabDensity::new(&grid));
+    let frame = |values: &[F]| object(vec![("positions", reals(values))]);
+    let mut result = ok(lab.compute(&list(vec![frame(&[1.0; 3]), frame(&[])])));
+    assert_eq!(result.inner.n_frames, 2);
+    assert_eq!(result.inner.density[[0, 0, 0]], 0.5);
+    let counts = get(&ok(result.to_json()), "counts");
+    assert_eq!(get(&get(&counts, "data"), "0").as_f64(), Some(1.0));
+    std::rc::Rc::make_mut(&mut result.inner).counts[[0, 0, 0]] = 1 << 53;
+    assert!(result.to_json().is_err());
+    assert!(lab.compute(&list(vec![frame(&[F::NAN; 3])])).is_err());
 }

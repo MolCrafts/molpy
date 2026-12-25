@@ -185,6 +185,7 @@ fn cases() -> Result<Vec<Case>, ComputeError> {
         case(LocalDensity::new(2.0)?),
         case(GaussianDensity::new([4; 3], 0.5)?).given("sigma", 0.5),
         case(SphereVoxelization::new([4; 3], 1.0)?),
+        case(LabDensity::new(RegularGrid::centered([2.0; 3], [2; 3])?)?),
         case(SpatialDistribution::new(grid)),
         case(DistributionFunction::new(
             InternalCoordinate::Distance,

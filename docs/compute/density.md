@@ -5,9 +5,7 @@ over every direction and every atom. Sometimes that is exactly the wrong
 question. If your box contains a droplet, a slab, a pore, or an interface, you
 want to know **where** the matter is, not just how it is spaced.
 
-Two computes answer that, and they answer different questions.
-
-## Two ways to ask "how dense is it here"
+## Ways to ask "how dense is it here"
 
 **`LocalDensity` gives every atom a number.** Put a sphere of radius `r_max`
 around atom $i$, count the atoms inside, divide by the sphere's volume:
@@ -122,7 +120,7 @@ sphere volume $\tfrac{4}{3}\pi 8^3 = 2145$ Å³ gives 0.0208 Å⁻³ against the
 0.0210 measured here — two different computes agreeing. The local density
 approaches the bulk value only as $R$ grows past the last correlation shell.
 
-## Computing both
+## Computing local and Gaussian densities
 
 ```python
 import numpy as np
@@ -267,6 +265,50 @@ print(round(float(1 - np.exp(-rho * 4 / 3 * np.pi * 1.5**3)), 3))  # -> 0.507
     these pages is bulk argon, which renders as featureless noise, so there is
     nothing honest to plot. This page will get a figure when an interfacial
     trajectory is added under `molpy/scripts/docs_series/`.
+
+## Counting visits on a fixed grid
+
+Use `LabDensity` to measure the mean occupancy of a region, for example the
+water inside a stationary pore. Supply the selected positions in Å for each
+frame. The selection can change. An empty selection still contributes one
+frame to the average.
+
+Each point inside the grid contributes one visit to its voxel. Internal faces
+belong to the higher bin, and the last bin includes the outer face. Points
+outside the grid contribute nothing. The grid must be nonperiodic with
+positive diagonal voxel widths. Apply any alignment or wrapping before
+passing positions to the analysis.
+
+For $C_{ijk}$ visits in $T$ frames, the number density in Å$^{-3}$ is
+
+$$
+\rho_{ijk} = \frac{C_{ijk}}{T\,\Delta x\,\Delta y\,\Delta z}.
+$$
+
+Integrating the density gives the mean number of selected atoms inside the
+grid. Here two atoms visit the grid in the first frame and none in the second.
+
+```python
+import molpy as mp
+import numpy as np
+
+grid = mp.compute.RegularGrid.centered([2.0, 2.0, 1.0], [2, 2, 2])
+lab = mp.compute.LabDensity(grid)
+frames = [np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 0.5]]), np.empty((0, 3))]
+result = lab.compute(positions=frames)
+assert result.counts[1, 1, 1] == 2
+assert result.density.sum() * result.voxel_volume == 1.0
+```
+
+For a long trajectory, push one frame at a time. Each call to `finish()`
+returns a snapshot and leaves the histogram available for further frames.
+
+```python
+stream = lab.accumulator()
+for selected in frames:
+    stream.push(positions=selected)
+np.testing.assert_array_equal(stream.finish().density, result.density)
+```
 
 ## When it goes wrong
 

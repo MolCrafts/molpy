@@ -2,7 +2,7 @@
 //! function — the WASM face of `molrs::compute::{distribution,
 //! density::spatial_distribution}`.
 //!
-//! All three are frame-form computes: `compute` takes an array of per-frame
+//! These are frame-form computes: `compute` takes an array of per-frame
 //! objects and folds them one at a time.
 //!
 //! ```js
@@ -36,6 +36,38 @@ output! {
     /// The spatial distribution function on its grid: `counts`, `density`,
     /// `g_sdf`, the optional orientation histogram, `voxel_volume`.
     SpatialDistributionResult => mc::SpatialDistributionResult
+}
+
+output! {
+    /// Exact voxel counts and mean number density on the laboratory grid.
+    LabDensityResult => mc::LabDensityResult
+}
+
+/// Number density on a fixed, nonperiodic Cartesian grid.
+#[wasm_bindgen]
+pub struct LabDensity {
+    inner: mc::LabDensity,
+}
+
+#[wasm_bindgen]
+impl LabDensity {
+    /// Configure a grid with positive diagonal voxel widths.
+    #[wasm_bindgen(constructor)]
+    pub fn new(grid: &RegularGrid) -> Result<LabDensity, JsError> {
+        Ok(Self {
+            inner: mc::LabDensity::new(grid.inner.clone())?,
+        })
+    }
+
+    /// `[{ positions }, …]`, including frames with empty selections.
+    pub fn compute(&self, frames: &JsValue) -> Result<LabDensityResult, JsError> {
+        let mut accumulator = self.inner.accumulator();
+        for frame in records(frames, "LabDensity")? {
+            let positions = Fields::new(&frame, "LabDensity")?.matrix("positions", Some(3))?;
+            accumulator.push(positions.view())?;
+        }
+        Ok(accumulator.finish()?.into())
+    }
 }
 
 /// The distribution of one internal coordinate over item tuples.
@@ -300,5 +332,6 @@ impl SpatialDistribution {
 
 described!(
     DistributionFunction => mc::DistributionFunction<mc::InternalCoordinate>,
+    LabDensity => mc::LabDensity,
     SpatialDistribution => mc::SpatialDistribution,
 );
