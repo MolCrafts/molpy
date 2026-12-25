@@ -4,27 +4,27 @@
 //! For each particle `i` with neighbours `j`, the average
 //!
 //! ```text
-//!   q_c(i) = (1/N_i) Σ_{j ∈ neigh(i)} B_c(r̂_ij)
+//!   q_c(i) = Σ_j w_ij B_c(r̂_ij) / Σ_j w_ij   (default w_ij = 1)
 //! ```
 //!
 //! of a [`BondBasis`] `B` evaluated on the bond directions is the table every
 //! order parameter reads: the 3-D spherical harmonics `Y_ℓm` give Steinhardt's
 //! `q_ℓm` (Steinhardt, Nelson & Ronchetti, *Phys. Rev. B* **28**, 784 (1983)),
-//! the planar harmonic `e^{ikθ}` gives the 2-D `ψ_k`. [`BondAverage`] builds it
+//! the planar harmonic `e^{ikθ}` gives the 2-D `ψ_k`. [`BondBasis::average`] builds it
 //! from a half-shell neighbour table; [`QlmTable`] holds it and derives the
 //! rotational invariants and the bond coherence the solid/liquid kernels read.
 
-use molrs::core::{Complex, FOUR_PI, Neighbors, wigner_3j, ylm_all};
+use molrs::core::{Complex, FOUR_PI, Neighbors, legendre_plm, wigner_3j, ylm_normalization};
 use molrs::op::{F, Vec3};
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
-use crate::compute::{Compute, ComputeError, require_disp, require_self_query};
+use crate::compute::{ComputeError, require_disp, require_self_query};
 
 /// A family of functions of a bond direction whose neighbour average is an
 /// order parameter.
 ///
 /// A basis of order `n` has `n_components` complex components and parity
-/// `(−1)^n` under bond reversal — which is what lets [`BondAverage`] visit a
+/// `(−1)^n` under bond reversal — which is what lets [`BondBasis::average`] visit a
 /// half-shell pair once and credit both of its particles.
 pub(crate) trait BondBasis {
     /// The order: `ℓ` of `Y_ℓm`, `k` of `e^{ikθ}`.
@@ -41,21 +41,115 @@ pub(crate) trait BondBasis {
     /// basis (zero length, or zero in-plane length); `out` is then untouched.
     fn evaluate(&self, disp: Vec3, out: &mut [Complex]) -> bool;
 
-    /// `(−1)^order`: the factor a component picks up when the bond reverses.
-    fn parity(&self) -> F {
-        if self.order() & 1 == 0 { 1.0 } else { -1.0 }
+    /// Average over a half-shell table, crediting each pair to both ends.
+    /// Bond reversal multiplies the second contribution by the basis parity.
+    /// Particles without a usable direction retain an all-zero row.
+    ///
+    /// # Errors
+    /// Reject cross queries, missing displacements, invalid indices, mismatched
+    /// or invalid weights and zero total weight on usable bonds.
+    fn average(
+        &self,
+        nlist: &Neighbors,
+        weights: Option<ArrayView1<'_, F>>,
+    ) -> Result<QlmTable, ComputeError> {
+        let disp = require_disp(nlist)?;
+        let n = require_self_query(nlist)?;
+        if let Some(w) = weights
+            && w.len() != nlist.n_pairs()
+        {
+            return Err(ComputeError::DimensionMismatch {
+                expected: nlist.n_pairs(),
+                got: w.len(),
+                what: "weights against neighbor pairs",
+            });
+        }
+        let m_count = self.n_components();
+        let order = self.order();
+        let parity = if order & 1 == 0 { 1.0 } else { -1.0 };
+
+        let mut values = Array2::from_elem((n, m_count), Complex::ZERO);
+        // None distinguishes an isolated particle from one with only zero weights.
+        let mut totals = vec![None; n];
+        let mut buf = vec![Complex::ZERO; m_count];
+        for (k, (&i, &j)) in nlist
+            .query_point_indices()
+            .iter()
+            .zip(nlist.point_indices())
+            .enumerate()
+        {
+            let (i, j) = pair_index(i, j, n, k)?;
+            let weight = weights.map_or(1.0, |w| w[k]);
+            if !weight.is_finite() {
+                return Err(ComputeError::NonFinite {
+                    where_: "weights",
+                    index: k,
+                });
+            }
+            if weight < 0.0 {
+                return Err(ComputeError::OutOfRange {
+                    field: "weights",
+                    value: format!("pair {k}: {weight} is negative"),
+                });
+            }
+            if !self.evaluate([disp[[k, 0]], disp[[k, 1]], disp[[k, 2]]], &mut buf) {
+                continue;
+            }
+            for (particle, sign) in [(i, 1.0), (j, parity)] {
+                let (scale, total) = totals[particle].get_or_insert((weight, 0.0));
+                if weight == 0.0 {
+                    continue;
+                }
+                // Keep both sums in units of the largest usable weight seen
+                // at this end, even for subnormal or near-maximum weights.
+                let mut row = values.row_mut(particle);
+                if weight > *scale {
+                    let factor = *scale / weight;
+                    row.mapv_inplace(|v| v.scale(factor));
+                    *total *= factor;
+                    *scale = weight;
+                }
+                let relative = weight / *scale;
+                *total += relative;
+                for (value, b) in row.iter_mut().zip(&buf) {
+                    *value += b.scale(sign * relative);
+                }
+            }
+        }
+        for (i, (mut row, total)) in values.outer_iter_mut().zip(totals).enumerate() {
+            let Some((_, total)) = total else { continue };
+            if total == 0.0 {
+                return Err(ComputeError::OutOfRange {
+                    field: "weights",
+                    value: format!("particle {i} needs positive total weight"),
+                });
+            }
+            let inv = total.recip();
+            row.mapv_inplace(|v| v.scale(inv));
+        }
+        Ok(QlmTable {
+            order,
+            planar: self.planar(),
+            values,
+        })
     }
 }
 
 /// The 3-D spherical harmonics `Y_ℓm`, `m = −ℓ … ℓ`, of the bond direction
-/// (Condon–Shortley phase, physics normalisation; [`ylm_all`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// (Condon–Shortley phase, physics normalisation; [`molrs::core::ylm_all`]).
+#[derive(Debug, Clone)]
 pub(crate) struct SphericalHarmonic {
-    /// Degree `ℓ`.
-    pub l: u32,
+    l: u32,
+    normalization: Vec<F>,
 }
 
 impl SphericalHarmonic {
+    pub(crate) fn new(l: u32) -> Self {
+        // Only the Legendre polynomial and phase vary from bond to bond.
+        let normalization = (0..=l).map(|m| ylm_normalization(l, m)).collect();
+        Self { l, normalization }
+    }
+
     /// The polar and azimuthal angles `(θ, φ)` of a bond (radians):
     /// `θ = arccos(dz / r) ∈ [0, π]`, `φ = atan2(dy, dx) ∈ [−π, π]`. `None`
     /// for a zero-length bond, which has no direction.
@@ -86,7 +180,22 @@ impl BondBasis for SphericalHarmonic {
         let Some((theta, phi)) = Self::angles(disp) else {
             return false;
         };
-        ylm_all(self.l, theta, phi, out);
+        let cos_theta = theta.cos();
+        let center = self.l as usize;
+        // Advance exp(i m φ) by one unit rotation per order.
+        let rotation = Complex::from_polar(1.0, phi);
+        let mut phase = Complex::ONE;
+        for (m, &norm) in self.normalization.iter().enumerate() {
+            let amplitude = norm * legendre_plm(self.l, m as u32, cos_theta);
+            let value = phase.scale(amplitude);
+            phase = phase * rotation;
+            out[center + m] = value;
+            if m > 0 {
+                // Y(l, -m) = (-1)^m conj(Y(l, m)).
+                let sign = if m & 1 == 0 { 1.0 } else { -1.0 };
+                out[center - m] = value.conj().scale(sign);
+            }
+        }
         true
     }
 }
@@ -119,76 +228,6 @@ impl BondBasis for PlanarHarmonic {
         }
         out[0] = Complex::from_polar(1.0, self.k as F * dy.atan2(dx));
         true
-    }
-}
-
-/// The neighbour average of a [`BondBasis`] over one snapshot's half-shell
-/// table: the one implementation of `q_ℓm` / `ψ_k`.
-///
-/// Each row of a [`SelfQuery`](molrs::core::QueryMode::SelfQuery) table is
-/// visited once and credited to both of its particles — to `j` with the
-/// basis parity, since from `j` the bond points the other way. A particle with
-/// no neighbour (or only zero-length bonds) has an all-zero row.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct BondAverage<B> {
-    basis: B,
-}
-
-impl<B: BondBasis> BondAverage<B> {
-    /// The average of `basis`.
-    pub(crate) fn new(basis: B) -> Self {
-        Self { basis }
-    }
-}
-
-impl<B: BondBasis> Compute for BondAverage<B> {
-    type Input<'a> = &'a Neighbors;
-    type Output = QlmTable;
-
-    /// # Errors
-    /// [`ComputeError::BadShape`] for a table without `disp` or a cross-query
-    /// table (it would credit every bond twice); [`ComputeError::OutOfRange`]
-    /// for a pair index past the table's point count.
-    fn compute(&self, nlist: &Neighbors) -> Result<QlmTable, ComputeError> {
-        let disp = require_disp(nlist)?;
-        let n = require_self_query(nlist)?;
-        let m_count = self.basis.n_components();
-        let parity = self.basis.parity();
-
-        let mut values = Array2::from_elem((n, m_count), Complex::ZERO);
-        let mut count = vec![0_u32; n];
-        let mut buf = vec![Complex::ZERO; m_count];
-        for (k, (&i, &j)) in nlist
-            .query_point_indices()
-            .iter()
-            .zip(nlist.point_indices())
-            .enumerate()
-        {
-            let (i, j) = pair_index(i, j, n, k)?;
-            if !self
-                .basis
-                .evaluate([disp[[k, 0]], disp[[k, 1]], disp[[k, 2]]], &mut buf)
-            {
-                continue;
-            }
-            for (m, &b) in buf.iter().enumerate() {
-                values[[i, m]] += b;
-                values[[j, m]] += b.scale(parity);
-            }
-            count[i] += 1;
-            count[j] += 1;
-        }
-        for (mut row, &c) in values.outer_iter_mut().zip(&count) {
-            if c > 0 {
-                let inv = 1.0 / c as F;
-                row.mapv_inplace(|v| v.scale(inv));
-            }
-        }
-        Ok(QlmTable {
-            order: self.basis.order(),
-            planar: self.basis.planar(),
-            values,
-        })
     }
 }
 
@@ -399,6 +438,11 @@ impl QlmTable {
 }
 
 #[cfg(test)]
+pub(super) fn q6(nl: &Neighbors) -> QlmTable {
+    SphericalHarmonic::new(6).average(nl, None).unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::compute::fixtures::neighbors_of;
@@ -407,12 +451,6 @@ mod tests {
 
     fn open_box(len: F) -> SimBox {
         SimBox::new(Cell::Lengths([len; 3]), [0.0, 0.0, 0.0], [false; 3]).unwrap()
-    }
-
-    fn q6(nl: &Neighbors) -> QlmTable {
-        BondAverage::new(SphericalHarmonic { l: 6 })
-            .compute(nl)
-            .unwrap()
     }
 
     /// The centre of a lattice cluster: `centre` plus its nearest-neighbour
@@ -491,8 +529,8 @@ mod tests {
         .to_vec();
 
         let q = |shell: &[[F; 3]], cutoff: F, l: u32| {
-            BondAverage::new(SphericalHarmonic { l })
-                .compute(&cluster(shell, cutoff))
+            SphericalHarmonic::new(l)
+                .average(&cluster(shell, cutoff), None)
                 .unwrap()
                 .ql()[0]
         };
@@ -524,9 +562,7 @@ mod tests {
         )
         .unwrap();
         let nl = neighbors_of(&positions, &simbox, 1.2);
-        let table = BondAverage::new(PlanarHarmonic { k: 6 })
-            .compute(&nl)
-            .unwrap();
+        let table = PlanarHarmonic { k: 6 }.average(&nl, None).unwrap();
         assert!(table.is_planar());
         assert_eq!(table.values().ncols(), 1);
         assert!((table.ql()[0] - 1.0).abs() < 1e-10);
@@ -563,6 +599,102 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn weighted_order_on_orthogonal_bonds() {
+        use crate::compute::{Compute, Steinhardt, SteinhardtInput};
+        let nl = cluster(&[[1., 0., 0.], [0., 1., 0.]], 1.1);
+        let calc = Steinhardt::new(&[4, 6]).unwrap().with_wl(true);
+        let input = SteinhardtInput {
+            neighbors: &nl,
+            weights: Some(ArrayView1::from(&[3., 1.])),
+        };
+        let raw = calc.compute(input).unwrap();
+        let averaged = calc.clone().with_average(true).compute(input).unwrap();
+        let normalized = calc.with_wl_normalize(true).compute(input).unwrap();
+        for (c, p) in [3. / 8., -5. / 16.].into_iter().enumerate() {
+            // Addition theorem with P_l(0) for the two perpendicular directions.
+            let q2 = (10. + 6. * p) / 16.;
+            assert!((raw.ql()[[0, c]].powi(2) - q2).abs() < 1e-12);
+            // The two leaves contribute one pure direction each, giving
+            // coefficients (3/4 + 1)/3 and (1/4 + 1)/3 after averaging.
+            let avg2 = (49. + 25. + 70. * p) / 144.;
+            assert!((averaged.ql()[[0, c]].powi(2) - avg2).abs() < 1e-12);
+            let norm2 = q2 * (2 * raw.l[c] + 1) as F / FOUR_PI;
+            let w = raw.wl().unwrap()[[0, c]];
+            assert!(w.abs() > 1e-6);
+            assert!((normalized.wl().unwrap()[[0, c]] - w / norm2.powf(1.5)).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn planar_weights_preserve_phase_parity_and_skip_directionless_bonds() {
+        let nl = Neighbors::from_pairs(
+            [[1., 0., 0.], [0., 1., 0.], [1., 1., 0.], [0., 0., 0.]]
+                .into_iter()
+                .enumerate()
+                .map(|(k, disp)| NeighborPair {
+                    i: 0,
+                    j: k as u32 + 1,
+                    dist_sq: disp[0] * disp[0] + disp[1] * disp[1],
+                    disp,
+                }),
+            NeighborColumns::FULL,
+            QueryMode::SelfQuery { n_points: 6 },
+        );
+        let weights = [3., 1., 2., 100.];
+        let hx = PlanarHarmonic { k: 6 };
+        let input = ArrayView1::from(&weights);
+        let psi = hx.average(&nl, Some(input)).unwrap();
+        // exp(6i theta) is 1, -1 and -i on these directions.
+        assert!((psi.values[[0, 0]] - Complex::new(1. / 3., -1. / 3.)).norm() < 1e-12);
+        assert_eq!(psi.values[[1, 0]], Complex::ONE);
+        assert_eq!(psi.values[[4, 0]], Complex::ZERO);
+        assert_eq!(psi.values[[5, 0]], Complex::ZERO);
+        let odd = PlanarHarmonic { k: 3 }.average(&nl, Some(input)).unwrap();
+        assert_eq!(odd.values[[1, 0]].re, -1.);
+        let plain = hx.average(&nl, None).unwrap();
+        let unit = hx.average(&nl, Some(ArrayView1::from(&[1.; 4]))).unwrap();
+        assert_eq!(plain.values, unit.values);
+        let scaled = hx
+            .average(&nl, Some(ArrayView1::from(&weights.map(|w| w * 8.))))
+            .unwrap();
+        assert_eq!(psi.values, scaled.values);
+    }
+
+    #[test]
+    fn weights_are_checked_per_pair_and_per_particle() {
+        let nl = neighbors_of(
+            &[[2., 2., 0.], [3., 2., 0.], [2., 3., 0.]],
+            &open_box(10.),
+            1.5,
+        );
+        let hx = PlanarHarmonic { k: 6 };
+        let run = |w: &[F]| hx.average(&nl, Some(ArrayView1::from(w)));
+        assert!(matches!(
+            run(&[1.]),
+            Err(ComputeError::DimensionMismatch { .. })
+        ));
+        for bad in [F::NAN, F::INFINITY] {
+            assert!(matches!(
+                run(&[1., bad, 1.]),
+                Err(ComputeError::NonFinite { index: 1, .. })
+            ));
+        }
+        assert!(matches!(
+            run(&[1., -1., 1.]),
+            Err(ComputeError::OutOfRange { .. })
+        ));
+        assert!(matches!(
+            run(&[1., 0., 0.]),
+            Err(ComputeError::OutOfRange { .. })
+        ));
+        assert!(run(&[1., 0., 1.]).is_ok());
+        let unit = run(&[1.; 3]).unwrap();
+        for weight in [F::MAX, F::from_bits(1)] {
+            assert_eq!(run(&[weight; 3]).unwrap().values, unit.values);
+        }
+    }
+
     /// A pair index past the table's declared point count is an error, not
     /// an out-of-bounds panic.
     #[test]
@@ -578,7 +710,7 @@ mod tests {
             QueryMode::SelfQuery { n_points: 2 },
         );
         assert!(matches!(
-            BondAverage::new(SphericalHarmonic { l: 6 }).compute(&nl),
+            SphericalHarmonic::new(6).average(&nl, None),
             Err(ComputeError::OutOfRange { .. })
         ));
     }

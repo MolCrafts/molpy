@@ -697,6 +697,20 @@ fn presence_round_trips_into_survival_through_to_json() {
 }
 
 #[wasm_bindgen_test]
+fn bond_order_uses_pair_weights() {
+    let sites = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let data = object(vec![
+        ("neighbors", neighbors(&sites, 8.0, 1.1).into()),
+        ("weights", reals(&[1.0, 3.0])),
+    ]);
+    // Orthogonal bonds have opposite sixth phases and P4(0) = 3/8.
+    let psi = ok(ok(Hexatic::new(6)).compute(&data));
+    assert!((psi.inner.psi[0].norm() - 0.5).abs() < 1e-12);
+    let q = ok(ok(Steinhardt::new(vec![4], None, None, None)).compute(&data));
+    assert!((q.inner.ql()[[0, 0]] - 0.875).abs() < 1e-12);
+}
+
+#[wasm_bindgen_test]
 fn order_tables_flow_from_steinhardt_to_solid_liquid() {
     let sites = lattice(3);
     let table = neighbors(&sites, 3.0, 1.1);

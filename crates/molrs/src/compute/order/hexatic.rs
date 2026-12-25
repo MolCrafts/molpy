@@ -2,8 +2,10 @@
 
 use molrs::core::Complex;
 use molrs::core::Neighbors;
+use molrs::op::F;
+use ndarray::ArrayView1;
 
-use super::bond_average::{BondAverage, PlanarHarmonic};
+use super::bond_average::{BondBasis, PlanarHarmonic};
 use crate::compute::{Compute, ComputeError};
 
 /// Hexatic order parameter calculator.
@@ -37,6 +39,9 @@ use crate::compute::{Compute, ComputeError};
 /// orientation. Isolated particles get `|ψ_k| = 0`. It is the planar
 /// bond-harmonic average — the same engine as Steinhardt's `q_ℓm`.
 ///
+/// With weights, each phase contributes in proportion to its bond weight
+/// divided by the sum over bonds with a nonzero in-plane direction.
+///
 /// The z-component of the bond vector is ignored — callers must arrange
 /// that the configuration is genuinely planar (typically `Lz = 1`,
 /// `pbc.z = false`).
@@ -65,6 +70,9 @@ pub struct Hexatic {
 pub struct HexaticInput<'a> {
     /// One snapshot's half-shell self-query table with the `disp` column.
     pub neighbors: &'a Neighbors,
+    /// One finite, nonnegative weight per pair, shared by both ends. Defaults
+    /// to ones. Each particle with usable bonds needs positive total weight.
+    pub weights: Option<ArrayView1<'a, F>>,
 }
 
 impl Hexatic {
@@ -97,9 +105,10 @@ impl Compute for Hexatic {
 
     /// # Errors
     /// [`ComputeError::BadShape`] for a table without `disp` or a cross-query
-    /// table.
+    /// table. Invalid weights give [`ComputeError::DimensionMismatch`],
+    /// [`ComputeError::NonFinite`] or [`ComputeError::OutOfRange`].
     fn compute(&self, input: HexaticInput<'_>) -> Result<HexaticResult, ComputeError> {
-        let table = BondAverage::new(PlanarHarmonic { k: self.k }).compute(input.neighbors)?;
+        let table = PlanarHarmonic { k: self.k }.average(input.neighbors, input.weights)?;
         Ok(HexaticResult {
             k: self.k,
             psi: table.values().column(0).to_vec(),
@@ -126,6 +135,7 @@ crate::compute::spec::compute_spec! {
     }
     inputs {
         neighbors: Neighbors;
+        weights: Scalars, optional;
     }
 }
 
@@ -136,7 +146,6 @@ mod tests {
     use crate::compute::fixtures::neighbors_of;
     use crate::core::Cell;
     use molrs::core::SimBox;
-    use molrs::op::F;
 
     /// A planar snapshot: positions in a `box_len × box_len × 1` open box.
     struct Snapshot {
@@ -163,7 +172,10 @@ mod tests {
     fn psi(k: u32, nl: &Neighbors) -> Vec<Complex> {
         Hexatic::new(k)
             .unwrap()
-            .compute(HexaticInput { neighbors: nl })
+            .compute(HexaticInput {
+                neighbors: nl,
+                weights: None,
+            })
             .unwrap()
             .psi
     }
@@ -281,7 +293,10 @@ mod tests {
 
         let err = Hexatic::new(6)
             .unwrap()
-            .compute(HexaticInput { neighbors: &nl })
+            .compute(HexaticInput {
+                neighbors: &nl,
+                weights: None,
+            })
             .unwrap_err();
         assert!(
             matches!(err, ComputeError::BadShape { .. }),
@@ -343,10 +358,10 @@ mod tests {
 
         // Deliberately not `expect_err`: the Ok payload is a ψ_k vector per
         // frame, and dumping it buries the one thing the failure says.
-        let Err(err) = Hexatic::new(6)
-            .unwrap()
-            .compute(HexaticInput { neighbors: &nl })
-        else {
+        let Err(err) = Hexatic::new(6).unwrap().compute(HexaticInput {
+            neighbors: &nl,
+            weights: None,
+        }) else {
             panic!("Hexatic::compute must refuse a cross-query table outright, but returned Ok");
         };
         assert!(
@@ -388,10 +403,12 @@ mod tests {
         let frame = hex_environment(20.0);
         let nl = nlist_from_frame(&frame, 1.2);
         let hx = Hexatic::new(6).unwrap();
-        let solo = hx.compute(HexaticInput { neighbors: &nl }).unwrap();
-        let par = Batch(hx)
-            .compute(vec![HexaticInput { neighbors: &nl }; 2])
-            .unwrap();
+        let input = HexaticInput {
+            neighbors: &nl,
+            weights: None,
+        };
+        let solo = hx.compute(input).unwrap();
+        let par = Batch(hx).compute(vec![input; 2]).unwrap();
         assert_eq!(par.len(), 2);
         assert_eq!(par[0].psi, solo.psi);
         assert_eq!(par[1].psi, solo.psi);

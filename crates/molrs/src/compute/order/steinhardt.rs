@@ -4,7 +4,7 @@ use molrs::core::Neighbors;
 use molrs::op::F;
 use ndarray::{Array2, ArrayView1, ArrayView2, s};
 
-use super::bond_average::{BondAverage, QlmTable, SphericalHarmonic};
+use super::bond_average::{BondBasis, QlmTable, SphericalHarmonic};
 use crate::compute::{Compute, ComputeError, FeatureMatrix};
 
 /// Steinhardt order-parameter calculator.
@@ -28,6 +28,10 @@ use crate::compute::{Compute, ComputeError, FeatureMatrix};
 ///   `w_ℓ(i) = Σ_{m1+m2+m3=0} (ℓ ℓ ℓ; m1 m2 m3) q_ℓm1(i) q_ℓm2(i) q_ℓm3(i)`
 ///   with an optional normalization
 ///   `ŵ_ℓ(i) = w_ℓ(i) / ( Σ_m |q_ℓm(i)|² )^{3/2}`.
+///
+/// With weights, the first average uses each bond weight divided by the
+/// sum over nonzero bonds. The neighbourhood average still gives each
+/// neighbour and the central particle equal weight.
 ///
 /// # Conventions
 ///
@@ -68,6 +72,9 @@ pub struct Steinhardt {
 pub struct SteinhardtInput<'a> {
     /// One snapshot's half-shell self-query table with the `disp` column.
     pub neighbors: &'a Neighbors,
+    /// One finite, nonnegative weight per pair, shared by both ends. Defaults
+    /// to ones. Each particle with usable bonds needs positive total weight.
+    pub weights: Option<ArrayView1<'a, F>>,
 }
 
 impl Steinhardt {
@@ -134,12 +141,13 @@ impl Compute for Steinhardt {
 
     /// # Errors
     /// [`ComputeError::BadShape`] for a table without `disp` or a cross-query
-    /// table.
+    /// table. Invalid weights give [`ComputeError::DimensionMismatch`],
+    /// [`ComputeError::NonFinite`] or [`ComputeError::OutOfRange`].
     fn compute(&self, input: SteinhardtInput<'_>) -> Result<SteinhardtResult, ComputeError> {
         let nlist = input.neighbors;
         let mut tables = Vec::with_capacity(self.l.len());
         for &l in &self.l {
-            let raw = BondAverage::new(SphericalHarmonic { l }).compute(nlist)?;
+            let raw = SphericalHarmonic::new(l).average(nlist, input.weights)?;
             tables.push(if self.average {
                 raw.neighbor_average(nlist)?
             } else {
@@ -231,6 +239,7 @@ crate::compute::spec::compute_spec! {
     }
     inputs {
         neighbors: Neighbors;
+        weights: Scalars, optional;
     }
 }
 
@@ -265,7 +274,11 @@ mod tests {
     }
 
     fn run(s: &Steinhardt, nl: &Neighbors) -> SteinhardtResult {
-        s.compute(SteinhardtInput { neighbors: nl }).unwrap()
+        s.compute(SteinhardtInput {
+            neighbors: nl,
+            weights: None,
+        })
+        .unwrap()
     }
 
     // -- 1) Trivial single-pair --------------------------------------------------
@@ -488,9 +501,7 @@ mod tests {
     fn qlm_table_is_the_bond_average() {
         let frame = octahedron(20.0);
         let nl = nlist_from_frame(&frame, 1.2);
-        let qlm_raw = BondAverage::new(SphericalHarmonic { l: 6 })
-            .compute(&nl)
-            .unwrap();
+        let qlm_raw = crate::compute::order::bond_average::q6(&nl);
 
         // Plain (non-averaged) Steinhardt exposes the same q_lm.
         let s = Steinhardt::new(&[6]).unwrap();
@@ -545,6 +556,7 @@ mod tests {
             .unwrap()
             .compute(SteinhardtInput {
                 neighbors: &nl_lean,
+                weights: None,
             })
             .unwrap_err();
         assert!(
@@ -600,7 +612,10 @@ mod tests {
 
         let err = Steinhardt::new(&[6])
             .unwrap()
-            .compute(SteinhardtInput { neighbors: &nl })
+            .compute(SteinhardtInput {
+                neighbors: &nl,
+                weights: None,
+            })
             .unwrap_err();
         assert!(
             matches!(err, ComputeError::BadShape { .. }),
@@ -619,8 +634,14 @@ mod tests {
         let s = Steinhardt::new(&[6]).unwrap();
         let r = Batch(s)
             .compute(vec![
-                SteinhardtInput { neighbors: &nl1 },
-                SteinhardtInput { neighbors: &nl2 },
+                SteinhardtInput {
+                    neighbors: &nl1,
+                    weights: None,
+                },
+                SteinhardtInput {
+                    neighbors: &nl2,
+                    weights: None,
+                },
             ])
             .unwrap();
         assert_eq!(r.len(), 2);
@@ -851,7 +872,7 @@ mod tests {
 
         // Deliberately not `expect_err`: the Ok payload is the whole q_ℓm
         // buffer, and dumping it buries the one thing the failure says.
-        let Err(err) = BondAverage::new(SphericalHarmonic { l: 6 }).compute(&nl) else {
+        let Err(err) = SphericalHarmonic::new(6).average(&nl, None) else {
             panic!("the bond average must refuse a cross-query table outright, but returned Ok");
         };
         assert!(
@@ -859,10 +880,10 @@ mod tests {
             "cross-query Neighbors must be BadShape; got {err:?}"
         );
 
-        let Err(err) = Steinhardt::new(&[6])
-            .unwrap()
-            .compute(SteinhardtInput { neighbors: &nl })
-        else {
+        let Err(err) = Steinhardt::new(&[6]).unwrap().compute(SteinhardtInput {
+            neighbors: &nl,
+            weights: None,
+        }) else {
             panic!("Steinhardt::compute must inherit the bond average's cross-query guard");
         };
         assert!(
