@@ -6,19 +6,20 @@ import pytest
 import molpy as mp
 
 
-def test_independent_turns_and_first_frame_spacing():
+@pytest.mark.parametrize("spacing", [1.0, 50.0])
+def test_independent_turns_and_first_frame_spacing(spacing):
     # A 60-degree turn has cosine 1/2. Doubling all coordinates preserves it.
-    r = np.array([[0, 0, 0], [1, 0, 0], [1.5, np.sqrt(3) / 2, 0]])
+    r = spacing * np.array([[0, 0, 0], [1, 0, 0], [1.5, np.sqrt(3) / 2, 0]])
     acc = mp.compute.PersistenceLength().accumulator()
     acc.push(positions=r, chains=[[0, 1, 2]], bonds=[[1, 0], [1, 2]])
     acc.push(positions=2 * r)
     result = acc.finish()
     np.testing.assert_array_equal(result.counts, [4, 2])
     np.testing.assert_allclose(result.correlation, [1, 0.5])
-    np.testing.assert_allclose(result.distances, [0, 1])
-    assert result.spacing == pytest.approx(1)
+    np.testing.assert_allclose(result.distances, [0, spacing])
+    assert result.spacing == pytest.approx(spacing)
     length, curve = result.fit()
-    assert length == pytest.approx(1 / np.log(2), rel=1e-10)
+    assert length == pytest.approx(spacing / np.log(2), rel=1e-10)
     np.testing.assert_allclose(curve, result.correlation, rtol=1e-10)
 
 

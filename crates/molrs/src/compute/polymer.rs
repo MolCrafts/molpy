@@ -46,7 +46,7 @@ pub struct PersistenceLengthFrame<'a> {
     pub bonds: Option<&'a [[usize; 2]]>,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct Backbones {
     n_atoms: usize,
     chains: Vec<Vec<usize>>,
@@ -201,10 +201,7 @@ impl Accumulate for PersistenceLengthAccumulator {
             }
         };
         let paths = supplied.as_ref().unwrap_or(&self.paths);
-        if supplied.is_some()
-            && self.n_samples != 0
-            && (paths.chains != self.paths.chains || paths.bonds != self.paths.bonds)
-        {
+        if supplied.is_some() && self.n_samples != 0 && paths != &self.paths {
             return Err(ComputeError::BadShape {
                 expected: "fixed chains and bonds".into(),
                 got: "changed topology".into(),
@@ -327,14 +324,24 @@ impl PersistenceLengthResult {
     /// Returns the length in Å and the fitted values at the sampled distances.
     ///
     /// # Errors
-    /// Returns a domain error if no finite positive decay is resolved.
+    /// Requires at least two paired distances and correlations. Returns a
+    /// domain error if no finite positive decay is resolved.
     pub fn fit(&self) -> Result<(f64, Array1<f64>), ComputeError> {
         const TOL: f64 = 1.49012e-8;
+        let n = self.distances.len();
+        let m = self.correlation.len();
+        if n < 2 || n != m {
+            return Err(ComputeError::BadShape {
+                expected: "at least two paired distances and correlations".into(),
+                got: format!("{n} distances and {m} correlations"),
+            });
+        }
         let undefined = || ComputeError::OutOfRange {
             field: "persistence length",
             value: "no identifiable finite positive exponential fit".into(),
         };
-        let residual = |a: f64| self.distances.mapv(|x| decay(-x / a)) - &self.correlation;
+        let curve = |a: f64| self.distances.mapv(|x| decay(-x / a));
+        let residual = |a| curve(a) - &self.correlation;
         let mut a: f64 = 1.;
         let mut r = residual(a);
         let mut cost = r.dot(&r);
@@ -349,6 +356,20 @@ impl PersistenceLengthResult {
             let j = (residual(a + h) - &r) / h;
             evals += 1;
             let curvature = j.iter().map(|v| v * v).sum::<f64>();
+            // At 1 Å both residuals can round to the same value for long bonds.
+            // Retry once before initializing the trust radius or Jacobian scale.
+            if evals == 2 && curvature == 0. {
+                a = self
+                    .distances
+                    .iter()
+                    .copied()
+                    .find(|x| *x > 0. && x.is_finite())
+                    .ok_or_else(undefined)?;
+                r = residual(a);
+                cost = r.dot(&r);
+                evals += 1;
+                continue;
+            }
             let norm = curvature.sqrt();
             if curvature == 0. || !curvature.is_finite() {
                 return Err(undefined());
@@ -359,8 +380,8 @@ impl PersistenceLengthResult {
             if projection == 0. {
                 break;
             }
+            let first = scale == 0.;
             scale = scale.max(norm);
-            let first = evals == 2;
             if first {
                 radius = 100. * scale * a;
             }
@@ -434,7 +455,7 @@ impl PersistenceLengthResult {
         {
             return Err(undefined());
         }
-        Ok((a, self.distances.mapv(|x| decay(-x / a))))
+        Ok((a, curve(a)))
     }
 }
 
@@ -448,6 +469,19 @@ mod tests {
         for i in 0..=1024 {
             let x = -(i as f64) / 32.;
             assert!((decay(x) - x.exp()).abs() <= f64::EPSILON * x.exp());
+        }
+    }
+
+    #[test]
+    fn fit_requires_at_least_two_paired_samples() {
+        for (n, m) in [(2, 3), (2, 1), (1, 2), (1, 1), (0, 0)] {
+            let result = PersistenceLengthResult {
+                distances: Array1::from_shape_fn(n, |i| i as f64),
+                correlation: Array1::from_elem(m, 0.5),
+                counts: Array1::ones(m),
+                spacing: 1.,
+            };
+            assert!(matches!(result.fit(), Err(ComputeError::BadShape { .. })));
         }
     }
 
