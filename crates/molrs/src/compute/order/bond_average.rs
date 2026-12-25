@@ -45,8 +45,9 @@ pub(crate) trait BondBasis {
     /// with the basis parity. Rows without a usable direction are undefined.
     ///
     /// # Errors
-    /// Reject unequal populations, missing displacements, invalid indices, mismatched
-    /// or invalid weights and zero total weight on usable bonds.
+    /// Reject unequal populations, missing displacements, non-finite direction
+    /// components, invalid distances or indices, mismatched or invalid weights
+    /// and zero total weight on usable bonds.
     fn average(
         &self,
         nlist: &Neighbors,
@@ -54,7 +55,12 @@ pub(crate) trait BondBasis {
     ) -> Result<QlmTable, ComputeError> {
         let disp = require_disp(nlist)?;
         let (n, n_ends) = bond_population(nlist)?;
-        let distances = if self.planar() { None } else { nlist.dist_sq() };
+        let planar = self.planar();
+        let (dimensions, distances) = if planar {
+            (2, None)
+        } else {
+            (3, nlist.dist_sq())
+        };
         if let Some(w) = weights
             && w.len() != nlist.n_pairs()
         {
@@ -93,6 +99,12 @@ pub(crate) trait BondBasis {
                 });
             }
             let bond = [disp[[k, 0]], disp[[k, 1]], disp[[k, 2]]];
+            if let Some(c) = bond[..dimensions].iter().position(|x| !x.is_finite()) {
+                return Err(ComputeError::NonFinite {
+                    where_: "pair disp",
+                    index: 3 * k + c,
+                });
+            }
             let dist_sq = distances.map(|d| d[k]);
             if let Some(d) = dist_sq {
                 if !d.is_finite() {
@@ -148,7 +160,7 @@ pub(crate) trait BondBasis {
         }
         Ok(QlmTable {
             order,
-            planar: self.planar(),
+            planar,
             values,
         })
     }
@@ -793,20 +805,20 @@ mod tests {
 
     #[test]
     fn polar_cosine_uses_the_supplied_distance() {
-        let pair = |dist_sq| {
+        let pair = |dist_sq, disp| {
             Neighbors::from_pairs(
                 [NeighborPair {
                     i: 0,
                     j: 1,
                     dist_sq,
-                    disp: [1., 0., 1.],
+                    disp,
                 }],
                 NeighborColumns::FULL,
                 QueryMode::SelfQuery { n_points: 2 },
             )
         };
         let basis = SphericalHarmonic::new(1);
-        let nl = pair(4.);
+        let nl = pair(4., [1., 0., 1.]);
         // Y10 = sqrt(3 / 4π) cos θ. Odd parity reverses its sign.
         let full = basis.average(&nl, None).unwrap();
         let lean = basis
@@ -817,7 +829,24 @@ mod tests {
         assert_eq!(full.values[[1, 1]], -full.values[[0, 1]]);
         assert!((lean.values[[0, 1]].re - pref / 2_f64.sqrt()).abs() < 1e-14);
         for invalid in [-1., 0., F::INFINITY, F::NAN] {
-            assert!(basis.average(&pair(invalid), None).is_err());
+            let bad = pair(invalid, [1., 0., 1.]);
+            assert!(basis.average(&bad, None).is_err());
+        }
+
+        let planar = PlanarHarmonic { k: 6 };
+        for columns in [NeighborColumns::FULL, NeighborColumns::DISP] {
+            let bad_z = pair(1., [1., 0., F::INFINITY]).repack(columns);
+            assert!(matches!(
+                basis.average(&bad_z, None),
+                Err(ComputeError::NonFinite { index: 2, .. })
+            ));
+            let psi = planar.average(&bad_z, None).unwrap();
+            assert_eq!(psi.values[[0, 0]], Complex::ONE);
+            let bad_y = pair(1., [1., F::NAN, 0.]).repack(columns);
+            assert!(matches!(
+                planar.average(&bad_y, None),
+                Err(ComputeError::NonFinite { index: 1, .. })
+            ));
         }
     }
 
