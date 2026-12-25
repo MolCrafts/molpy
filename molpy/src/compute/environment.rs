@@ -8,11 +8,10 @@ use molrs::compute::{
     AngularSeparationGlobal, AngularSeparationGlobalInput, AngularSeparationGlobalResult,
     AngularSeparationNeighbor, AngularSeparationNeighborInput, AngularSeparationNeighborResult,
     BondOrientationalOrder, BondOrientationalOrderInput, BondOrientationalOrderResult, Compute,
-    EnvironmentMatch, EnvironmentMatchInput, EnvironmentMatchResult, FeatureMatrix,
-    LocalBondProjection, LocalBondProjectionInput, LocalBondProjectionResult, LocalDescriptors,
-    LocalDescriptorsInput, LocalDescriptorsResult,
+    EnvironmentMatch, EnvironmentMatchInput, EnvironmentMatchResult, LocalBondProjection,
+    LocalBondProjectionInput, LocalBondProjectionResult, LocalDescriptors, LocalDescriptorsInput,
+    LocalDescriptorsResult,
 };
-use ndarray::Array2;
 use pyo3::prelude::*;
 use pyo3::types::PyComplex;
 
@@ -41,12 +40,7 @@ impl PyLocalDescriptorsResult {
     /// interleaved), one row per bond.
     #[getter]
     fn features<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let features = &self.inner;
-        let mut matrix = Array2::zeros((features.n_rows(), features.n_cols()));
-        for (row, mut out) in matrix.rows_mut().into_iter().enumerate() {
-            out.assign(&features.row(row));
-        }
-        matrix.to_py(py)
+        self.inner.features().to_py(py)
     }
 
     /// The descriptor of bond ``pair`` at ``(l, m)``, or ``None`` out of range.
@@ -135,7 +129,7 @@ described!(PyBondOrientationalOrder, BondOrientationalOrder);
 /// Spherical-harmonic descriptors of every bond up to ``l_max``
 /// (``molrs::compute::LocalDescriptors``).
 ///
-/// ``compute(neighbors=)``.
+/// ``compute(neighbors=, orientations=None)``.
 #[pyclass(module = "molpy.compute", name = "LocalDescriptors", frozen)]
 pub(crate) struct PyLocalDescriptors {
     inner: LocalDescriptors,
@@ -144,21 +138,29 @@ pub(crate) struct PyLocalDescriptors {
 #[pymethods]
 impl PyLocalDescriptors {
     #[new]
-    fn new(l_max: u32) -> Self {
-        Self {
-            inner: LocalDescriptors::new(l_max),
+    #[pyo3(signature = (l_max, *, mode = None, max_num_neighbors = None))]
+    fn new(l_max: u32, mode: Option<&str>, max_num_neighbors: Option<usize>) -> Result<Self> {
+        let mut inner = LocalDescriptors::new(l_max);
+        if let Some(mode) = mode {
+            inner = inner.with_mode(mode.parse()?);
         }
+        if let Some(k) = max_num_neighbors {
+            inner = inner.with_max_num_neighbors(k);
+        }
+        Ok(Self { inner })
     }
 
-    #[pyo3(signature = (*, neighbors))]
+    #[pyo3(signature = (*, neighbors, orientations = None))]
     fn compute(
         &self,
         py: Python<'_>,
         neighbors: PyRef<'_, PyNeighbors>,
+        orientations: Option<ArrayArg2<'_, f64>>,
     ) -> Result<PyLocalDescriptorsResult> {
         let out = {
             let input = LocalDescriptorsInput {
                 neighbors: &neighbors.inner,
+                orientations: orientations.as_ref().map(|q| q.as_array()),
             };
             py.detach(|| self.inner.compute(input))
         }?;

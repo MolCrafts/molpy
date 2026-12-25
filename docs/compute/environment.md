@@ -146,6 +146,39 @@ instance to `CenterOfMass` to locate each class (see [Shape](shape.md)).
 harmonics of every bond up to `l_max` as a feature matrix, ready for
 [Decomposition](decomposition.md).
 
+## Bond descriptors
+
+A bond direction depends on the observer. The default `mode="global"` uses
+the lab axes. To compare bonds around rotating particles, use
+`mode="particle_local"` and pass one nonzero scalar-first quaternion
+`(w, x, y, z)` per query to `compute`. Its inverse rotates each bond into
+the query frame. Only this mode accepts `orientations`.
+
+`mode="neighborhood"` uses the principal axes of the selected bonds about
+the query, ordered by increasing moment of inertia. Each bond contributes
+$|r|^2 I - rr^T$ without centering or weighting. Axis signs follow the
+shifted QR convention used by freud. Repeated moments leave the corresponding
+axes physically ambiguous.
+
+Supply directed rows with displacements. A half-shell table contributes
+only its stored directions. The first `max_num_neighbors` rows for each
+query determine both the axes and the descriptors, in input order regardless
+of distance. Zero means unlimited. Omitted rows keep their original positions
+and contain zeros. A selected coincident bond uses the south pole, so its
+constant harmonic is still $1/\sqrt{4\pi}$.
+
+```python
+bonds = mp.core.Neighbors(False, 2, 1, [0, 0], [0, 1],
+                          disp=[[3., 0., 0.], [0., 1., 0.]])
+calc = mp.compute.LocalDescriptors(2, mode="particle_local", max_num_neighbors=1)
+result = calc.compute(neighbors=bonds, orientations=np.array([[1., 0., 0., 1.]]))
+print(result.descriptor(0, 1, 1), result.features.shape)
+```
+
+Each row interleaves real and imaginary parts of normalized complex
+harmonics with the Condon–Shortley phase. For degree $l$ the orders run
+from $-l$ to $+l$, with the real part at column $2(l^2+l+m)$.
+
 ## When it goes wrong
 
 **The map is uniformly filled and you expected lobes.**

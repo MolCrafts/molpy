@@ -19,7 +19,7 @@ output! {
 }
 
 output! {
-    /// Spherical-harmonic descriptors per particle (`l_max`, `n_sphs`,
+    /// Spherical-harmonic descriptors per directed bond (`l_max`, `n_sphs`,
     /// `features`). A `FeatureMatrix` for `Pca` / `Kmeans`.
     LocalDescriptorsResult => mc::LocalDescriptorsResult
 }
@@ -81,18 +81,25 @@ pub struct LocalDescriptors {
 #[wasm_bindgen]
 impl LocalDescriptors {
     #[wasm_bindgen(constructor)]
-    pub fn new(l_max: u32) -> LocalDescriptors {
-        Self {
-            inner: mc::LocalDescriptors::new(l_max),
-        }
+    pub fn new(
+        l_max: u32,
+        mode: Option<String>,
+        max_num_neighbors: Option<usize>,
+    ) -> Result<LocalDescriptors, JsError> {
+        let inner = mc::LocalDescriptors::new(l_max)
+            .given(mode, |c, v| Ok(c.with_mode(v.parse()?)))?
+            .given(max_num_neighbors, |c, v| Ok(c.with_max_num_neighbors(v)))?;
+        Ok(Self { inner })
     }
 
-    /// `{ neighbors }`.
+    /// `{ neighbors, orientations? }`.
     pub fn compute(&self, data: &JsValue) -> Result<LocalDescriptorsResult, JsError> {
         let data = Fields::new(data, "LocalDescriptors")?;
         let neighbors = data.neighbors("neighbors")?;
+        let orientations = data.opt_matrix("orientations", Some(4))?;
         let input = mc::LocalDescriptorsInput {
             neighbors: &neighbors,
+            orientations: orientations.as_ref().map(|q| q.view()),
         };
         Ok(self.inner.compute(input)?.into())
     }

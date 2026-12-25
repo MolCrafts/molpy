@@ -196,6 +196,46 @@ class TestEnvironment:
         assert isinstance(z, complex)
         assert result.descriptor(0, 3, 0) is None
 
+    def test_descriptor_frames(self):
+        nb = mp.core.Neighbors(
+            False,
+            2,
+            3,
+            [1, 0, 1],
+            [0, 1, 1],
+            disp=[[2.0, 0.0, 0.0], [0.0] * 3, [0.0, 1.0, 0.0]],
+        )
+        q = np.array([[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 0.0]])
+        calc = mp.compute.LocalDescriptors(
+            1, mode="particle_local", max_num_neighbors=1
+        )
+        result = calc.compute(neighbors=nb, orientations=q)
+        assert result.descriptor(0, 1, 1) == pytest.approx(
+            1j * np.sqrt(3 / (8 * np.pi))
+        )
+        assert result.descriptor(1, 1, 0) == pytest.approx(-np.sqrt(3 / (4 * np.pi)))
+        np.testing.assert_array_equal(result.features[2], np.zeros(8))
+        np.testing.assert_array_equal(
+            result.features, calc.compute(neighbors=nb, orientations=-q).features
+        )
+        local = mp.compute.LocalDescriptors(0, mode="neighborhood").compute(
+            neighbors=nb
+        )
+        np.testing.assert_allclose(local.features[:, 0], 1 / np.sqrt(4 * np.pi))
+        for invalid in (None, q[:2], q[:, :3], q * 0, np.full_like(q, np.nan)):
+            with pytest.raises(ValueError):
+                calc.compute(neighbors=nb, orientations=invalid)
+        with pytest.raises(ValueError):
+            mp.compute.LocalDescriptors(1).compute(neighbors=nb, orientations=q)
+        with pytest.raises(ValueError):
+            mp.compute.LocalDescriptors(1, mode="unknown")
+
+    def test_descriptor_invalid_bonds(self):
+        for i, j, x in ((1, 0, 1.0), (0, 1, 1.0), (0, 0, np.inf)):
+            nb = mp.core.Neighbors(False, 1, 1, [i], [j], disp=[[x, 0.0, 0.0]])
+            with pytest.raises(ValueError):
+                mp.compute.LocalDescriptors(1).compute(neighbors=nb)
+
     def test_local_bond_projection(self, fcc):
         points, nb = fcc
         out = mc.LocalBondProjection().compute(

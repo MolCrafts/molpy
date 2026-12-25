@@ -429,8 +429,8 @@ pub use environment::{
     AngularSeparationNeighbor, AngularSeparationNeighborInput, AngularSeparationNeighborResult,
     BondOrientationalOrder, BondOrientationalOrderInput, BondOrientationalOrderResult,
     EnvironmentMatch, EnvironmentMatchInput, EnvironmentMatchResult, LocalBondProjection,
-    LocalBondProjectionInput, LocalBondProjectionResult, LocalDescriptors, LocalDescriptorsInput,
-    LocalDescriptorsResult,
+    LocalBondProjectionInput, LocalBondProjectionResult, LocalDescriptorMode, LocalDescriptors,
+    LocalDescriptorsInput, LocalDescriptorsResult,
 };
 pub use error::ComputeError;
 pub use fitting::{

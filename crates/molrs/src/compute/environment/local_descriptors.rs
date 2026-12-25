@@ -1,49 +1,66 @@
-//! Per-pair spherical-harmonic descriptors of the local neighborhood.
+//! Per-bond spherical harmonics in a query's coordinate frame.
 
-use molrs::core::Complex;
-use molrs::core::Neighbors;
-use molrs::op::F;
-use ndarray::{Array2, ArrayView1};
+mod frame;
+mod harmonics;
 
-use crate::compute::order::{BondBasis, SphericalHarmonic};
-use crate::compute::{Compute, ComputeError, FeatureMatrix, require_disp};
+use molrs::core::{Complex, Neighbors};
+use molrs::op::{F, quat_conj, quat_to_matrix, vec3};
+use ndarray::{Array2, ArrayView1, ArrayView2};
 
-/// `LocalDescriptors` analyzer (Sph-mode).
-///
-/// Mirrors `freud.environment.LocalDescriptors`
-/// ([source](https://github.com/glotzerlab/freud/blob/main/freud/environment/LocalDescriptors.cc)).
-///
-/// Configuration: the band limit `l_max`. Data: one snapshot's neighbor table
-/// with the `disp` column. For each neighbor pair `(i, j)` computes the
-/// complex spherical-harmonic coefficients `Y_ℓm(θ_ij, φ_ij)` for every ℓ
-/// from 0 to `l_max` — the spherical-harmonic bond basis Steinhardt averages.
-/// The output is a per-pair table of `n_sphs = Σ_{ℓ=0}^{l_max} (2ℓ + 1) =
-/// (l_max + 1)²` coefficients. These features are the standard input for ML
-/// models that classify local environments (e.g. crystal-vs-liquid
-/// classifiers, polymorph identifiers). A zero-length bond has no direction
-/// and gets an all-zero row.
-///
-/// Three modes are supported by freud (`LocalNeighborhood`,
-/// `Global`, `ParticleLocal`); the simplest **LocalNeighborhood** mode is
-/// implemented here, which expresses the bond direction in the lab frame.
-/// `ParticleLocal` (rotate by per-particle quaternion before evaluating
-/// `Y_ℓm`) is a follow-up.
+use crate::compute::{Compute, ComputeError, FeatureMatrix, require_disp, require_quaternions};
+use crate::op::direction;
+
+crate::compute::named_enum::named_enum! {
+    /// Coordinate axes for each directed bond.
+    pub enum LocalDescriptorMode {
+        /// Laboratory coordinates.
+        Global => "global",
+        /// Principal axes of inertia about the query.
+        Neighborhood => "neighborhood",
+        /// Axes carried by the query quaternion.
+        ParticleLocal => "particle_local",
+    }
+}
+
+/// Complex spherical harmonics through `l_max` for each supplied directed bond.
+/// A coincident bond points to the south pole by convention. Rows beyond
+/// the per-query limit stay zero and do not contribute to the inertia tensor.
 #[derive(Debug, Clone, Copy)]
 pub struct LocalDescriptors {
     l_max: u32,
+    mode: LocalDescriptorMode,
+    max_num_neighbors: usize,
 }
 
-/// The data a [`LocalDescriptors`] analyses.
+/// One snapshot's directed bonds and optional query frames.
 #[derive(Debug, Clone, Copy)]
 pub struct LocalDescriptorsInput<'a> {
-    /// One snapshot's neighbor table with the `disp` column.
+    /// Neighbor table with the displacement column.
     pub neighbors: &'a Neighbors,
+    /// Scalar-first quaternions, one per query, only for particle-local axes.
+    pub orientations: Option<ArrayView2<'a, F>>,
 }
 
 impl LocalDescriptors {
-    /// Spherical-harmonic band limit: descriptors for ℓ = 0…`l_max`.
+    /// All supplied bonds in the laboratory frame.
     pub fn new(l_max: u32) -> Self {
-        Self { l_max }
+        Self {
+            l_max,
+            mode: LocalDescriptorMode::Global,
+            max_num_neighbors: 0,
+        }
+    }
+
+    /// Choose the coordinate axes.
+    pub fn with_mode(mut self, mode: LocalDescriptorMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Keep the first K rows per query in table order. Zero means unlimited.
+    pub fn with_max_num_neighbors(mut self, k: usize) -> Self {
+        self.max_num_neighbors = k;
+        self
     }
 
     /// The band limit.
@@ -51,9 +68,9 @@ impl LocalDescriptors {
         self.l_max
     }
 
-    /// Coefficients per pair, `(l_max + 1)²`.
+    /// Coefficients per pair, saturated if the count exceeds address space.
     pub fn n_sphs(&self) -> usize {
-        ((self.l_max + 1) * (self.l_max + 1)) as usize
+        (self.l_max as usize).saturating_add(1).saturating_pow(2)
     }
 }
 
@@ -61,32 +78,107 @@ impl Compute for LocalDescriptors {
     type Input<'a> = LocalDescriptorsInput<'a>;
     type Output = LocalDescriptorsResult;
 
-    /// # Errors
-    /// [`ComputeError::BadShape`] for a table without `disp`.
     fn compute(
         &self,
         input: LocalDescriptorsInput<'_>,
     ) -> Result<LocalDescriptorsResult, ComputeError> {
+        let nl = input.neighbors;
+        let disp = require_disp(nl)?;
+        let n = nl.n_query_points();
         let n_sphs = self.n_sphs();
-        // The descriptors are spherical harmonics of the bond direction.
-        let disp = require_disp(input.neighbors)?;
-        let mut features = Array2::<F>::zeros((disp.nrows(), 2 * n_sphs));
-        let mut band = vec![Complex::ZERO; (2 * self.l_max + 1) as usize];
-        let bases: Vec<_> = (0..=self.l_max).map(SphericalHarmonic::new).collect();
-        for (row, mut out) in disp.outer_iter().zip(features.outer_iter_mut()) {
-            let bond = [row[0], row[1], row[2]];
-            let mut sph = 0_usize;
-            for basis in &bases {
-                let width = basis.n_components();
-                let values = &mut band[..width];
-                if !basis.evaluate(bond, None, values) {
-                    break;
+        if n_sphs > isize::MAX as usize / size_of::<Complex>() / nl.n_pairs().max(1) {
+            return Err(ComputeError::OutOfRange {
+                field: "l_max",
+                value: self.l_max.to_string(),
+            });
+        }
+        let bonds = disp
+            .as_slice()
+            .expect("packed displacements")
+            .as_chunks::<3>()
+            .0;
+        let mut counts = if self.max_num_neighbors == 0 {
+            Vec::new()
+        } else {
+            vec![0; n]
+        };
+        let mut selected = Vec::with_capacity(bonds.len());
+        for (k, ((&i, &j), bond)) in nl
+            .query_point_indices()
+            .iter()
+            .zip(nl.point_indices())
+            .zip(bonds)
+            .enumerate()
+        {
+            let i = i as usize;
+            if i >= n || j as usize >= nl.n_points() {
+                return Err(ComputeError::OutOfRange {
+                    field: "neighbor indices",
+                    value: format!("({i}, {j})"),
+                });
+            }
+            if let Some(c) = bond.iter().position(|x| !x.is_finite()) {
+                return Err(ComputeError::NonFinite {
+                    where_: "disp",
+                    index: 3 * k + c,
+                });
+            }
+            if self.max_num_neighbors != 0 {
+                if counts[i] == self.max_num_neighbors {
+                    continue;
                 }
-                for v in values.iter() {
-                    out[2 * sph] = v.re;
-                    out[2 * sph + 1] = v.im;
-                    sph += 1;
+                counts[i] += 1;
+            }
+            selected.push((k, i));
+        }
+        let frames = match (self.mode, input.orientations) {
+            (LocalDescriptorMode::Global, None) => None,
+            (LocalDescriptorMode::Neighborhood, None) => {
+                let mut tensors = vec![frame::Inertia::default(); n];
+                for &(k, i) in &selected {
+                    tensors[i].add(bonds[k]);
                 }
+                Some(
+                    tensors
+                        .into_iter()
+                        .map(frame::Inertia::axes)
+                        .collect::<Vec<_>>(),
+                )
+            }
+            (LocalDescriptorMode::ParticleLocal, Some(q)) => {
+                if q.nrows() != n {
+                    return Err(ComputeError::DimensionMismatch {
+                        what: "orientations (one per query)",
+                        expected: n,
+                        got: q.nrows(),
+                    });
+                }
+                Some(
+                    require_quaternions(q, "orientations")?
+                        .into_iter()
+                        .map(|q| quat_to_matrix(quat_conj(q)))
+                        .collect(),
+                )
+            }
+            _ => {
+                return Err(ComputeError::BadShape {
+                    expected: "orientations exactly for particle_local mode".into(),
+                    got: self.mode.to_string(),
+                });
+            }
+        };
+        let mut features = Array2::zeros((bonds.len(), 2 * n_sphs));
+        if !selected.is_empty() {
+            let basis = harmonics::Bands::new(self.l_max as usize);
+            let output = features.as_slice_mut().expect("row-major features");
+            for (k, i) in selected {
+                let unit = direction(bonds[k])
+                    .map(|v| match &frames {
+                        Some(axes) => axes[i].map(|axis| vec3::dot(axis, v)),
+                        None => v,
+                    })
+                    .unwrap_or([0., 0., -1.]);
+                basis.write(unit, &mut output[k * 2 * n_sphs..(k + 1) * 2 * n_sphs]);
             }
         }
         Ok(LocalDescriptorsResult {
@@ -114,13 +206,18 @@ pub struct LocalDescriptorsResult {
 }
 
 impl LocalDescriptorsResult {
+    /// Read-only interleaved feature matrix.
+    pub fn features(&self) -> &Array2<F> {
+        &self.features
+    }
+
     /// The coefficient `Y_ℓm` of pair `pair`, `ℓ ≤ l_max`, `|m| ≤ ℓ`; `None`
     /// outside those ranges or past the pair count.
     pub fn descriptor(&self, pair: usize, l: u32, m: i32) -> Option<Complex> {
         if l > self.l_max || m.unsigned_abs() > l || pair >= self.features.nrows() {
             return None;
         }
-        let sph = (l * l) as usize + (m + l as i32) as usize;
+        let sph = (l as usize).pow(2) + (i64::from(m) + i64::from(l)) as usize;
         Some(Complex::new(
             self.features[[pair, 2 * sph]],
             self.features[[pair, 2 * sph + 1]],
@@ -146,9 +243,12 @@ crate::compute::spec::compute_spec! {
     LocalDescriptors as "LocalDescriptors";
     params |s| {
         l_max: Int;
+        mode: Choice(LocalDescriptorMode::NAMES) = LocalDescriptorMode::Global => s.mode;
+        max_num_neighbors: Int = 0usize => s.max_num_neighbors;
     }
     inputs {
         neighbors: Neighbors;
+        orientations: Quaternions, optional;
     }
 }
 
@@ -159,6 +259,85 @@ mod tests {
     use crate::core::Cell;
     use molrs::core::SimBox;
     use molrs::core::ylm_complex;
+    #[test]
+    fn south_pole_and_omitted_bonds_are_distinct() {
+        let result = describe(4, &[[0.; 3], [0.; 3]], 10., 1.);
+        for l in 0..=4i32 {
+            for m in -l..=l {
+                let expected = if m == 0 {
+                    (-1.0_f64).powi(l) * ((2 * l + 1) as F / molrs::core::FOUR_PI).sqrt()
+                } else {
+                    0.
+                };
+                let y = result.descriptor(0, l as u32, m).unwrap();
+                assert!((y.re - expected).abs() < 1e-14);
+                assert_eq!(y.im, 0.);
+            }
+        }
+        assert_eq!(describe(0, &[[0.; 3]], 10., 1.).features().dim(), (0, 2));
+    }
+
+    #[test]
+    fn directed_prefix_sets_inertia_and_preserves_rows() {
+        use molrs::core::{NeighborColumns, NeighborPair, QueryMode};
+        let pairs = [
+            (0, [0., 3., 0.]),
+            (1, [0.; 3]),
+            (0, [2., 0., 0.]),
+            (0, [1., 0., 8.]),
+            (1, [1., 0., 0.]),
+            (1, [0., 1., 0.]),
+        ];
+        let nl = Neighbors::from_pairs(
+            pairs
+                .into_iter()
+                .enumerate()
+                .map(|(j, (i, disp))| NeighborPair {
+                    i,
+                    j: j as u32,
+                    disp,
+                    dist_sq: vec3::dot(disp, disp),
+                }),
+            NeighborColumns::DISP,
+            QueryMode::CrossQuery {
+                n_points: 6,
+                n_query_points: 3,
+            },
+        );
+        let input = LocalDescriptorsInput {
+            neighbors: &nl,
+            orientations: None,
+        };
+        let r = LocalDescriptors::new(1)
+            .with_mode(LocalDescriptorMode::Neighborhood)
+            .with_max_num_neighbors(2)
+            .compute(input)
+            .unwrap();
+        // The first two axes are y then x, without a handedness correction.
+        let a = (1.5 / molrs::core::FOUR_PI).sqrt();
+        assert!((r.descriptor(0, 1, 1).unwrap().re + a).abs() < 1e-14);
+        assert!((r.descriptor(2, 1, 1).unwrap().im + a).abs() < 1e-14);
+        assert!(r.descriptor(1, 1, 0).unwrap().re < 0.);
+        assert!(r.row(3).iter().chain(r.row(5)).all(|&x| x == 0.));
+        assert!(LocalDescriptors::new(u32::MAX).compute(input).is_err());
+    }
+
+    #[test]
+    fn query_quaternion_is_inverted() {
+        let simbox = SimBox::new(Cell::Lengths([10.; 3]), [0.; 3], [false; 3]).unwrap();
+        let nl = neighbors_of(&[[0.; 3], [1., 0., 0.]], &simbox, 1.5);
+        let q = ndarray::array![[1., 0., 0., 1.], [1., 0., 0., 0.]];
+        let calc = LocalDescriptors::new(1).with_mode(LocalDescriptorMode::ParticleLocal);
+        let r = calc
+            .compute(LocalDescriptorsInput {
+                neighbors: &nl,
+                orientations: Some(q.view()),
+            })
+            .unwrap();
+        let y = r.descriptor(0, 1, 1).unwrap();
+        assert!(y.re.abs() < 1e-14);
+        assert!((y.im - (1.5 / molrs::core::FOUR_PI).sqrt()).abs() < 1e-14);
+    }
 
     /// Descriptors of the self-query table over `positions` in an open cube.
     fn describe(l_max: u32, positions: &[[F; 3]], box_len: F, cutoff: F) -> LocalDescriptorsResult {
@@ -170,7 +349,10 @@ mod tests {
         .unwrap();
         let nl = neighbors_of(positions, &simbox, cutoff);
         LocalDescriptors::new(l_max)
-            .compute(LocalDescriptorsInput { neighbors: &nl })
+            .compute(LocalDescriptorsInput {
+                neighbors: &nl,
+                orientations: None,
+            })
             .unwrap()
     }
 
@@ -233,7 +415,10 @@ mod tests {
         let nl = neighbors_of(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], &simbox, 1.5)
             .repack(NeighborColumns::INDICES_ONLY);
         let err = LocalDescriptors::new(2)
-            .compute(LocalDescriptorsInput { neighbors: &nl })
+            .compute(LocalDescriptorsInput {
+                neighbors: &nl,
+                orientations: None,
+            })
             .unwrap_err();
         assert!(matches!(err, ComputeError::BadShape { .. }));
     }
