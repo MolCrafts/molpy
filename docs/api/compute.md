@@ -101,6 +101,7 @@ analysis family has its own page under [Compute](../compute/index.md).
 | pmft | `PmftXy`, `PmftXyt`, `PmftXyz`, `PmftR12` | [PMFT](../compute/pmft.md) and [query_orientations](../compute/pmft.md#different-query-and-point-populations) |
 | distribution | `DistributionFunction`, `CombinedDistribution`, `Axis` | [Distribution](../compute/distribution.md) |
 | internal coordinates | `BatOrder`, `Bat`, `BatCartesian` | [Bond-angle-torsion coordinates](../compute/distribution.md#reversible-bond-angle-torsion-coordinates) |
+| protein torsions | `ProteinTorsions`, `ProteinTorsionsResult` | [Protein torsions](../compute/protein-torsions.md) |
 | spatial | `SpatialDistribution`, `RegularGrid` | [Spatial](../compute/spatial.md) |
 | order | `Steinhardt`, `Hexatic`, `SolidLiquid`, `ContinuousCoordination`, `Nematic`, `Cubatic` | [Order](../compute/order.md) |
 | environment | `BondOrientationalOrder`, `LocalDescriptors`, `EnvironmentMatch`, `AngularSeparationNeighbor`, `AngularSeparationGlobal`, `LocalBondProjection` | [Environment](../compute/environment.md) |

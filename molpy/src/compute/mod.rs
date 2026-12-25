@@ -52,6 +52,7 @@ mod piercing;
 mod pmft;
 mod polymer;
 mod porosity;
+mod protein_torsions;
 mod rdf;
 mod residue_contacts;
 mod rmsd;
@@ -70,6 +71,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     spec::register(m)?;
     values::register(m)?;
     bat::register(m)?;
+    protein_torsions::register(m)?;
     time_series::register(m)?;
     rmsd::register(m)?;
     rmsf::register(m)?;

@@ -43,6 +43,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "BatOrder": {},
     "Bat": {},
     "BatCartesian": {},
+    "ProteinTorsions": {"family": "phi"},
     "TorsionStates": {"trans_cutoff": 2.0, "chain_length": 3},
     "StateTransitions": {"n_states": 3, "n_groups": 2},
     "CoordinationEnvironment": {

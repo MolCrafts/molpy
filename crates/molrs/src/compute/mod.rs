@@ -374,6 +374,7 @@ pub(crate) mod fixtures;
 mod grid;
 mod hbond;
 mod helix;
+mod image;
 mod kinetic;
 mod kmeans;
 mod named_enum;
@@ -383,6 +384,7 @@ mod piercing;
 mod pmft;
 mod polymer;
 mod porosity;
+mod protein_torsions;
 mod rdf;
 pub(crate) mod require;
 mod shape;
@@ -475,6 +477,9 @@ pub use polymer::{
 pub use porosity::{
     FreeVolume, FreeVolumeInput, FreeVolumeResult, PoreSizeDistribution, PoreSizeDistributionInput,
     PoreSizeDistributionResult, Sasa, SasaInput, SasaResult,
+};
+pub use protein_torsions::{
+    ProteinTorsion, ProteinTorsions, ProteinTorsionsInput, ProteinTorsionsResult,
 };
 pub use rdf::{Rdf, RdfAccumulator, RdfResult, SiteRdf, SiteRdfAccumulator, SiteRdfResult};
 /// Crate-internal: the input guards every neighbor-consuming kernel calls

@@ -152,6 +152,7 @@ fn cases() -> Result<Vec<Case>, ComputeError> {
         case(BatOrder),
         case(Bat),
         case(BatCartesian),
+        case(ProteinTorsions::new(crate::compute::ProteinTorsion::Phi)),
         case(TorsionStates::new(2.0, 3)?),
         case(StateTransitions::new(3, 2)?),
         case(CoordinationEnvironment::new(4, 3.8, 3.2)?),

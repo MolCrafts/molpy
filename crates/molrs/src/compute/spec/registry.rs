@@ -6,6 +6,7 @@ use crate::compute::ElapsedMsd;
 use crate::compute::HelixGeometry;
 use crate::compute::LinearDensity;
 use crate::compute::PersistenceLength;
+use crate::compute::ProteinTorsions;
 use crate::compute::Rmsd;
 use crate::compute::Rmsf;
 use crate::compute::SiteRdf;
@@ -43,6 +44,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         BatOrder::spec(),
         Bat::spec(),
         BatCartesian::spec(),
+        ProteinTorsions::spec(),
         TorsionStates::spec(),
         StateTransitions::spec(),
         CoordinationEnvironment::spec(),

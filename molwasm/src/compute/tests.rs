@@ -137,6 +137,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         BatOrder,
         Bat,
         BatCartesian,
+        ProteinTorsions,
         TorsionStates,
         StateTransitions,
         CoordinationEnvironment,
@@ -1224,6 +1225,33 @@ fn sasa_keeps_unselected_blockers() {
         Object::define_property(target, &key.into(), descriptor.unchecked_ref());
     }
     assert!(calc.compute(&input).is_ok());
+}
+
+#[wasm_bindgen_test]
+fn protein_torsions() {
+    let torsions = ok(ProteinTorsions::new("phi"));
+    let data = object(vec![
+        (
+            "atom_names",
+            list(vec!["C".into(), "N".into(), "CA".into(), "C".into()]),
+        ),
+        ("atom_residues", naturals(&[0, 1, 1, 1])),
+        ("residue_names", list(vec!["ALA".into(), "GLY".into()])),
+        ("residue_chains", naturals(&[0, 0])),
+        (
+            "positions",
+            shaped(
+                vec![0., 1., 0., 0., 0., 0., 1., 0., 0., 1., 0., 1.],
+                &[1, 4, 3],
+            ),
+        ),
+        ("boxes", list(vec![js_box(10.)])),
+    ]);
+    let result = ok(torsions.compute(&data));
+    assert_eq!(result.inner.residues, [1]);
+    assert_eq!(result.inner.angles[[0, 0]], std::f64::consts::FRAC_PI_2);
+    Reflect::set(&data, &"atom_names".into(), &list(vec![1.into()])).unwrap();
+    assert!(torsions.compute(&data).is_err());
 }
 
 #[wasm_bindgen_test]
