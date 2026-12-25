@@ -69,6 +69,16 @@ impl Axis {
         })
     }
 
+    /// Build from lattice spacing. Recovering it from the rounded upper
+    /// edge can shift internal faces by one or more representable values.
+    pub(crate) fn from_spacing(min: F, width: F, n_bins: usize) -> Result<Self, ComputeError> {
+        let max = min + n_bins as F * width;
+        Ok(Self {
+            width,
+            ..Self::new(min, max, n_bins)?
+        })
+    }
+
     /// Lower edge of bin 0.
     pub fn min(&self) -> F {
         self.min
@@ -84,7 +94,7 @@ impl Axis {
         self.n_bins
     }
 
-    /// Bin width, `(max − min) / n_bins`.
+    /// Bin width, supplied directly or computed as `(max − min) / n_bins`.
     pub fn width(&self) -> F {
         self.width
     }
@@ -214,7 +224,10 @@ impl Axis {
     /// `n · u · (4.01 + |min| / (max − min))` bins. A margin above their sum
     /// orders `x` against both edges of `⌊t⌋` the way the comparison would.
     /// This returns `n · 2u · (8 + (|min| + |max|) / (max − min))`, over
-    /// twice the sum; a margin of ½ or more disables the shortcut.
+    /// twice the sum for a bounds-derived width. With supplied spacing,
+    /// rounding `min + n · width` instead adds at most another `n · u ·
+    /// (2 + |max| / (max − min))` bins, also covered by this margin.
+    /// A margin of ½ or more disables the shortcut.
     #[inline]
     fn guess_margin(&self) -> F {
         self.n_bins as F
@@ -387,6 +400,19 @@ mod tests {
                     by_edges(&axis, x),
                     "axis ({min}, {max}, {n}), x = {x:e}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn supplied_spacing_matches_explicit_faces() {
+        for (min, width) in [(0., 0.1), (-1.3, 0.2), (1.0e6, 0.07)] {
+            let axis = Axis::from_spacing(min, width, 3).unwrap();
+            for i in 1..3 {
+                let face = min + i as F * width;
+                assert_eq!(axis.index_closed(face.next_down()).unwrap(), Some(i - 1));
+                assert_eq!(axis.index_closed(face).unwrap(), Some(i));
+                assert_eq!(axis.index_closed(face.next_up()).unwrap(), Some(i));
             }
         }
     }

@@ -273,11 +273,12 @@ water inside a stationary pore. Supply the selected positions in Å for each
 frame. The selection can change. An empty selection still contributes one
 frame to the average.
 
-Each point inside the grid contributes one visit to its voxel. Internal faces
-belong to the higher bin, and the last bin includes the outer face. Points
-outside the grid contribute nothing. The grid must be nonperiodic with
-positive diagonal voxel widths. Apply any alignment or wrapping before
-passing positions to the analysis.
+Each point inside the grid contributes one visit to its voxel. Along each
+axis, face $i$ lies at the origin plus $i$ times the supplied voxel width.
+An internal face belongs to the higher bin, and the last bin includes the
+outer face. Points outside the grid contribute nothing. The grid must be
+nonperiodic with positive diagonal voxel widths. Apply any alignment or
+wrapping before passing positions to the analysis.
 
 For $C_{ijk}$ visits in $T$ frames, the number density in Å$^{-3}$ is
 

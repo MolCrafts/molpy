@@ -5,6 +5,7 @@ use crate::op::F;
 use ndarray::{Array3, ArrayView2};
 
 /// Count visits on a nonperiodic Cartesian grid, including its upper faces.
+/// Internal faces at `origin + i * spacing` belong to voxel `i`.
 /// Each frame supplies selected positions in Å without alignment or wrapping.
 ///
 /// ```
@@ -51,11 +52,11 @@ impl LabDensity {
             });
         }
         let lower = grid.origin();
-        let upper = grid.voxel_corner(dims);
+        let basis = grid.basis();
         let axis = |i: usize| {
-            let a = Axis::new(lower[i], upper[i], dims[i])?;
+            let a = Axis::from_spacing(lower[i], basis[i][i], dims[i])?;
             let width = a.width();
-            if !width.is_finite() || lower[i] + width <= lower[i] || upper[i] - width >= upper[i] {
+            if !width.is_finite() || a.min() + width <= a.min() || a.max() - width >= a.max() {
                 return Err(ComputeError::OutOfRange {
                     field: "LabDensity voxel width",
                     value: width.to_string(),
@@ -186,6 +187,33 @@ crate::compute::spec::compute_spec! {
 mod tests {
     use super::*;
     use ndarray::{Array2, array};
+
+    #[test]
+    fn decimal_faces_use_the_supplied_spacing() -> Result<(), ComputeError> {
+        let grid = RegularGrid::new(
+            [0., -1., 2.],
+            [[0.1, 0., 0.], [0., 0.5, 0.], [0., 0., 2.]],
+            [3, 1, 1],
+            [false; 3],
+        )?;
+        let lab = LabDensity::new(grid)?;
+        let face: F = 0.1;
+        let upper = 3. * face;
+        for (x, visits) in [
+            (face.next_down(), [1, 0, 0]),
+            (face, [0, 1, 0]),
+            (face.next_up(), [0, 1, 0]),
+            (upper, [0, 0, 1]),
+            (upper.next_up(), [0, 0, 0]),
+        ] {
+            let frame = array![[x, -0.5, 4.]];
+            let result = lab.compute(&[frame.view(), Array2::zeros((0, 3)).view()])?;
+            let expected = Array3::from_shape_vec([3, 1, 1], visits.to_vec()).unwrap();
+            assert_eq!(result.counts, expected, "x = {x}");
+            assert_eq!(result.density, expected.mapv(|n| n as F * 5.));
+        }
+        Ok(())
+    }
 
     #[test]
     fn shifted_unequal_voxels_include_all_upper_faces() -> Result<(), ComputeError> {
