@@ -17,10 +17,11 @@ Every compute class has the same two steps:
   an entry per frame. Nothing here reads a ``Frame``.
 
 These are **streams only**, as in the core (``molrs::compute::Stream``):
-``Msd``, ``Vacf``, ``Rdf``, ``SiteRdf``, ``ContactSurvival`` and ``EnergyDrift`` have no ``compute``.
+``PersistenceLength``, ``Msd``, ``Vacf``, ``Rdf``, ``SiteRdf``,
+``ContactSurvival`` and ``EnergyDrift`` have no ``compute``.
 ``x.accumulator()`` hands out an accumulator (:class:`CorrelatorAccumulator` /
 :class:`RdfAccumulator` / :class:`SiteRdfAccumulator` / :class:`ContactSurvivalAccumulator` /
-:class:`EnergyDriftAccumulator`);
+:class:`PersistenceLengthAccumulator` / :class:`EnergyDriftAccumulator`);
 ``push`` one frame at a time and ``finish()`` reads the result, which does not
 consume the accumulator — memory stays bounded whatever the trajectory
 length.
@@ -132,6 +133,9 @@ from molpy._core import (
     MassDensityResult,
     MolecularMoments,
     Msd,
+    PersistenceLength,
+    PersistenceLengthAccumulator,
+    PersistenceLengthResult,
     Nematic,
     NematicResult,
     OneSidedSpectrum,
@@ -305,6 +309,9 @@ __all__ = [
     "LocalDescriptorsResult",
     "MolecularMoments",
     "Msd",
+    "PersistenceLength",
+    "PersistenceLengthAccumulator",
+    "PersistenceLengthResult",
     "Nematic",
     "NematicResult",
     "OneSidedSpectrum",

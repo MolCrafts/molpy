@@ -47,6 +47,7 @@ mod order;
 mod percolation;
 mod piercing;
 mod pmft;
+mod polymer;
 mod porosity;
 mod rdf;
 mod shape;
@@ -79,6 +80,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     cluster::register(m)?;
     percolation::register(m)?;
     piercing::register(m)?;
+    polymer::register(m)?;
     contacts::register(m)?;
     shape::register(m)?;
     decomposition::register(m)?;

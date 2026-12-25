@@ -2,6 +2,7 @@
 
 use std::sync::LazyLock;
 
+use crate::compute::PersistenceLength;
 use crate::compute::SiteRdf;
 use crate::compute::{
     AngularSeparationGlobal, AngularSeparationNeighbor, BinaryTransport, BondOrientationalOrder,
@@ -26,6 +27,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         // time series: the estimator, its surfaces, the series operations
         Correlator::spec(),
         Msd::spec(),
+        PersistenceLength::spec(),
         Vacf::spec(),
         BinaryTransport::spec(),
         RouseModes::spec(),

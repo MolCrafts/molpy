@@ -207,7 +207,10 @@ impl CloseContacts {
 }
 
 /// The flat `(i, j)` pairs of field `key`, as the core's `[usize; 2]` rows.
-fn index_pairs(data: &Fields<'_>, key: &str) -> Result<Vec<[usize; 2]>, mc::ComputeError> {
+pub(super) fn index_pairs(
+    data: &Fields<'_>,
+    key: &str,
+) -> Result<Vec<[usize; 2]>, mc::ComputeError> {
     Ok(data
         .tuples(key, 2)?
         .rows()

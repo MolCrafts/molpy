@@ -142,6 +142,7 @@ fn cases() -> Result<Vec<Case>, ComputeError> {
     let mut cases = vec![
         case(Correlator::new(LagKernel::Product, 8)),
         case(Msd::new(8)),
+        case(PersistenceLength),
         case(Vacf::new(8)),
         case(BinaryTransport::new(1.0)?),
         case(RouseModes::new(4, 2)?),

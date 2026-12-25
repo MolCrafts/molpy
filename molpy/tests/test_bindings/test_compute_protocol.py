@@ -45,6 +45,7 @@ class TestComputeProtocol:
         computes, streams = _compute_classes(), _stream_classes()
         stream_only = {
             "Msd",
+            "PersistenceLength",
             "Vacf",
             "Rdf",
             "SiteRdf",
