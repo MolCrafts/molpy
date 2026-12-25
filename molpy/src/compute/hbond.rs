@@ -118,7 +118,10 @@ impl PyHBonds {
     /// Returns:
     ///     Matching uint32 atom indices in ascending order.
     #[staticmethod]
-    #[pyo3(signature = (charges, *, categories=None, max_charge=-0.5))]
+    #[pyo3(
+        signature = (charges, *, categories=None, max_charge=-0.5),
+        text_signature = "(charges, *, categories=None, max_charge=-0.5)"
+    )]
     fn guess_acceptors<'py>(
         py: Python<'py>,
         charges: ArrayArg1<'_, f64>,
