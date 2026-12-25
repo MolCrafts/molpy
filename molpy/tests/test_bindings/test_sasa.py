@@ -29,10 +29,10 @@ def test_sasa_repeated_snapshots_and_residue_selection():
 
 def test_sasa_refuses_invalid_inputs():
     with pytest.raises(ValueError, match="probe_radius"):
-        mp.compute.Sasa(np.nan)
+        mp.compute.Sasa(probe_radius=np.nan)
     with pytest.raises(ValueError, match="n_sphere_points"):
         mp.compute.Sasa(n_sphere_points=0)
-    calc = mp.compute.Sasa(0)
+    calc = mp.compute.Sasa(probe_radius=0)
     positions = np.eye(3)
     radii = np.ones(3)
     with pytest.raises(ValueError, match="residues"):

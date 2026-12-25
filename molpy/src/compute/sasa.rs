@@ -32,10 +32,13 @@ pub(crate) struct PySasa {
 #[pymethods]
 impl PySasa {
     #[new]
-    #[pyo3(signature = (probe_radius = Sasa::DEFAULT_PROBE_RADIUS, *, n_sphere_points = Sasa::DEFAULT_N_SPHERE_POINTS))]
-    fn new(probe_radius: f64, n_sphere_points: usize) -> Result<Self> {
+    #[pyo3(signature = (*, probe_radius = None, n_sphere_points = None))]
+    fn new(probe_radius: Option<f64>, n_sphere_points: Option<usize>) -> Result<Self> {
         Ok(Self {
-            inner: Sasa::new(probe_radius, n_sphere_points)?,
+            inner: Sasa::new(
+                probe_radius.unwrap_or(Sasa::DEFAULT_PROBE_RADIUS),
+                n_sphere_points.unwrap_or(Sasa::DEFAULT_N_SPHERE_POINTS),
+            )?,
         })
     }
 

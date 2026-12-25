@@ -7492,7 +7492,7 @@ class FiniteFieldPolarizability:
 class Sasa:
     """Nonperiodic Shrake–Rupley solvent-accessible surface area."""
     def __new__(
-        cls, probe_radius: float = 1.4, *, n_sphere_points: int = 960
+        cls, *, probe_radius: float | None = None, n_sphere_points: int | None = None
     ) -> Self: ...
     def compute(
         self,
