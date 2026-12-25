@@ -324,6 +324,8 @@ mod tests {
                 .all(|s| (s - 11. / 16.).abs() < 1e-12)
         );
         assert!((r.order - 43. / 48.).abs() < 1e-12);
+        // The fitted axes bisect the twist, so H_xxxx = 4/5 - sin²(30°).
+        assert!((r.cubatic_tensor[[0, 0, 0, 0]] - 11. / 20.).abs() < 1e-7);
         assert_eq!(r.orientation, cubatic(&[ID, twist]).unwrap().orientation);
 
         let q = [0.1, 0.2, 0.3, 0.4];
@@ -334,6 +336,18 @@ mod tests {
                 assert_eq!(v, t[[l, k, i, j]]);
                 assert!((0..3).map(|a| t[[a, a, k, l]]).sum::<F>().abs() < 1e-12);
             }
+        }
+    }
+
+    #[test]
+    fn particle_scores_follow_input_rows() {
+        let twist = rotation([0., 0., 1.], 30_f64.to_radians());
+        let r = cubatic(&[twist, ID, ID]).unwrap();
+        // Squared distances from the mean scale as (2/3)² and (1/3)²
+        // of the pair distance, whose normalized square is 5/4.
+        assert_eq!(r.particle_order.len(), 3);
+        for (score, expected) in r.particle_order.iter().zip([4. / 9., 31. / 36., 31. / 36.]) {
+            assert!((score - expected).abs() < 1e-12);
         }
     }
 

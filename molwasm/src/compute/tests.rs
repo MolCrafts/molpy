@@ -711,6 +711,13 @@ fn cubatic_frame_order() {
         calc.compute(&object(vec![("directors", reals(&[0., 0., 1.]))]))
             .is_err()
     );
+    assert!(
+        calc.compute(&object(vec![
+            ("orientations", reals(&[1., 0., 0., 0.])),
+            ("directors", reals(&[0., 0., 1.])),
+        ]))
+        .is_err()
+    );
 }
 
 #[wasm_bindgen_test]
