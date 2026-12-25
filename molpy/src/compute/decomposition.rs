@@ -43,7 +43,7 @@ impl PyPcaResult {
 /// Args:
 ///     n_components: Number of principal axes to keep.
 ///     standardize: Divide centered columns by their sample deviations.
-///         Set to False for Cartesian covariance PCA.
+///         Defaults to True. Set to False for Cartesian covariance PCA.
 #[pyclass(module = "molpy.compute", name = "Pca", frozen)]
 pub(crate) struct PyPca {
     inner: Pca,
@@ -52,11 +52,13 @@ pub(crate) struct PyPca {
 #[pymethods]
 impl PyPca {
     #[new]
-    #[pyo3(signature = (n_components, *, standardize=Pca::DEFAULT_STANDARDIZE))]
-    fn new(n_components: usize, standardize: bool) -> Result<Self> {
-        Ok(Self {
-            inner: Pca::new(n_components)?.with_standardize(standardize),
-        })
+    #[pyo3(signature = (n_components, *, standardize=None))]
+    fn new(n_components: usize, standardize: Option<bool>) -> Result<Self> {
+        let mut inner = Pca::new(n_components)?;
+        if let Some(standardize) = standardize {
+            inner = inner.with_standardize(standardize);
+        }
+        Ok(Self { inner })
     }
 
     #[pyo3(signature = (*, features))]
