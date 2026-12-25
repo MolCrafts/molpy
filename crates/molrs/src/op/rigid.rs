@@ -395,17 +395,28 @@ pub fn place_from_internal_coords(
     angle: F,
     torsion: F,
 ) -> Vec3 {
-    let bc = unit_or_zero(sub(c, b));
-    let n = unit_or_zero(cross(sub(b, a), bc));
-    let m = cross(n, bc);
+    let ab = sub(b, a);
+    let bc = sub(c, b);
+    let axis = unit_or_zero(bc);
+    let reference = unit_or_zero(ab);
+    let cosine = dot(reference, axis);
+    // Use the BAT bond-angle sine for well-conditioned frames. Near
+    // collinearity, 1 - cos² loses precision, so normalize the cross
+    // product directly. Keep the same floor for degenerate arms.
+    let n = if cosine.abs() <= std::f64::consts::FRAC_1_SQRT_2
+        && norm(ab) >= F::EPSILON.sqrt()
+        && norm(bc) >= F::EPSILON.sqrt()
+    {
+        let sine = (1. - cosine * cosine).sqrt();
+        cross(reference, axis).map(|v| v / sine)
+    } else {
+        unit_or_zero(cross(ab, axis))
+    };
+    let m = cross(n, axis);
     let (st, ct) = angle.sin_cos();
     let (sp, cp) = torsion.sin_cos();
-    let d2 = [-bond * ct, bond * st * cp, bond * st * sp];
-    [
-        c[0] + bc[0] * d2[0] + m[0] * d2[1] + n[0] * d2[2],
-        c[1] + bc[1] * d2[0] + m[1] * d2[1] + n[1] * d2[2],
-        c[2] + bc[2] * d2[0] + m[2] * d2[1] + n[2] * d2[2],
-    ]
+    // Finish the unit displacement before scaling and translating it.
+    std::array::from_fn(|i| c[i] + bond * (m[i] * st * cp + n[i] * st * sp - axis[i] * ct))
 }
 
 /// Quaternion conjugate `q* = (w, −x, −y, −z)`.
@@ -847,6 +858,18 @@ mod tests {
         // (2, 0, 0, 0) is the identity rotation once normalised.
         let r = quat_to_matrix([2.0, 0.0, 0.0, 0.0]);
         assert_mat_close(r, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+    }
+
+    #[test]
+    fn nerf_translates_the_complete_displacement() {
+        // The axial and transverse terms each contribute -2.75 along x.
+        // Their sum rounds to -6 at this origin, separately they give -4.
+        let x = -2_f64.powi(53);
+        let a = [x - 4., 0., 0.];
+        let b = [x - 2., -2., 0.];
+        let c = [x, 0., 0.];
+        let d = place_from_internal_coords(a, b, c, 5.5, FRAC_PI_4, 0.);
+        assert_eq!(d[0] - x, -6.);
     }
 
     #[test]

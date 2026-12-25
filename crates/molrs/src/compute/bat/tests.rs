@@ -85,6 +85,27 @@ fn signed_torsions_and_edits() {
 }
 
 #[test]
+fn root_translation_rounds_once() {
+    let order = BatOrder
+        .compute(BatOrderInput {
+            bonds: &BONDS[..2],
+            masses: array![16., 12., 1.].view(),
+            initial_atom: None,
+        })
+        .unwrap();
+    // At 2^53 the spacing is 2. Both bonds contribute 2.75 along z.
+    let z = 2_f64.powi(53);
+    let rows = array![[0., 0., z, 0., 0., 0., 2.75, 5.5, 2. * PI / 3.]];
+    let result = BatCartesian
+        .compute(BatCartesianInput {
+            order: &order,
+            coordinates: rows.view(),
+        })
+        .unwrap();
+    assert_eq!(result.positions[[0, 2, 2]] - z, 6.);
+}
+
+#[test]
 fn translated_triatomic_root_across_a_face() {
     let order = &BatOrder
         .compute(BatOrderInput {

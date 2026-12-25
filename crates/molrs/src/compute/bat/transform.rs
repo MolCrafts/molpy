@@ -5,8 +5,8 @@ use ndarray::{Array2, Array3, ArrayView2, ArrayView3};
 use super::BatOrderResult;
 use crate::compute::{Compute, ComputeError, time_series::guards::require_finite};
 use crate::core::SimBox;
-use crate::op::vec3::{add, cross, dihedral, dot, norm, scale, sub};
-use crate::op::{F, Vec3, place_from_internal_coords, to_vec3};
+use crate::op::vec3::{add, cross, dihedral, dot, norm, sub};
+use crate::op::{F, Rigid, Vec3, place_from_internal_coords, to_vec3, transform_point};
 
 /// Convert a Cartesian trajectory to bond-angle-torsion coordinates.
 #[derive(Clone, Copy, Debug, Default)]
@@ -177,16 +177,22 @@ impl Compute for BatCartesian {
             let (st, ct) = row[4].sin_cos();
             let (sw, cw) = row[5].sin_cos();
             let (sa, ca) = row[8].sin_cos();
-            // Columns of Rz(phi) Ry(theta). Rotate the local third atom
-            // around z by omega before applying this basis.
-            let z = [cp * st, sp * st, ct];
-            let x = [cp * ct, sp * ct, -st];
-            let y = [-sp, cp, 0.];
+            // Build the root in its local frame before translating either
+            // bond. Using the translated second atom rounds the origin twice.
+            let pose = Rigid {
+                rotation: [
+                    [cp * ct, -sp, cp * st],
+                    [sp * ct, cp, sp * st],
+                    [-st, 0., ct],
+                ],
+                translation: [row[0], row[1], row[2]],
+            };
+            let radius = row[7] * sa;
+            let third = [radius * cw, radius * sw, row[6] - row[7] * ca];
             let (xyz, _) = frame.as_slice_mut().unwrap().as_chunks_mut::<3>();
-            xyz[i] = [row[0], row[1], row[2]];
-            xyz[j] = add(xyz[i], scale(z, row[6]));
-            let radial = add(scale(x, cw), scale(y, sw));
-            xyz[l] = add(xyz[j], scale(sub(scale(radial, sa), scale(z, ca)), row[7]));
+            xyz[i] = pose.translation;
+            xyz[j] = transform_point(&pose, [0., 0., row[6]]);
+            xyz[l] = transform_point(&pose, third);
             check_plane(sub(xyz[l], xyz[j]), sub(xyz[j], xyz[i]))?;
             for (p, &[a, b, c, d]) in order.placements().iter().enumerate() {
                 check_plane(sub(xyz[c], xyz[d]), sub(xyz[b], xyz[c]))?;
