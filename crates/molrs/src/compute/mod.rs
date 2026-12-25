@@ -339,7 +339,7 @@
 //! | `dielectric` | [`DipoleMoment`], [`StaticDielectric`], [`EwaldBoundary`] |
 //! | `kinetic` | [`KineticEnergy`] (and its temperature) of one state |
 //! | `rdf` | [`Rdf`], the pair distribution g(r), and its [`RdfAccumulator`] |
-//! | `density` | [`CorrelationFunction`], [`LocalDensity`], [`GaussianDensity`], [`SphereVoxelization`], [`SpatialDistribution`] |
+//! | `density` | [`CorrelationFunction`], [`LabDensity`], [`LocalDensity`], [`GaussianDensity`], [`SphereVoxelization`], [`SpatialDistribution`] |
 //! | `distribution` | [`DistributionFunction`] and [`CombinedDistribution`] of distances, angles and dihedrals |
 //! | `diffraction` | [`StaticStructureFactorDebye`], [`StaticStructureFactorDirect`], [`DiffractionPattern`] |
 //! | `dynamics` | [`VanHove`] G(r, t), [`PairPresence`] and its [`Presence`] series |
@@ -396,10 +396,11 @@ pub use contract::{Accumulate, Batch, Compute, FeatureMatrix, Partition, Stream,
 pub use decomposition::{Pca, PcaInput, PcaResult};
 pub use density::{
     CorrelationFunction, CorrelationFunctionInput, CorrelationFunctionResult, GaussianDensity,
-    GaussianDensityInput, GaussianDensityResult, LocalDensity, LocalDensityInput,
-    LocalDensityResult, MassDensity, MassDensityInput, MassDensityResult, SpatialDistribution,
-    SpatialDistributionAccumulator, SpatialDistributionFrame, SpatialDistributionResult,
-    SphereVoxelization, SphereVoxelizationInput, SphereVoxelizationResult,
+    GaussianDensityInput, GaussianDensityResult, LabDensity, LabDensityAccumulator,
+    LabDensityResult, LocalDensity, LocalDensityInput, LocalDensityResult, MassDensity,
+    MassDensityInput, MassDensityResult, SpatialDistribution, SpatialDistributionAccumulator,
+    SpatialDistributionFrame, SpatialDistributionResult, SphereVoxelization,
+    SphereVoxelizationInput, SphereVoxelizationResult,
 };
 pub use dielectric::{
     DipoleMoment, DipoleMomentInput, DipoleMomentResult, EwaldBoundary, StaticDielectric,

@@ -23,7 +23,8 @@ For regular sampling, ``Msd`` limits the history to ``max_lag``. For irregular
 sampling, :class:`ElapsedMsdAccumulator` retains every frame and stores
 particle sums for each distinct elapsed time.
 
-``Unwrap`` supports both contracts. Each push into its
+``LabDensity`` supports both contracts and returns a histogram from ``finish()``.
+``Unwrap`` also supports both contracts. Each push into its
 :class:`UnwrapAccumulator` returns the continuous coordinates for that frame.
 
 A result is a read-only object, and a result one compute produces is what the
@@ -125,6 +126,9 @@ from molpy._core import (
     LinearFitResult,
     LocalBondProjection,
     LocalBondProjectionResult,
+    LabDensity,
+    LabDensityAccumulator,
+    LabDensityResult,
     LocalDensity,
     LocalDensityResult,
     LocalDescriptors,
@@ -303,6 +307,9 @@ __all__ = [
     "LocalBondProjectionResult",
     "MassDensity",
     "MassDensityResult",
+    "LabDensity",
+    "LabDensityAccumulator",
+    "LabDensityResult",
     "LocalDensity",
     "LocalDensityResult",
     "LocalDescriptors",

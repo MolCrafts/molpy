@@ -90,6 +90,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "LocalDensity": {"r_max": 1.5},
     "GaussianDensity": {"dims": [4, 4, 4], "sigma": 0.5},
     "SphereVoxelization": {"dims": [4, 4, 4], "r_max": 0.5},
+    "LabDensity": {"grid": RegularGrid.centered([2.0] * 3, [2] * 3)},
     "SpatialDistribution": {"grid": RegularGrid.centered([4.0, 4.0, 4.0], [4, 4, 4])},
     "DistributionFunction": {"observable": "distance", "axis": Axis(0.0, 3.0, 10)},
     "CombinedDistribution": {
