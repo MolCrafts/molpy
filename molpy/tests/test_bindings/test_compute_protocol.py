@@ -47,6 +47,7 @@ class TestComputeProtocol:
             "Msd",
             "ElapsedMsd",
             "Rmsf",
+            "PersistenceLength",
             "Vacf",
             "Rdf",
             "SiteRdf",

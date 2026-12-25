@@ -381,6 +381,7 @@ mod order;
 mod percolation;
 mod piercing;
 mod pmft;
+mod polymer;
 mod porosity;
 mod rdf;
 pub(crate) mod require;
@@ -458,6 +459,10 @@ pub use order::{
 pub use percolation::{Percolation, PercolationInput, PercolationResult};
 pub use piercing::{RingPiercing, RingPiercingInput, RingPiercingResult};
 pub use pmft::{PairCoordinate, Pmft, PmftInput, PmftResult, R12, Xy, Xyt, Xyz};
+pub use polymer::{
+    PersistenceLength, PersistenceLengthAccumulator, PersistenceLengthFrame,
+    PersistenceLengthResult,
+};
 pub use porosity::{
     FreeVolume, FreeVolumeInput, FreeVolumeResult, PoreSizeDistribution, PoreSizeDistributionInput,
     PoreSizeDistributionResult,

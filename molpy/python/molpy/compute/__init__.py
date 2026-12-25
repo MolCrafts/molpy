@@ -16,7 +16,7 @@ Every compute class has the same two steps:
   ``CombinedDistribution``, ``SpatialDistribution``) takes one list per field,
   an entry per frame. Nothing here reads a ``Frame``.
 
-``Msd``, ``ElapsedMsd``, ``Rmsf``, ``Vacf``, ``Rdf``, ``SiteRdf``, ``ContactSurvival`` and ``EnergyDrift``
+``PersistenceLength``, ``Msd``, ``ElapsedMsd``, ``Rmsf``, ``Vacf``, ``Rdf``, ``SiteRdf``, ``ContactSurvival`` and ``EnergyDrift``
 are **streams only** (``molrs::compute::Stream``). Call ``x.accumulator()``,
 then ``push`` one frame at a time. You can keep pushing after ``finish()``.
 For regular sampling, ``Msd`` limits the history to ``max_lag``. For irregular
@@ -145,6 +145,9 @@ from molpy._core import (
     MassDensityResult,
     MolecularMoments,
     Msd,
+    PersistenceLength,
+    PersistenceLengthAccumulator,
+    PersistenceLengthResult,
     Nematic,
     NematicResult,
     OneSidedSpectrum,
@@ -331,6 +334,9 @@ __all__ = [
     "LocalDescriptorsResult",
     "MolecularMoments",
     "Msd",
+    "PersistenceLength",
+    "PersistenceLengthAccumulator",
+    "PersistenceLengthResult",
     "Nematic",
     "NematicResult",
     "OneSidedSpectrum",
