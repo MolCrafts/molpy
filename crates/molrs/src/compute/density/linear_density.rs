@@ -315,12 +315,20 @@ fn merge(total: &mut [[F; 2]], block: &[[F; 2]]) {
 // MDAnalysis stores positions and compound translations as float32.
 fn wrap(mut x: f32, length: f32) -> f32 {
     if x < -length || x >= 2. * length {
-        let images = (F::from(x) / F::from(length)).floor();
+        // MDAnalysis _ortho_pbc multiplies by the f64 reciprocal. Division
+        // can choose a different image at an exact multiple of the side.
+        let images = (F::from(x) * F::from(length).recip()).floor();
         // Beyond the exact integer range, a rounded image count can lose whole boxes.
         if images.abs() > 16_777_216. {
             x %= length;
         } else {
             x -= images as f32 * length;
+            // Multi-box shifts only recheck the face originally crossed.
+            // Preserve upper-face rounding for the slab histogram.
+            if images < 0. {
+                return if x < 0. { x + length } else { x };
+            }
+            return if x >= length { x - length } else { x };
         }
     }
     if x < 0. {
@@ -434,6 +442,30 @@ mod tests {
     use super::*;
     use crate::core::Cell;
     use ndarray::array;
+
+    #[test]
+    fn negative_images_near_the_upper_face() {
+        let cell = SimBox::new(Cell::Lengths([9.3, 77., 77.]), [0.; 3], [true; 3]).unwrap();
+        // In f32, -102.3 lies just below -11 box lengths. On the second
+        // axis -7 * 77 times the f64 reciprocal rounds just below -7,
+        // so the eight-box translation lands on the inclusive final edge.
+        let positions = array![[-102.3, -7. * 77., -77.]];
+        let masses = array![1.];
+        let charges = array![-1.];
+        let frame = LinearDensityFrame {
+            positions: positions.view(),
+            simbox: &cell,
+            masses: masses.view(),
+            charges: charges.view(),
+            partition: None,
+        };
+        let r = LinearDensity::new(1.).unwrap().compute(&[frame]).unwrap();
+        for (axis, bin) in [9, 76, 0].into_iter().enumerate() {
+            let density = 1. / (6.02214129e23 * 1e-24 * r.slice_volumes[axis]);
+            assert_eq!(r.mass_density[[axis, bin]], density);
+            assert_eq!(r.charge_density[[axis, bin]], -density);
+        }
+    }
 
     #[test]
     fn shared_edges_and_signed_moments() {
