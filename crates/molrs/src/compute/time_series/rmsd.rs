@@ -96,19 +96,13 @@ fn normalize(weights: &mut [F], field: &'static str) -> Result<(), ComputeError>
     Ok(())
 }
 
-#[inline]
-fn checked_point(
-    row: ArrayView1<'_, F>,
-    where_: &'static str,
-    i: usize,
-) -> Result<Vec3, ComputeError> {
-    let p = to_vec3(row);
-    require_finite(&p, where_).map_err(|mut error| {
-        if let ComputeError::NonFinite { index, .. } = &mut error {
-            *index += 3 * i;
-        }
-        error
-    })?;
+fn checked_point(p: Vec3, where_: &'static str, i: usize) -> Result<Vec3, ComputeError> {
+    if let Some(component) = p.iter().position(|v| !v.is_finite()) {
+        return Err(ComputeError::NonFinite {
+            where_,
+            index: 3 * i + component,
+        });
+    }
     Ok(p)
 }
 
@@ -138,7 +132,7 @@ impl Compute for Rmsd {
                     value: i.to_string(),
                 });
             }
-            checked_point(input.reference.row(i), "reference", i)
+            checked_point(to_vec3(input.reference.row(i)), "reference", i)
         };
         let template = input
             .fit
@@ -163,7 +157,7 @@ impl Compute for Rmsd {
         let mut fitted = Array1::zeros(frames);
         let mut groups = Array2::zeros((frames, reports.len()));
         for (t, frame) in input.positions.outer_iter().enumerate() {
-            let point = |i| checked_point(frame.row(i), "positions", t * n + i);
+            let point = |i| checked_point(to_vec3(frame.row(i)), "positions", t * n + i);
             for (p, &i) in mobile.iter_mut().zip(input.fit) {
                 *p = point(i)?;
             }
