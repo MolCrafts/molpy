@@ -109,6 +109,7 @@ struct Grid {
     volumes: Array1<F>,
     scratch: Vec<[F; 2]>,
     block: Vec<[F; 2]>,
+    members: Vec<(u64, usize)>,
     moments: Vec<[F; 4]>,
     n_frames: usize,
 }
@@ -155,6 +156,7 @@ impl Grid {
             volumes: Array1::from_iter(counts.map(|c| F::from(volume) / c as F)),
             scratch: vec![[0.; 2]; 3 * n],
             block: Vec::new(),
+            members: Vec::new(),
             moments: vec![[0.; 4]; 3 * n],
             n_frames: 0,
         })
@@ -205,9 +207,10 @@ impl Grid {
         let sites = if let Some(groups) = frame.partition {
             // Stable key order preserves member summation and compound order.
             // Anchor subtraction can move a center across an exact slab edge.
-            let mut members: Vec<_> = (0..groups.n_items())
-                .filter_map(|i| groups.group_of(i).map(|k| (k, i)))
-                .collect();
+            let members = &mut self.members;
+            members.clear();
+            members
+                .extend((0..groups.n_items()).filter_map(|i| groups.group_of(i).map(|k| (k, i))));
             members.sort_by_key(|&(k, _)| k);
             let mut count = 0;
             for group in members.chunk_by(|a, b| a.0 == b.0) {
