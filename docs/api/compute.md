@@ -94,7 +94,7 @@ analysis family has its own page under [Compute](../compute/index.md).
 | density | `LocalDensity`, `GaussianDensity`, `SphereVoxelization` | [Density](../compute/density.md) |
 | porosity | `FreeVolume`, `PoreSizeDistribution` | [Porosity](../compute/porosity.md) |
 | diffraction | `StaticStructureFactorDebye`, `StaticStructureFactorDirect`, `DiffractionPattern` | [Diffraction](../compute/diffraction.md) |
-| pmft | `PmftXy`, `PmftXyt`, `PmftXyz`, `PmftR12` | [PMFT](../compute/pmft.md) |
+| pmft | `PmftXy`, `PmftXyt`, `PmftXyz`, `PmftR12` | [PMFT](../compute/pmft.md) and [query_orientations](../compute/pmft.md#different-query-and-point-populations) |
 | distribution | `DistributionFunction`, `CombinedDistribution`, `Axis` | [Distribution](../compute/distribution.md) |
 | spatial | `SpatialDistribution`, `RegularGrid` | [Spatial](../compute/spatial.md) |
 | order | `Steinhardt`, `Hexatic`, `SolidLiquid`, `ContinuousCoordination`, `Nematic`, `Cubatic` | [Order](../compute/order.md) |

@@ -177,10 +177,9 @@ infinities that bias the result.
 Everything above ran in the lab frame, which — as the section before last
 insisted — is not yet a PMFT. Here is the part that makes it one.
 
-`orientations` is one planar angle per particle, and "particle" means **row of
-the neighbour table's point set**: the same array is indexed by both $i$ and
-$j$ of every pair, so it needs **one entry per atom in the frame**, not one per
-rigid body. Atoms belonging to the same body simply repeat its angle.
+For a self query, `orientations` supplies one planar angle for each row of
+the point set. Both endpoints index that array. Atoms belonging to the same
+rigid body repeat its angle.
 
 Build a system of 200 two-atom rods, each with a random in-plane orientation:
 
@@ -216,7 +215,7 @@ print(theta.shape, rods["atoms"].n_rows)   # -> (400,) 400
 ```
 
 Give one angle per rod instead and the compute refuses with
-`ValueError: orientations vs query points dimension mismatch: expected 400,
+`ValueError: orientations vs points dimension mismatch: expected 400,
 got 200`. If you see it, count angles against atoms.
 
 The map is now genuinely different from the lab-frame one, because each
@@ -241,8 +240,8 @@ need:
 | Compute | Bins a bond as | Orientations |
 |---|---|---|
 | `PmftXy(x_max, y_max, n_x, n_y)` | $(x, y)$ in the query particle's frame (2-D) | planar angles, or none (lab frame) |
-| `PmftXyt(x_max, y_max, n_x, n_y, n_t)` | $(x, y)$ plus the relative orientation $\theta$ | planar angles, required |
-| `PmftR12(r_max, n_r, n_t1, n_t2)` | distance and the bond angle in each particle's frame | planar angles, required |
+| `PmftXyt(x_max, y_max, n_x, n_y, n_t)` | $(x, y)$ plus the point angle from the reverse bond $\theta$ | planar angles, required |
+| `PmftR12(r_max, n_r, n_t1, n_t2)` | distance and the point and query angles from the directed bonds | planar angles, required |
 | `PmftXyz(x_max, y_max, z_max, n_x, n_y, n_z)` | $(x, y, z)$ in the query particle's frame (3-D) | `(w, x, y, z)` quaternions, or none |
 
 The rod system above already has everything `PmftXyt` needs:
@@ -255,6 +254,48 @@ torque = PmftXyt(x_max=6.0, y_max=6.0, n_x=20, n_y=20, n_t=12).compute(
 )
 print(torque.raw_counts.shape, len(torque.edges))   # -> (20, 20, 12) 3
 ```
+
+## Different query and point populations
+
+To study a solvent around a solute, index the solvent points and search from
+the solute sites. Each row is directed from query $i$ to point $j$. Equal
+indices still describe a real pair because the indices belong to separate
+populations.
+
+```python
+import molpy as mp
+import numpy as np
+
+box = mp.core.Box(mp.core.Cell.lengths([10.0] * 3))
+points = np.array([[1.0, 0, 0], [3.0, 1, 0], [7.0, 7, 0]])
+queries = np.array([[0.0, 0, 0], [3.0, 0, 0]])
+pairs = mp.core.NeighborQuery(box, points, 1.5).query(queries)
+a = np.array([np.pi / 2, 0.0])
+b = np.array([0.0, np.pi / 4, 0.0])
+xy = mp.compute.PmftXy(2, 2, 4, 4).compute(pairs=pairs, query_orientations=a)
+xyt = mp.compute.PmftXyt(2, 2, 4, 4, 8).compute(
+    pairs=pairs, orientations=b, query_orientations=a
+)
+print(xy.raw_counts.sum(), xyt.raw_counts.sum())  # 2 2
+```
+
+`PmftXy` uses query angles of shape `(Nq,)` in radians. `PmftXyz` uses query
+quaternions of shape `(Nq, 4)` in scalar-first order. Both accept a single
+array through `query_orientations`, or through `orientations` when shared
+between equal-sized populations. Omit both to use the lab frame.
+
+`PmftXyt` and `PmftR12` require point angles `orientations` of shape `(Np,)`.
+Supply `query_orientations` of shape `(Nq,)` whenever the populations differ
+in size or angle assignment. Otherwise the point array supplies both angles.
+A self query uses one shared array and counts each bond in both directions.
+
+For displacement $(x,y)$ let $\phi=\operatorname{atan2}(y,x)$ and
+$\psi=\operatorname{atan2}(-y,-x)$. XYT rotates the bond by $-a_i$ and
+bins $b_j-\psi$ as the third coordinate. R12 bins distance, $b_j-\phi$ and
+$a_i-\psi$. Both wrap angles into $[0,2\pi)$ and use the signed zeros of
+`atan2` for coincident sites. Cross queries normalize by $N_q N_p$ ordered
+pairs. Self queries exclude each particle's own site and use $N(N-1)$,
+where freud uses $N^2$.
 
 ## When it goes wrong
 

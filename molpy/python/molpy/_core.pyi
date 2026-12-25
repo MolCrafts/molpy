@@ -8384,7 +8384,11 @@ class PmftR12:
     """PMFT in ``(r, θ1, θ2)`` of 2-D pairs (``molrs::compute::Pmft<R12>``)."""
     def __new__(cls, r_max: float, n_r: int, n_t1: int, n_t2: int) -> Self: ...
     def compute(
-        self, *, pairs: Neighbors, orientations: ArrayF | None = None
+        self,
+        *,
+        pairs: Neighbors,
+        orientations: ArrayF,
+        query_orientations: ArrayF | None = None,
     ) -> PmftResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
@@ -8411,7 +8415,11 @@ class PmftXy:
     (``molrs::compute::Pmft<Xy>``)."""
     def __new__(cls, x_max: float, y_max: float, n_x: int, n_y: int) -> Self: ...
     def compute(
-        self, *, pairs: Neighbors, orientations: ArrayF | None = None
+        self,
+        *,
+        pairs: Neighbors,
+        orientations: ArrayF | None = None,
+        query_orientations: ArrayF | None = None,
     ) -> PmftResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
@@ -8424,7 +8432,11 @@ class PmftXyt:
         cls, x_max: float, y_max: float, n_x: int, n_y: int, n_t: int
     ) -> Self: ...
     def compute(
-        self, *, pairs: Neighbors, orientations: ArrayF | None = None
+        self,
+        *,
+        pairs: Neighbors,
+        orientations: ArrayF,
+        query_orientations: ArrayF | None = None,
     ) -> PmftResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
@@ -8438,7 +8450,11 @@ class PmftXyz:
         cls, x_max: float, y_max: float, z_max: float, n_x: int, n_y: int, n_z: int
     ) -> Self: ...
     def compute(
-        self, *, pairs: Neighbors, orientations: ArrayF | None = None
+        self,
+        *,
+        pairs: Neighbors,
+        orientations: ArrayF | None = None,
+        query_orientations: ArrayF | None = None,
     ) -> PmftResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...

@@ -859,6 +859,38 @@ fn environment_and_pmft_read_neighbour_handles() {
     assert_eq!(pmft.inner.density.dim(), (4, 4));
 }
 
+#[wasm_bindgen_test]
+fn pmft_cross_orientations() {
+    let points = frame(&[[1., 0., 0.], [5., 5., 0.]], 10., true);
+    let query = frame(&[[0.; 3]], 10., true);
+    let search = crate::core::NeighborQuery::new(&points, 1.5).unwrap();
+    let pairs = search.query(&query).unwrap();
+    let angles = reals(&[std::f64::consts::FRAC_PI_2]);
+    let data = object(vec![
+        ("pairs", pairs.into()),
+        ("query_orientations", angles),
+    ]);
+    let xy = ok(ok(PmftXy::new(2., 2., 4, 4)).compute(&data));
+    assert_eq!(xy.inner.raw_counts[[2, 1]], 1);
+    assert!(message(ok(PmftXyt::new(2., 2., 4, 4, 4)).compute(&data)).contains("orientations"));
+    assert!(message(ok(PmftR12::new(2., 2, 4, 4)).compute(&data)).contains("orientations"));
+    let data = object(vec![
+        ("pairs", search.query(&query).unwrap().into()),
+        ("query_orientations", shaped(vec![0., 0., 0., 1.], &[1, 4])),
+    ]);
+    let xyz = ok(ok(PmftXyz::new(2., 2., 2., 4, 4, 4)).compute(&data));
+    assert_eq!(xyz.inner.raw_counts[[1, 2, 2]], 1);
+    let data = object(vec![
+        ("pairs", search.query(&query).unwrap().into()),
+        ("orientations", reals(&[0., 1.])),
+        ("query_orientations", reals(&[std::f64::consts::FRAC_PI_2])),
+    ]);
+    let xyt = ok(ok(PmftXyt::new(2., 2., 4, 4, 4)).compute(&data));
+    assert_eq!(xyt.inner.raw_counts[[2, 1, 2]], 1);
+    let r12 = ok(ok(PmftR12::new(2., 2, 4, 4)).compute(&data));
+    assert_eq!(r12.inner.raw_counts[[1, 0, 3]], 1);
+}
+
 #[cfg(feature = "voronoi")]
 #[wasm_bindgen_test]
 fn voronoi_cells_feed_the_void_analysis() {

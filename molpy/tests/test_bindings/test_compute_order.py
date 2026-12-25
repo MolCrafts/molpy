@@ -210,6 +210,58 @@ class TestEnvironment:
 
 
 class TestPmft:
+    def test_cross_orientations(self):
+        box = mp.core.Box(mp.core.Cell.lengths([10.0] * 3))
+        points = np.array([[1.0, 0, 0], [5.0, 5, 0], [7.0, 7, 0]])
+        pairs = mp.core.NeighborQuery(box, points, 1.5).query(np.zeros((1, 3)))
+        query = np.array([np.pi / 2])
+        angles = np.array([0.0, 1.0, 2.0])
+        xy = mp.compute.PmftXy(2, 2, 4, 4)
+        rotated = xy.compute(pairs=pairs, query_orientations=query)
+        assert rotated.raw_counts[2, 1] == 1
+        assert xy.compute(pairs=pairs).raw_counts[3, 2] == 1
+        with pytest.raises(ValueError):
+            xy.compute(pairs=pairs, orientations=angles, query_orientations=query)
+        xyz = mp.compute.PmftXyz(2, 2, 2, 4, 4, 4)
+        quat = np.array([[0.0, 0, 0, 1]])
+        assert (
+            xyz.compute(pairs=pairs, query_orientations=quat).raw_counts[1, 2, 2] == 1
+        )
+        with pytest.raises(ValueError):
+            xyz.compute(pairs=pairs, query_orientations=np.zeros((1, 4)))
+        xyt = mp.compute.PmftXyt(2, 2, 4, 4, 4)
+        r12 = mp.compute.PmftR12(2, 2, 4, 4)
+        for estimator, cell in [(xyt, (2, 1, 2)), (r12, (1, 0, 3))]:
+            result = estimator.compute(
+                pairs=pairs, orientations=angles, query_orientations=query
+            )
+            assert result.raw_counts[cell] == result.raw_counts.sum() == 1
+            with pytest.raises(TypeError, match="orientations"):
+                estimator.compute(pairs=pairs, query_orientations=query)
+            with pytest.raises(ValueError, match="orientations for"):
+                estimator.compute(
+                    pairs=pairs, orientations=None, query_orientations=query
+                )
+            with pytest.raises(ValueError):
+                estimator.compute(pairs=pairs, orientations=angles)
+            with pytest.raises(ValueError):
+                estimator.compute(
+                    pairs=pairs, orientations=query, query_orientations=query
+                )
+
+    def test_equal_cross_populations_can_have_distinct_angles(self):
+        box = mp.core.Box(mp.core.Cell.lengths([10.0] * 3))
+        points = np.array([[1.0, 0, 0]])
+        pairs = mp.core.NeighborQuery(box, points, 1.5).query(np.zeros((1, 3)))
+        r12 = mp.compute.PmftR12(2, 2, 4, 4)
+        shared = r12.compute(pairs=pairs, orientations=np.zeros(1))
+        separate = r12.compute(
+            pairs=pairs,
+            orientations=np.zeros(1),
+            query_orientations=np.array([np.pi / 2]),
+        )
+        assert shared.raw_counts[1, 0, 2] == separate.raw_counts[1, 0, 3] == 1
+
     @pytest.mark.parametrize(
         ("cls", "args"),
         [
