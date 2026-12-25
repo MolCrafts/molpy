@@ -87,7 +87,9 @@ class TestOrder:
                 np.testing.assert_allclose(result.coord, 6.0)
             else:
                 np.testing.assert_allclose(result.coord[:, 0], 72 / 13)
-                np.testing.assert_allclose(log, 6 - np.log(0.75) / np.log(6), rtol=1e-12)
+                np.testing.assert_allclose(
+                    log, 6 - np.log(0.75) / np.log(6), rtol=1e-12
+                )
                 np.testing.assert_allclose(exp, 4 + 2 * np.cosh(1 / 12), rtol=1e-12)
                 fractions = sorted(f.pyramid_volume / 32 for f in cells.faces[0])
                 np.testing.assert_allclose(fractions, [1 / 12, *([1 / 6] * 4), 1 / 4])
