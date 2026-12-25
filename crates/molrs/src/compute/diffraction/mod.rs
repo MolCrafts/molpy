@@ -21,3 +21,19 @@ pub use direct::{
     StaticStructureFactorDirect, StaticStructureFactorDirectInput,
     StaticStructureFactorDirectResult,
 };
+
+/// Both structure factors normalize by the number of scatterers.
+fn validate_scatterers(
+    positions: ndarray::ArrayView2<'_, crate::op::F>,
+) -> Result<(), super::ComputeError> {
+    if positions.ncols() != 3 {
+        return Err(super::ComputeError::BadShape {
+            expected: "positions N × 3".into(),
+            got: format!("N × {}", positions.ncols()),
+        });
+    }
+    if positions.nrows() == 0 {
+        return Err(super::ComputeError::EmptyInput);
+    }
+    Ok(())
+}

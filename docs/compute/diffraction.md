@@ -27,20 +27,19 @@ $$
 MolPy evaluates this directly from coordinates — no histogram and no Fourier
 transform of $g(r)$.
 
-One property of that evaluation matters more than it first appears: the sum runs
-over **literal pair distances, not minimum-image distances**. The estimator
-treats your coordinates as an isolated cluster in open space, even when
-the frame has a periodic box — which is why its `compute` takes positions and
-no box. This matches freud's Debye implementation, and it has
-two consequences. Pairs are counted out to the full diagonal of the box rather
-than being capped at $L/2$, and the configuration has a surface, so the
-outermost atoms have fewer neighbours than bulk ones. For the 500-atom argon box
-used below, that surface is a real finite-size effect on peak heights — it is
-part of why the main peak comes out lower than the experimental value quoted
-later. Peak *positions* are robust; absolute intensities from a small box are
-not.
+Choose the distance convention to match the sample. With positions alone,
+`StaticStructureFactorDebye` uses raw Cartesian distances. This describes an
+isolated cluster, where surface atoms have fewer neighbours than bulk atoms.
+The 500-atom argon example below uses this convention, so its finite surface
+affects the peak heights. Pass `simbox` to use the minimum image along each
+periodic axis. Both modes include all pairs without a cutoff.
 
-The equivalent statement in terms of $g(r)$ makes the connection explicit:
+Each self pair contributes one, as do coincident particles and every pair at
+$k=0$, even with `sinc_tolerance=0`. The normalized sum at zero is therefore
+$N^2/N=N$. Both structure factor estimators raise `ValueError` for an empty
+population because division by $N$ would be undefined.
+
+For a homogeneous bulk fluid at nonzero $k$, the connection to $g(r)$ is
 
 $$
 S(k) = 1 + 4\pi\rho\int_{0}^{\infty} r^{2}\,[g(r)-1]\,
@@ -49,7 +48,7 @@ $$
 
 Note what is being transformed: $g(r) - 1$, the *deviation* from randomness. A
 structureless fluid has $g = 1$ everywhere, the integral vanishes, and
-$S(k) = 1$ at every $k$. Structure in real space is what puts features in
+$S(k) = 1$ at every nonzero $k$. Structure in real space is what puts features in
 reciprocal space.
 
 ## Reading a real curve
@@ -128,15 +127,12 @@ frame.box = mp.Box(mp.core.Cell.lengths([4 * a] * 3))
 ```
 
 Where to evaluate $S(k)$ is configuration, so the $k$ grid goes to the
-constructor. The data is one snapshot's positions, read from the frame; the
-Debye sum runs over every pair as given and takes no box. The result carries
-`k_values`, `sk` and `n_particles`:
+constructor. Here we use the positions alone to study a finite crystal.
+The result carries `k_values`, `sk` and `n_particles`.
 
 ```python
-from molpy.compute import StaticStructureFactorDebye
-
 k = np.linspace(1.0, 4.5, 140)
-debye = StaticStructureFactorDebye(k)
+debye = mp.compute.StaticStructureFactorDebye(k)
 sf = debye.compute(positions=frame.coords)
 
 print(sf.n_particles)                              # -> 256
@@ -167,23 +163,31 @@ frame. Doubling the atom count quadruples the work, and a 1000-point $k$ grid
 costs ten times a 100-point one. Choose the coarsest grid that resolves your
 peaks.
 
-### The periodic estimator samples the reciprocal lattice of the box
+### Distances across a periodic boundary
 
-The Debye sum treats the configuration as an isolated cluster. A periodic box
-admits a second estimator that respects the periodicity: evaluate the density's
-Fourier component $\rho_{\mathbf k} = \sum_j e^{-i\mathbf k\cdot\mathbf r_j}$ only at
-wavevectors compatible with the box, $\mathbf k = 2\pi\,\mathbf n / L$, and take
-$S(\mathbf k) = |\rho_{\mathbf k}|^2 / N$. `StaticStructureFactorDirect` does that,
-either at explicit `k_vecs` or binned isotropically up to `k_max` in `n_bins`
-shells. At a reciprocal-lattice vector of a perfect crystal every atom scatters
-in phase, so $S = N$ exactly:
+Two atoms at $x=\pm3.5$ Å are 7 Å apart in isolation. In an 8 Å periodic
+cube their nearest images are 1 Å apart. The two curves agree at zero and
+differ at $k=1$ Å⁻¹.
 
 ```python
-from molpy.compute import StaticStructureFactorDirect
+pair = np.array([[-3.5, 0., 0.], [3.5, 0., 0.]])
+box = mp.Box.cube(8.0)
+probe = mp.compute.StaticStructureFactorDebye([0., 1.], sinc_tolerance=0.)
+print(probe.compute(positions=pair).sk)
+print(probe.compute(positions=pair, simbox=box).sk)
+```
 
+### Sampling the reciprocal lattice
+
+`StaticStructureFactorDirect` sums the Fourier amplitudes directly. It evaluates
+$S(\mathbf k)=|\sum_j e^{i\mathbf k\cdot\mathbf r_j}|^2/N$ at each requested
+vector. Explicit `k_vecs` need no box. For a Bragg reflection with all atoms
+in phase, the intensity is $N$.
+
+```python
 g111 = 2 * np.pi / a * np.array([1.0, 1.0, 1.0])
-bragg = StaticStructureFactorDirect(k_vecs=[g111]).compute(
-    positions=frame.coords, simbox=frame.box
+bragg = mp.compute.StaticStructureFactorDirect(k_vecs=[g111]).compute(
+    positions=frame.coords
 )
 print(bragg.sk, np.round(bragg.k_magnitudes, 2))   # -> [256.] [2.07]
 ```
@@ -192,6 +196,23 @@ The Debye peak at the same $k$ is much lower, because it averages
 $|\rho_{\mathbf k}|^2$ over every direction of $\mathbf k$ — most of which miss
 the lattice. Use the Debye form to compare with a powder or liquid experiment,
 and the direct form when the periodicity of the box is part of the question.
+
+In isotropic mode an orthorhombic box sets the grid spacing $2\pi/L_d$
+along each axis $d$. Molpy averages intensities over all signed integer
+triples in each shell and reports the bin centres. Shells include their
+lower edge and the last also includes `k_max`. Empty shells return zero.
+The origin contributes $N$ exactly once, so the first bin equals $N$ only
+when the other vectors in it also scatter in phase or the origin is alone.
+For example, this bin contains the origin and six axial neighbours.
+
+```python
+shell = mp.compute.StaticStructureFactorDirect(k_max=1., n_bins=1)
+print(shell.compute(positions=pair, simbox=box).sk)
+```
+
+For comparison, freud 3.6.1 samples nonnegative indices and excludes the
+upper edge. To compare the same vectors, pass its `k_points` as explicit
+`k_vecs` and average over its bin edges.
 
 For a picture rather than a curve, `DiffractionPattern(n_grid, sigma)` projects
 the snapshot along one axis (`axis=2` by default), smears it onto an
