@@ -118,17 +118,20 @@ impl Axis {
     /// scale) is hoisted out of the loop.
     #[inline]
     pub fn index(&self, x: F) -> Result<Option<usize>, ComputeError> {
-        self.indexer()(x)
+        self.indexer(UpperEdge::Open)(x)
     }
 
-    /// Prepare the half-open lookup once when a dynamic visitor prevents
+    /// Prepare the lookup once when a dynamic visitor prevents
     /// the compiler from hoisting the two divisions out of the pair loop.
     #[inline]
-    pub(crate) fn indexer(&self) -> impl Fn(F) -> Result<Option<usize>, ComputeError> {
+    pub(crate) fn indexer(
+        &self,
+        upper: UpperEdge,
+    ) -> impl Fn(F) -> Result<Option<usize>, ComputeError> {
         let scale = self.n_bins as F / (self.max - self.min);
         let margin = self.guess_margin();
         move |x| {
-            if x >= self.min && x < self.max {
+            if x >= self.min && (x < self.max || (upper == UpperEdge::Closed && x == self.max)) {
                 return Ok(Some(self.locate(x, scale, margin)));
             }
             if !x.is_finite() {
@@ -147,14 +150,7 @@ impl Axis {
     /// [`ComputeError::NonFinite`] for a NaN or infinite sample.
     #[inline]
     pub fn index_closed(&self, x: F) -> Result<Option<usize>, ComputeError> {
-        if !x.is_finite() {
-            return Err(Self::non_finite());
-        }
-        if x < self.min || x > self.max {
-            return Ok(None);
-        }
-        let scale = self.n_bins as F / (self.max - self.min);
-        Ok(Some(self.locate(x, scale, self.guess_margin())))
+        self.indexer(UpperEdge::Closed)(x)
     }
 
     /// The bin holding `x` under the `upper` edge rule: [`index`](Self::index)

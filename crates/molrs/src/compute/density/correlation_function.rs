@@ -4,7 +4,7 @@ use molrs::core::{PairSource, QueryMode};
 use molrs::op::F;
 use ndarray::{Array1, ArrayView1};
 
-use crate::compute::{Axis, Compute, ComputeError, require_dist_sq};
+use crate::compute::{Axis, Compute, ComputeError, UpperEdge, require_dist_sq};
 
 /// Distance-binned correlation of two per-point fields.
 ///
@@ -106,7 +106,7 @@ impl Compute for CorrelationFunction {
         let (a, b) = (input.values_a, input.values_b);
         let mut failure: Option<ComputeError> = None;
         let mut k = 0usize;
-        let bin_index = self.axis.indexer();
+        let bin_index = self.axis.indexer(UpperEdge::Open);
         pairs.visit_pairs(&mut |i, j, dist_sq, _| {
             let index = k;
             k += 1;
