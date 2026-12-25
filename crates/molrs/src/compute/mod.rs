@@ -379,6 +379,7 @@ mod percolation;
 mod piercing;
 mod pmft;
 mod porosity;
+mod protein_torsions;
 mod rdf;
 pub(crate) mod require;
 mod shape;
@@ -452,6 +453,9 @@ pub use pmft::{PairCoordinate, Pmft, PmftInput, PmftResult, R12, Xy, Xyt, Xyz};
 pub use porosity::{
     FreeVolume, FreeVolumeInput, FreeVolumeResult, PoreSizeDistribution, PoreSizeDistributionInput,
     PoreSizeDistributionResult,
+};
+pub use protein_torsions::{
+    ProteinTorsion, ProteinTorsions, ProteinTorsionsInput, ProteinTorsionsResult,
 };
 pub use rdf::{Rdf, RdfAccumulator, RdfResult, SiteRdf, SiteRdfAccumulator, SiteRdfResult};
 /// Crate-internal: the input guards every neighbor-consuming kernel calls

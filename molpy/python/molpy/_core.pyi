@@ -8085,6 +8085,33 @@ class OriginMomentsResult:
     def alpha2(self) -> ArrayF: ...
 
 @final
+class ProteinTorsions:
+    """Resolve one backbone, side-chain or paired Janin torsion family."""
+    def __new__(cls, family: str) -> Self: ...
+    def compute(
+        self,
+        *,
+        atom_names: Sequence[str],
+        atom_residues: Sequence[int],
+        residue_names: Sequence[str],
+        residue_chains: Sequence[int],
+        positions: ArrayF,
+        boxes: Sequence[Box] | None = None,
+    ) -> ProteinTorsionsResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class ProteinTorsionsResult:
+    @property
+    def quartets(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def residues(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def angles(self) -> ArrayF: ...
+
+@final
 class TorsionStates:
     """Signed rotamers, unit-circle coordinates and adjacent simultaneous jumps."""
     def __new__(cls, trans_cutoff: float, chain_length: int) -> Self: ...

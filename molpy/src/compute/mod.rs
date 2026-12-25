@@ -48,6 +48,7 @@ mod percolation;
 mod piercing;
 mod pmft;
 mod porosity;
+mod protein_torsions;
 mod rdf;
 mod shape;
 mod site_rdf;
@@ -61,6 +62,7 @@ use pyo3::prelude::*;
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     spec::register(m)?;
     values::register(m)?;
+    protein_torsions::register(m)?;
     time_series::register(m)?;
     fitting::register(m)?;
     kinetic::register(m)?;

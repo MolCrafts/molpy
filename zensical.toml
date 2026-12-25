@@ -99,6 +99,7 @@ nav = [
     ] },
     { "Distributions" = [
       { "Distribution" = "compute/distribution.md" },
+      { "Protein torsions" = "compute/protein-torsions.md" },
       { "Spatial" = "compute/spatial.md" },
     ] },
     { "Order" = [

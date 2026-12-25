@@ -301,6 +301,19 @@ impl<'a> Fields<'a> {
         naturals(&value).ok_or_else(|| self.fail(key, expected, &value))
     }
 
+    /// A list of exact labels, without JavaScript string coercion.
+    pub(crate) fn strings(&self, key: &str) -> Result<Vec<String>, ComputeError> {
+        let expected = "an array of strings";
+        let value = self.require(key, expected)?;
+        if !Array::is_array(&value) {
+            return Err(self.fail(key, expected, &value));
+        }
+        Array::from(&value)
+            .iter()
+            .map(|v| v.as_string().ok_or_else(|| self.fail(key, "a string", &v)))
+            .collect()
+    }
+
     /// A flat list of indices (`Indices`), as `usize`.
     pub(crate) fn indices(&self, key: &str) -> Result<Vec<usize>, ComputeError> {
         Ok(self

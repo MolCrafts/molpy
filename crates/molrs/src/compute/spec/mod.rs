@@ -219,6 +219,8 @@ pub enum InputKind {
     Count,
     /// A list of item indices.
     Indices,
+    /// A list of exact string labels.
+    Strings,
     /// A list of `(i, j)` index pairs.
     IndexPairs,
     /// A list of index lists of any lengths (rings, residues).

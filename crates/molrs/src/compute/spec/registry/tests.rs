@@ -146,6 +146,7 @@ fn cases() -> Result<Vec<Case>, ComputeError> {
         case(BinaryTransport::new(1.0)?),
         case(RouseModes::new(4, 2)?),
         case(OriginMoments::new(2, 1)?),
+        case(ProteinTorsions::new(crate::compute::ProteinTorsion::Phi)),
         case(TorsionStates::new(2.0, 3)?),
         case(StateTransitions::new(3, 2)?),
         case(CoordinationEnvironment::new(4, 3.8, 3.2)?),
