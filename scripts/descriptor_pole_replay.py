@@ -24,14 +24,18 @@ class PoleReplay:
     bound: float
 
 
-def _rounded_axes(vectors):
+def _inertia(vectors):
+    # Accumulate in the input precision before promoting the diagonal.
+    return np.eye(3) * (vectors * vectors).sum() - vectors.T @ vectors
+
+
+def _rounded_axes(tensor):
     """Tridiagonal reduction and shifted QR with observable Givens signs."""
-    gram = vectors.T @ vectors
-    tensor = np.eye(3) * (vectors * vectors).sum() - gram
     tensor = (tensor / tensor.max()).astype(np.float32)
     d = tensor.diagonal().copy()
     x, y, z = tensor[1, 0], tensor[2, 0], tensor[2, 1]
     rows = np.eye(3, dtype=np.float32)
+    edges = np.array([x, z])
     if y:
         length = np.sqrt(x * x + y * y)
         inv = 1 / length
@@ -39,10 +43,8 @@ def _rounded_axes(vectors):
         h = 2 * c * z + s * (d[2] - d[1])
         d[1] += s * h
         d[2] -= s * h
-        edges = np.array([length, z - c * h])
+        edges[:] = length, z - c * h
         rows[1:, 1:] = [[c, s], [s, -c]]
-    else:
-        edges = np.array([x, z])
 
     for _ in range(90):
         edges[abs(edges) <= 2**-22 * (abs(d[:2]) + abs(d[1:]))] = 0
@@ -65,8 +67,9 @@ def _rounded_axes(vectors):
 
             left, mid, right = d[k], edges[k], d[k + 1]
             d[k] = c * (c * left + s * mid) + s * (c * mid + s * right)
-            d[k + 1] = -s * (c * mid - s * left) + c * (c * right - s * mid)
-            edges[k] = c * (c * mid - s * left) + s * (c * right - s * mid)
+            u, v = c * mid - s * left, c * right - s * mid
+            d[k + 1] = -s * u + c * v
+            edges[k] = c * u + s * v
             a, b = rows[k : k + 2]
             rows[k : k + 2] = c * a + s * b, c * b - s * a
             if k > start:
@@ -106,14 +109,13 @@ def replay(vectors, index: int) -> PoleReplay:
     if radius == 0:
         raise ValueError("zero bond distance")
 
-    tensor = np.eye(3) * (block * block).sum() - block.T @ block
+    tensor = _inertia(block)
     values, basis = np.linalg.eigh(tensor)
-    image = tensor @ bond
-    if values[2] - values[1] < 1e-12 or np.any(np.cross(image, bond)):
+    if values[2] - values[1] < 1e-12 or np.any(np.cross(tensor @ bond, bond)):
         raise ValueError("expected an exact eigenvector with a unique polar axis")
 
     with np.errstate(over="raise", invalid="raise", divide="raise"):
-        rows = _rounded_axes(single)
+        rows = _rounded_axes(_inertia(single))
         projection = (rows @ single[index]) / np.linalg.norm(single[index])
 
     # Project into whole eigenspaces so LAPACK's arbitrary axis signs cancel.
