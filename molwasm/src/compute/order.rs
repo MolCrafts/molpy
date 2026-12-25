@@ -54,7 +54,7 @@ output! {
 }
 
 output! {
-    /// Cubatic order: `order` and the `director_basis`.
+    /// Cubatic order, fitted frame, global and fitted tensors and particle scores.
     CubaticResult => mc::CubaticResult
 }
 
@@ -237,12 +237,17 @@ impl Cubatic {
         Ok(Self { inner })
     }
 
-    /// `{ directors }`: `N × 3`.
+    /// `{ orientations }`: `N × 4`.
     pub fn compute(&self, data: &JsValue) -> Result<CubaticResult, JsError> {
         let data = Fields::new(data, "Cubatic")?;
-        let directors = data.matrix("directors", Some(3))?;
+        if data.opt_value("directors")?.is_some() {
+            return Err(JsError::new(
+                "Cubatic requires orientations as quaternion rows",
+            ));
+        }
+        let orientations = data.matrix("orientations", Some(4))?;
         let input = mc::CubaticInput {
-            directors: directors.view(),
+            orientations: orientations.view(),
         };
         Ok(self.inner.compute(input)?.into())
     }

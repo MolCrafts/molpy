@@ -113,10 +113,26 @@ class TestOrder:
         assert result.director.shape == (3,)
 
     def test_cubatic(self):
-        directors = np.array([[1.0, 0, 0], [0, 1.0, 0], [0, 0, 1.0], [-1.0, 0, 0]])
-        result = mc.Cubatic(n_steps=50, n_chains=1).compute(directors=directors)
+        angle = np.pi / 12
+        frames = np.array([[1.0, 0, 0, 0], [np.cos(angle), 0, 0, np.sin(angle)]])
+        result = mp.compute.Cubatic(seed=7).compute(orientations=frames)
+        assert result.order == pytest.approx(43 / 48, rel=1e-12)
+        assert result.orientation.shape == (4,)
         assert result.director_basis.shape == (3, 3)
-        assert np.isfinite(result.order)
+        assert result.global_tensor.shape == result.cubatic_tensor.shape == (3,) * 4
+        assert result.global_tensor[0, 0, 0, 0] == pytest.approx(17 / 40)
+        np.testing.assert_allclose(result.particle_order, [11 / 16] * 2, rtol=1e-12)
+
+    def test_cubatic_invalid_frames(self):
+        calc = mp.compute.Cubatic()
+        for frames in (
+            np.empty((0, 4)),
+            np.ones((1, 3)),
+            np.zeros((1, 4)),
+            np.full((1, 4), np.inf),
+        ):
+            with pytest.raises(ValueError):
+                calc.compute(orientations=frames)
 
     def test_core_errors_are_value_errors(self):
         with pytest.raises(ValueError):
