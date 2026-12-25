@@ -39,7 +39,3 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
-
-# Keep the full conductivity and conformer workloads practical in debug tests.
-[profile.test.package.molcrafts-molrs]
-opt-level = 2
