@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 
 use crate::compute::ElapsedMsd;
 use crate::compute::HelixGeometry;
+use crate::compute::LinearDensity;
 use crate::compute::PersistenceLength;
 use crate::compute::Rmsd;
 use crate::compute::Rmsf;
@@ -83,6 +84,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         SiteRdf::spec(),
         CorrelationFunction::spec(),
         MassDensity::spec(),
+        LinearDensity::spec(),
         LocalDensity::spec(),
         GaussianDensity::spec(),
         SphereVoxelization::spec(),

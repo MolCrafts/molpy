@@ -410,6 +410,9 @@ pub use density::{
     SpatialDistributionFrame, SpatialDistributionResult, SphereVoxelization,
     SphereVoxelizationInput, SphereVoxelizationResult,
 };
+pub use density::{
+    LinearDensity, LinearDensityAccumulator, LinearDensityFrame, LinearDensityResult,
+};
 pub use dielectric::{
     DipoleMoment, DipoleMomentInput, DipoleMomentResult, EwaldBoundary, StaticDielectric,
     StaticDielectricInput, StaticDielectricResult,

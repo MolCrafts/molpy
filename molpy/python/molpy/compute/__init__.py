@@ -24,7 +24,10 @@ sampling, :class:`ElapsedMsdAccumulator` retains every frame and stores
 particle sums for each distinct elapsed time.
 
 ``LabDensity`` supports both contracts and returns a histogram from ``finish()``.
-``Unwrap`` also supports both contracts. Each push into its
+``LinearDensity`` supports batch and streaming inputs. Its accumulator reports
+profiles over all accepted frames each time you call ``finish()``.
+
+``Unwrap`` supports both contracts. Each push into its
 :class:`UnwrapAccumulator` returns the continuous coordinates for that frame.
 
 A result is a read-only object, and a result one compute produces is what the
@@ -130,6 +133,9 @@ from molpy._core import (
     KmeansResult,
     KramersKronig,
     KramersKronigCheck,
+    LinearDensity,
+    LinearDensityAccumulator,
+    LinearDensityResult,
     LinearFit,
     LinearFitResult,
     LocalBondProjection,
@@ -328,6 +334,9 @@ __all__ = [
     "LabDensity",
     "LabDensityAccumulator",
     "LabDensityResult",
+    "LinearDensity",
+    "LinearDensityAccumulator",
+    "LinearDensityResult",
     "LocalDensity",
     "LocalDensityResult",
     "LocalDescriptors",

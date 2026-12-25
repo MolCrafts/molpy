@@ -190,6 +190,7 @@ fn cases() -> Result<Vec<Case>, ComputeError> {
         case(SiteRdf::new(10, 5.0, 0.0)?),
         case(CorrelationFunction::new(10, 5.0, 0.0)?),
         case(MassDensity::new()),
+        case(LinearDensity::new(0.25)?),
         case(LocalDensity::new(2.0)?),
         case(GaussianDensity::new([4; 3], 0.5)?).given("sigma", 0.5),
         case(SphereVoxelization::new([4; 3], 1.0)?),
