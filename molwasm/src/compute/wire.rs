@@ -312,11 +312,8 @@ impl<'a> Fields<'a> {
 
     /// A flat list of indices (`Indices`), as `usize`.
     pub(crate) fn indices(&self, key: &str) -> Result<Vec<usize>, ComputeError> {
-        Ok(self
-            .naturals(key)?
-            .into_iter()
-            .map(|i| i as usize)
-            .collect())
+        self.opt_indices(key)?
+            .ok_or_else(|| self.fail(key, "a Uint32Array", &JsValue::UNDEFINED))
     }
 
     /// A flat list of `(i, j)` pairs (`IndexPairs`).
