@@ -1138,7 +1138,8 @@ fn sasa_keeps_unselected_blockers() {
         // A second read of either optional property throws.
         let getter = Closure::once_into_js(move || original);
         let descriptor = object(vec![("get", getter)]);
-        Object::define_property(input.unchecked_ref(), &key.into(), descriptor.unchecked_ref());
+        let target: &Object = input.unchecked_ref();
+        Object::define_property(target, &key.into(), descriptor.unchecked_ref());
     }
     assert!(calc.compute(&input).is_ok());
 }
