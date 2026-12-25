@@ -31,7 +31,10 @@ impl LabDensity {
     /// invalid voxel volumes and shapes too large for an array.
     pub fn new(grid: RegularGrid) -> Result<Self, ComputeError> {
         let dims = grid.dims();
-        let basis = grid.basis();
+        let cartesian = matches!(
+            grid.basis(),
+            [[dx, 0., 0.], [0., dy, 0.], [0., 0., dz]] if dx > 0. && dy > 0. && dz > 0.
+        );
         let volume = grid.voxel_volume();
         let size = dims
             .into_iter()
@@ -40,9 +43,7 @@ impl LabDensity {
             || !volume.is_finite()
             || volume <= 0.0
             || grid.pbc().contains(&true)
-            || basis.iter().enumerate().any(|(i, row)| {
-                row[i] <= 0.0 || row.iter().enumerate().any(|(j, &v)| i != j && v != 0.0)
-            })
+            || !cartesian
         {
             return Err(ComputeError::OutOfRange {
                 field: "LabDensity requires a representable nonperiodic positive Cartesian grid",
@@ -53,13 +54,11 @@ impl LabDensity {
         let upper = grid.voxel_corner(dims);
         let axis = |i: usize| {
             let a = Axis::new(lower[i], upper[i], dims[i])?;
-            if !a.width().is_finite()
-                || lower[i] + a.width() <= lower[i]
-                || upper[i] - a.width() >= upper[i]
-            {
+            let width = a.width();
+            if !width.is_finite() || lower[i] + width <= lower[i] || upper[i] - width >= upper[i] {
                 return Err(ComputeError::OutOfRange {
                     field: "LabDensity voxel width",
-                    value: a.width().to_string(),
+                    value: width.to_string(),
                 });
             }
             Ok(a)
