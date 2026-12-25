@@ -609,7 +609,8 @@ mod tests {
         let eh_prefactor = einstein_helfand_prefactor();
 
         let mut rng = rand::rngs::StdRng::seed_from_u64(20260601);
-        let mut sigma_eh_sum = 0.0_f64;
+        // Keep the seeded stream in order. Only the independent MSD fits run in parallel.
+        let mut dipoles = Vec::with_capacity(n_realisations);
         let mut sigma_ne_sum = 0.0_f64;
         for _ in 0..n_realisations {
             let mut pos = vec![[0.0_f64; 3]; n_ions];
@@ -637,16 +638,7 @@ mod tests {
                     dipole[[f, d]] = m[d];
                 }
             }
-
-            let raw = dipole_msd(&dipole, dt, n_frames / 5);
-            let fit = LinearFit::new(0.1, 0.5)
-                .unwrap()
-                .compute(LinearFitInput {
-                    correlation: &raw,
-                    channel: 0,
-                })
-                .unwrap();
-            sigma_eh_sum += eh_prefactor * fit.slope / (volume * temperature);
+            dipoles.push(dipole);
 
             let var_axis = step_sq_sum / step_count; // Å²
             let d_diff = var_axis / (2.0 * dt); // Å²·fs⁻¹
@@ -654,6 +646,27 @@ mod tests {
             sigma_ne_sum += ne_prefactor * number_density * q * q * d_diff / temperature;
         }
 
+        #[cfg(feature = "rayon")]
+        use rayon::prelude::*;
+        #[cfg(feature = "rayon")]
+        let walks = dipoles.into_par_iter();
+        #[cfg(not(feature = "rayon"))]
+        let walks = dipoles.into_iter();
+        let contributions: Vec<_> = walks
+            .map(|dipole| {
+                let raw = dipole_msd(&dipole, dt, n_frames / 5);
+                let fit = LinearFit::new(0.1, 0.5)
+                    .unwrap()
+                    .compute(LinearFitInput {
+                        correlation: &raw,
+                        channel: 0,
+                    })
+                    .unwrap();
+                eh_prefactor * fit.slope / (volume * temperature)
+            })
+            .collect();
+        // Indexed collection preserves the original floating-point addition order.
+        let sigma_eh_sum: f64 = contributions.into_iter().sum();
         let sigma_eh = sigma_eh_sum / n_realisations as f64;
         let sigma_ne = sigma_ne_sum / n_realisations as f64;
         let rel_err = (sigma_eh - sigma_ne).abs() / sigma_ne.abs();
