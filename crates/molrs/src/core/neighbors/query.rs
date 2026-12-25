@@ -181,7 +181,16 @@ impl NeighborQuery {
                     .step_by(width)
                     .map(|start| search(start..(start + width).min(n_query)))
                     .collect();
-                let mut out = Neighbors::empty(mode, NeighborColumns::FULL);
+                // Keep the first populated buffers and grow each full column once.
+                let mut parts = parts.into_iter();
+                let mut out = parts
+                    .find(|part| part.n_pairs() != 0)
+                    .unwrap_or_else(|| Neighbors::empty(mode, NeighborColumns::FULL));
+                let remaining: usize = parts.as_slice().iter().map(Neighbors::n_pairs).sum();
+                out.idx_i.reserve(remaining);
+                out.idx_j.reserve(remaining);
+                out.dist_sq.reserve(remaining);
+                out.disp_flat.reserve(3 * remaining);
                 for mut part in parts {
                     out.append(&mut part);
                 }
@@ -450,9 +459,9 @@ mod tests {
         };
         let single = pool(1);
         let parallel = pool(3);
-        // Empty middle, leading and all chunks. The remaining queries hit
-        // a coincidence, a periodic crossing and the exact cutoff.
-        for (empty, hits) in [(300..700, 601), (0..700, 301), (0..1001, 0)] {
+        // All populated, empty middle, empty leading and all empty chunks.
+        // Each hit includes a coincidence, a periodic crossing and the exact cutoff.
+        for (empty, hits) in [(0..0, 1001), (300..700, 601), (0..700, 301), (0..1001, 0)] {
             let mut queries = ndarray::Array2::zeros((1001, 3));
             queries.slice_mut(ndarray::s![empty, 0]).fill(5.0);
             let (x, y, z) = columns(&queries);
