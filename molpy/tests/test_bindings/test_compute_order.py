@@ -101,7 +101,7 @@ class TestOrder:
         )
         for powers in ([], [0.5, -1, 0.5]):
             calc = mp.compute.ContinuousCoordination(
-                powers, compute_log=log, compute_exp=exp
+                powers=powers, compute_log=log, compute_exp=exp
             )
             coord = calc.compute(cells=cells).coord
             assert coord.shape == (1, len(powers) + log + exp)
@@ -109,7 +109,7 @@ class TestOrder:
 
     def test_coordination_invalid_geometry(self):
         with pytest.raises(ValueError, match="powers"):
-            mp.compute.ContinuousCoordination([np.inf])
+            mp.compute.ContinuousCoordination(powers=[np.inf])
         args = dict(
             volumes=np.ones(2),
             offsets=np.array([0, 1, 2], dtype=np.uintp),

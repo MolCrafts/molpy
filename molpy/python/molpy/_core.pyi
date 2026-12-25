@@ -7039,6 +7039,7 @@ class ContinuousCoordination:
     """Continuous coordination from Voronoi facet pyramids."""
     def __new__(
         cls,
+        *,
         powers: Sequence[float] | None = None,
         compute_log: bool | None = None,
         compute_exp: bool | None = None,

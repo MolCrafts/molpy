@@ -343,7 +343,7 @@ pub(crate) struct PyContinuousCoordination {
 #[pymethods]
 impl PyContinuousCoordination {
     #[new]
-    #[pyo3(signature = (powers=None, compute_log=None, compute_exp=None))]
+    #[pyo3(signature = (*, powers=None, compute_log=None, compute_exp=None))]
     fn new(
         powers: Option<Vec<f64>>,
         compute_log: Option<bool>,
