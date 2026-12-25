@@ -107,6 +107,8 @@ class TestOrder:
             dimension=2,
         )
         assert cells.dimension == 2
+        assert cells.vertices is None
+        assert all(face.vector is None for face in cells.faces[0])
         with pytest.raises(ValueError, match="Voronoi cell dimension"):
             mp.compute.VoronoiVoidAnalysis().compute(
                 cells=cells, is_void=[True], box_volume=64.0

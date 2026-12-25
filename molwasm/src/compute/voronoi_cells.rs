@@ -8,6 +8,7 @@ use super::wire::Fields;
 
 output! {
     /// Volumes and directed faces for each generator.
+    /// Native cells also include vertices and per-face image vectors (Å).
     VoronoiCells => mc::VoronoiCells
 }
 

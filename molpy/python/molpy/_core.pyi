@@ -9452,7 +9452,7 @@ class VanHoveResult:
 @final
 class VoronoiCells:
     """A tessellation (``molrs::compute::VoronoiCells``): the ``volumes`` of
-    the cells and the ``faces`` of each."""
+    the cells, their ``faces`` and unordered ``vertices`` in the input image (Å)."""
     @property
     def dimension(self) -> int: ...
     @staticmethod
@@ -9468,6 +9468,8 @@ class VoronoiCells:
     def faces(self) -> list[list[VoronoiFace]]: ...
     def neighbors(self, i: int) -> list[int]: ...
     def total_volume(self) -> float: ...
+    @property
+    def vertices(self) -> list[ArrayF] | None: ...
     @property
     def volumes(self) -> ArrayF: ...
 
@@ -9500,13 +9502,15 @@ class VoronoiDomainResult:
 @final
 class VoronoiFace:
     """One face of a Voronoi cell (``molrs::compute::VoronoiFace``): its
-    ``area`` and the ``neighbor`` across it (negative for a boundary)."""
+    ``area`` (Å²), ``neighbor`` index and ``vector`` to that image (Å)."""
     @property
     def area(self) -> float: ...
     @property
     def neighbor(self) -> int: ...
     @property
     def pyramid_volume(self) -> float: ...
+    @property
+    def vector(self) -> ArrayF | None: ...
 
 @final
 class VoronoiIntegration:

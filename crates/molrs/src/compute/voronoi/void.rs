@@ -154,6 +154,7 @@ mod tests {
     /// A chain 0–1–2–3 with volumes 1, 2, 3, 4.
     fn chain() -> VoronoiCells {
         let face = |neighbor| VoronoiFace {
+            vector: None,
             area: 1.0,
             pyramid_volume: 0.5,
             neighbor,
@@ -161,6 +162,7 @@ mod tests {
         VoronoiCells {
             dimension: 3,
             volumes: vec![1.0, 2.0, 3.0, 4.0],
+            vertices: None,
             faces: vec![
                 vec![face(1)],
                 vec![face(0), face(2)],

@@ -19,6 +19,8 @@ pub struct VoronoiFace {
     /// Index of the generator across this face (an atom/probe index), or a
     /// negative sentinel for an unclipped initial-box face.
     pub neighbor: i64,
+    /// Displacement to the neighboring image (Å), unavailable for imported faces.
+    pub vector: Option<[F; 3]>,
 }
 
 /// Boundary sentinel for an initial-box face that was never clipped away.
@@ -46,6 +48,8 @@ pub struct VoronoiCells {
     pub dimension: usize,
     /// Cell volume (Å³), or area (Å²) in 2D.
     pub volumes: Vec<F>,
+    /// Vertices in the original generator image (Å), unavailable for imported faces.
+    pub vertices: Option<Vec<Vec<[F; 3]>>>,
     /// Bounding faces per generator.
     pub faces: Vec<Vec<VoronoiFace>>,
 }
@@ -126,6 +130,7 @@ impl VoronoiCells {
                 }
                 row.push(VoronoiFace {
                     neighbor: neighbor as i64,
+                    vector: None,
                     area,
                     pyramid_volume,
                 });
@@ -135,6 +140,7 @@ impl VoronoiCells {
         Ok(Self {
             dimension,
             volumes: volumes.to_vec(),
+            vertices: None,
             faces,
         })
     }

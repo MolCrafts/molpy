@@ -110,7 +110,7 @@ analysis family has its own page under [Compute](../compute/index.md).
 | decomposition | `Pca(n_components, *, standardize=None)` standardizes by default. Pass `False` for Cartesian covariance axes. `PcaResult.total_variance` includes discarded components. `PcaResult.transform(features=...)` reuses the fit. `Kmeans` clusters feature rows. | [Decomposition](../compute/decomposition.md) |
 | hbond | `HBonds` (including `guess_hydrogens`, `guess_acceptors`, `donor_hydrogen_pairs`) | [HBond](../compute/hbond.md) |
 | helix | `HelixGeometry` | [Helix geometry](../compute/helix.md) |
-| voronoi | `RadicalVoronoi`, `VoronoiIntegration`, `VoronoiDomainAnalysis`, `VoronoiVoidAnalysis`, `MolecularMoments`, `FiniteFieldPolarizability` | [Voronoi](../compute/voronoi.md) |
+| voronoi | `RadicalVoronoi`, `VoronoiCells.vertices`, `VoronoiFace.vector`, `VoronoiIntegration`, `VoronoiDomainAnalysis`, `VoronoiVoidAnalysis`, `MolecularMoments`, `FiniteFieldPolarizability` | [Voronoi](../compute/voronoi.md) |
 | rmsd | `Rmsd` | [RMSD](../compute/rmsd.md) |
 | backbone correlation | `PersistenceLength` | [Polymer persistence length](../compute/shape.md#polymer-persistence-length) |
 | msd | `Msd`, `Unwrap` → `LinearFit` | [MSD](../compute/msd.md) |

@@ -115,9 +115,19 @@ Rust and WebAssembly builds with the `compute` feature can import faces
 and evaluate all three indices. Enable `voronoi` to construct cells from
 positions with `RadicalVoronoi`.
 
-`cells.neighbors(i)` lists the cells face-adjacent to cell `i`, `cells.faces[i]`
-the faces themselves with their areas, and `cells.total_volume()` the sum. For
-a mixture, pass real radii — that is the point of the radical construction:
+Imported faces provide distances only, so their `vector` and the imported
+cells’ `vertices` are `None`. For cells computed by `RadicalVoronoi`,
+`cells.vertices[i]` is an unordered float64 array of shape `(V_i, 3)` in Å.
+The vertices surround the original input image of generator `i` and may extend
+outside the box. An empty power cell has shape `(0, 3)` and no faces.
+
+Each face in `cells.faces[i]` has an `area` in Å² and a `vector` in Å from
+generator `i` to the image of `face.neighbor` across that face. Several images
+can share one index, including images of the generator itself. Only
+`cells.neighbors(i)` removes repeated indices. With unequal radii the plane
+can move away from the midpoint while the vector stays fixed.
+
+Use `cells.total_volume()` for the sum. For a mixture, pass real radii.
 
 ```python
 mixed = rng.uniform(0.5, 1.5, n_atoms)

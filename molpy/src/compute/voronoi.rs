@@ -24,8 +24,22 @@ use crate::core::simbox::PyBox;
 
 py_result! {
     /// One face of a Voronoi cell (``molrs::compute::VoronoiFace``): its
-    /// ``area`` and the ``neighbor`` across it (negative for a boundary).
-    PyVoronoiFace(VoronoiFace) as "VoronoiFace" { area, neighbor, pyramid_volume }
+    /// ``area`` (Å²), ``neighbor`` index and ``vector`` to that image (Å).
+    PyVoronoiFace(VoronoiFace) as "VoronoiFace" { area, neighbor, pyramid_volume, vector }
+}
+
+impl ToPy for Vec<[f64; 3]> {
+    fn to_py<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        Ok(ndarray::Array2::from(self.clone())
+            .into_pyarray(py)
+            .into_any())
+    }
+}
+
+impl ToPy for Vec<Vec<[f64; 3]>> {
+    fn to_py<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        list(py, self)
+    }
 }
 
 impl ToPy for Vec<VoronoiFace> {
@@ -42,8 +56,8 @@ impl ToPy for Vec<Vec<VoronoiFace>> {
 
 py_result! {
     /// A tessellation (``molrs::compute::VoronoiCells``): the ``volumes`` of
-    /// the cells and the ``faces`` of each.
-    PyVoronoiCells(VoronoiCells) as "VoronoiCells" { dimension, volumes, faces }
+    /// the cells, their ``faces`` and unordered ``vertices`` in the input image (Å).
+    PyVoronoiCells(VoronoiCells) as "VoronoiCells" { dimension, volumes, faces, vertices }
 }
 
 #[pymethods]
