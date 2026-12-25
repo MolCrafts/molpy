@@ -5,7 +5,7 @@ use ndarray::{Array1, ArrayView1, ArrayView2};
 use super::guards::require_finite;
 use crate::compute::{Accumulate, ComputeError, Stream};
 use crate::op::vec3::{add, dot, scale, sub};
-use crate::op::{DEFAULT_GAP_TOL, F, Vec3, superpose, to_vec3, transform_point};
+use crate::op::{DEFAULT_GAP_TOL, F, Rigid, Vec3, horn_fit, to_vec3, transform_point};
 
 /// Root mean square fluctuation about each atom's time mean.
 ///
@@ -39,8 +39,63 @@ pub struct RmsfAccumulator {
     n_frames: usize,
     mean: Vec<Vec3>,
     m2: Vec<F>,
-    // Selected reference and unit weights for the rigid fit.
-    fit: Option<(Vec<Vec3>, Vec<F>)>,
+    fit: Option<FitReference>,
+}
+
+/// Only the orientation of the fitted frame matters. Adding the same
+/// reference centroid to every frame leaves the variance unchanged.
+#[derive(Debug, Clone)]
+struct FitReference {
+    centered: Vec<Vec3>,
+    norm_squared: F,
+}
+
+impl FitReference {
+    fn centroid(points: &[Vec3]) -> Vec3 {
+        let sum = points.iter().copied().fold([0.; 3], add);
+        sum.map(|x| x / points.len() as F)
+    }
+
+    fn new(mut points: Vec<Vec3>) -> Self {
+        let center = Self::centroid(&points);
+        let mut norm_squared = 0.;
+        for p in &mut points {
+            *p = sub(*p, center);
+            norm_squared += dot(*p, *p);
+        }
+        Self {
+            centered: points,
+            norm_squared,
+        }
+    }
+
+    fn fit(&self, points: &[Vec3]) -> (Vec3, Rigid) {
+        let center = Self::centroid(points);
+        let mut covariance = [[0.; 3]; 3];
+        let mut norm_squared = 0.;
+        for (&point, target) in points.iter().zip(&self.centered) {
+            let p = sub(point, center);
+            norm_squared += dot(p, p);
+            for a in 0..3 {
+                for b in 0..3 {
+                    covariance[a][b] += p[a] * target[b];
+                }
+            }
+        }
+        let (rotation, ..) = horn_fit(
+            &covariance,
+            norm_squared,
+            self.norm_squared,
+            DEFAULT_GAP_TOL,
+        );
+        (
+            center,
+            Rigid {
+                rotation,
+                translation: [0.; 3],
+            },
+        )
+    }
 }
 
 /// Population fluctuations in the input length unit.
@@ -106,26 +161,19 @@ impl Accumulate for RmsfAccumulator {
             .expect("standard layout")
             .as_chunks::<3>()
             .0;
-        let first_fit = frame
-            .reference
-            .map(|r| (r.rows().into_iter().map(to_vec3).collect(), vec![1.; n]));
-        let rigid = if let Some((reference, weights)) = first_fit.as_ref().or(self.fit.as_ref()) {
-            let fit = superpose(points, reference, weights, DEFAULT_GAP_TOL).map_err(|e| {
-                ComputeError::OutOfRange {
-                    field: "reference",
-                    value: e.to_string(),
-                }
-            })?;
-            Some(fit.rigid)
-        } else {
-            None
+        if let Some(reference) = frame.reference {
+            self.fit = Some(FitReference::new(
+                reference.rows().into_iter().map(to_vec3).collect(),
+            ));
+        }
+        let fit = self.fit.as_ref().map(|reference| reference.fit(points));
+        let aligned = |p| {
+            fit.as_ref().map_or(p, |(center, rotation)| {
+                transform_point(rotation, sub(p, *center))
+            })
         };
         if self.n_frames == 0 {
-            self.fit = first_fit;
-            self.mean = points
-                .iter()
-                .map(|&p| rigid.as_ref().map_or(p, |r| transform_point(r, p)))
-                .collect();
+            self.mean = points.iter().copied().map(aligned).collect();
             self.m2.resize(n, 0.);
             self.n_frames = 1;
             return Ok(());
@@ -133,7 +181,7 @@ impl Accumulate for RmsfAccumulator {
         let inv = 1. / (self.n_frames + 1) as F;
         let factor = self.n_frames as F * inv;
         for ((mean, m2), &point) in self.mean.iter_mut().zip(&mut self.m2).zip(points) {
-            let y = rigid.as_ref().map_or(point, |r| transform_point(r, point));
+            let y = aligned(point);
             let delta = sub(y, *mean);
             *mean = add(*mean, scale(delta, inv));
             *m2 += factor * dot(delta, delta);
@@ -219,7 +267,45 @@ crate::compute::spec::compute_spec! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::op::superpose;
     use ndarray::array;
+
+    #[test]
+    fn cached_rotation_matches_unit_weight_superposition() {
+        let points = [[0., 0., 0.], [1., 0., 0.], [0., 2., 0.], [0., 0., 3.]];
+        for target in [
+            points.map(|[x, y, z]| [-y, x, z]),
+            points.map(|[x, y, z]| [-x, y, z]),
+            points.map(|[x, _, _]| [0., x, 0.]),
+            [[3.; 3]; 4],
+        ] {
+            let full = superpose(&points, &target, &[1.; 4], DEFAULT_GAP_TOL).unwrap();
+            let (_, cached) = FitReference::new(target.to_vec()).fit(&points);
+            assert_eq!(cached.rotation, full.rigid.rotation);
+        }
+    }
+
+    #[test]
+    fn fitted_expansion_fluctuates_about_the_time_mean() -> Result<(), ComputeError> {
+        // Opposite pairs keep the centre fixed. After undoing the quarter
+        // turn, the x pair has radii 2 and 6, while the y pair stays fixed.
+        let reference = array![[1., 0., 0.], [-1., 0., 0.], [0., 3., 0.], [0., -3., 0.]];
+        let first = array![[2., 0., 0.], [-2., 0., 0.], [0., 3., 0.], [0., -3., 0.]];
+        let second = array![[5., 6., 0.], [5., -6., 0.], [2., 0., 0.], [8., 0., 0.]];
+        let mut acc = Rmsf.accumulator();
+        acc.push(RmsfFrame {
+            positions: first.view(),
+            reference: Some(reference.view()),
+        })?;
+        acc.push(RmsfFrame {
+            positions: second.view(),
+            reference: None,
+        })?;
+        for (&value, expected) in acc.finish()?.rmsf.iter().zip([2., 2., 0., 0.]) {
+            assert!((value - expected).abs() < 1e-12);
+        }
+        Ok(())
+    }
 
     #[test]
     fn population_and_residue_variances() -> Result<(), ComputeError> {
