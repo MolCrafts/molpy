@@ -7868,7 +7868,7 @@ class LocalBondProjectionResult:
 @final
 class LinearDensity:
     """Cartesian mass and signed charge profiles over frames."""
-    def __new__(cls, bin_size: float = 0.25) -> Self: ...
+    def __new__(cls, *, bin_size: float | None = None) -> Self: ...
     def compute(
         self,
         *,

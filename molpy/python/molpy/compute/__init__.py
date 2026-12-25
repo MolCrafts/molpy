@@ -25,6 +25,9 @@ These are **streams only**, as in the core (``molrs::compute::Stream``):
 consume the accumulator — memory stays bounded whatever the trajectory
 length.
 
+``LinearDensity`` supports batch and streaming inputs. Its accumulator reports
+profiles over all accepted frames each time you call ``finish()``.
+
 ``Unwrap`` supports both contracts. Each push into its
 :class:`UnwrapAccumulator` returns the continuous coordinates for that frame.
 

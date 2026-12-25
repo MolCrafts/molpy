@@ -32,10 +32,10 @@ pub(crate) struct PyLinearDensity {
 #[pymethods]
 impl PyLinearDensity {
     #[new]
-    #[pyo3(signature=(bin_size=LinearDensity::DEFAULT_BIN_SIZE))]
-    fn new(bin_size: f64) -> Result<Self> {
+    #[pyo3(signature = (*, bin_size = None))]
+    fn new(bin_size: Option<f64>) -> Result<Self> {
         Ok(Self {
-            inner: LinearDensity::new(bin_size)?,
+            inner: LinearDensity::new(bin_size.unwrap_or(LinearDensity::DEFAULT_BIN_SIZE))?,
         })
     }
 
