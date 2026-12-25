@@ -30,9 +30,7 @@ impl ResidueContacts {
             inner: mc::ResidueContacts::new(
                 scheme
                     .as_deref()
-                    .map(str::parse)
-                    .transpose()?
-                    .unwrap_or(mc::ResidueContacts::DEFAULT_SCHEME),
+                    .map_or(Ok(mc::ResidueContacts::DEFAULT_SCHEME), str::parse)?,
                 ignore_nonprotein.unwrap_or(mc::ResidueContacts::DEFAULT_IGNORE_NONPROTEIN),
                 soft_min_beta,
             )?,

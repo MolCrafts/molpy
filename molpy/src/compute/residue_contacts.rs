@@ -39,10 +39,7 @@ impl PyResidueContacts {
     ) -> Result<Self> {
         Ok(Self {
             inner: ResidueContacts::new(
-                scheme
-                    .map(str::parse)
-                    .transpose()?
-                    .unwrap_or(ResidueContacts::DEFAULT_SCHEME),
+                scheme.map_or(Ok(ResidueContacts::DEFAULT_SCHEME), str::parse)?,
                 ignore_nonprotein.unwrap_or(ResidueContacts::DEFAULT_IGNORE_NONPROTEIN),
                 soft_min_beta,
             )?,

@@ -90,8 +90,8 @@ pub struct ResidueContactsResult {
 crate::compute::spec::compute_spec! {
     ResidueContacts as "ResidueContacts";
     params |s| {
-        scheme: Choice(ResidueContactScheme::NAMES) = ResidueContacts::default().scheme => s.scheme;
-        ignore_nonprotein: Bool = ResidueContacts::default().ignore_nonprotein => s.ignore_nonprotein;
+        scheme: Choice(ResidueContactScheme::NAMES) = ResidueContacts::DEFAULT_SCHEME => s.scheme;
+        ignore_nonprotein: Bool = ResidueContacts::DEFAULT_IGNORE_NONPROTEIN => s.ignore_nonprotein;
         soft_min_beta: Float = ParamDefault::UNSET => s.soft_min_beta;
     }
     inputs {
@@ -278,10 +278,11 @@ impl Compute for ResidueContacts {
             });
         }
         let side = matches!(self.scheme, Sidechain | SidechainHeavy);
-        if input.protein.map(<[bool]>::len) != side.then_some(residues.len()) {
+        let flags = input.protein.map(<[bool]>::len);
+        if flags != side.then_some(residues.len()) {
             return Err(ComputeError::BadShape {
                 expected: "protein mask per residue only for side-chain schemes".into(),
-                got: format!("{:?} flags", input.protein.map(<[bool]>::len)),
+                got: format!("{flags:?} flags"),
             });
         }
         let filter = input.residue_pairs.is_none() && self.ignore_nonprotein;
@@ -336,11 +337,12 @@ impl Compute for ResidueContacts {
                 });
             }
             let (a, b) = (group(i), group(j));
-            if self.scheme == Ca && (a.is_empty() || b.is_empty()) {
+            let empty = a.is_empty() || b.is_empty();
+            if self.scheme == Ca && empty {
                 retained.push(false);
                 return Ok(());
             }
-            if a.is_empty() || b.is_empty() || self.scheme == Ca && (a.len() != 1 || b.len() != 1) {
+            if empty || self.scheme == Ca && (a.len() != 1 || b.len() != 1) {
                 return Err(ComputeError::OutOfRange {
                     field: "atom selection",
                     value: format!(
@@ -390,10 +392,9 @@ impl Compute for ResidueContacts {
                 *out = self.reduce(&points, mic.as_ref(), group(i), group(j), &mut scratch);
             }
         }
-        let residue_pairs = Array2::from_shape_fn((pairs.len(), 2), |(i, j)| pairs[i][j]);
         Ok(ResidueContactsResult {
             distances,
-            residue_pairs,
+            residue_pairs: pairs.into(),
             retained,
             selected,
         })
