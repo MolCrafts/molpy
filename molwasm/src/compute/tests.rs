@@ -129,6 +129,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         Msd,
         Vacf,
         BinaryTransport,
+        Rmsd,
         RouseModes,
         OriginMoments,
         TorsionStates,
@@ -408,6 +409,7 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     holds_spec_defaults(ok(Hexatic::new(6)), &[]);
     holds_spec_defaults(ok(SolidLiquid::new(None, None, None)), &[]);
     holds_spec_defaults(ok(ContinuousCoordination::new(2.0)), &[]);
+    holds_spec_defaults(Rmsd::new(), &[]);
     holds_spec_defaults(Nematic::new(), &[]);
     holds_spec_defaults(ok(Cubatic::new(None, None, None, None, None, None)), &[]);
 
@@ -886,4 +888,25 @@ fn errors_are_the_core_compute_error() {
         ("channel", JsValue::from(0)),
     ])));
     assert!(err.contains("TimeCorrelation"), "{err}");
+}
+
+#[wasm_bindgen_test]
+fn rmsd_weighted_groups_share_the_fit() {
+    let compute = |weights: &[F]| {
+        let reference = vec![0., 0., 0., 1., 0., 0., 0., 1., 0., 2., 0., 0.];
+        let mut mobile = reference.clone();
+        mobile[9] += 2.;
+        Rmsd::new().compute(&object(vec![
+            ("positions", shaped(mobile, &[1, 4, 3])),
+            ("reference", shaped(reference, &[4, 3])),
+            ("fit", naturals(&[0, 1, 2])),
+            ("groups", list(vec![naturals(&[0, 3]), naturals(&[3])])),
+            ("weights", reals(&[1., 2., 1.])),
+            ("group_weights", reals(weights)),
+        ]))
+    };
+    let result = ok(compute(&[3., 1., 2.]));
+    assert_eq!(result.inner.fitted[0], 0.);
+    assert_eq!(result.inner.groups.row(0).to_vec(), [1., 2.]);
+    assert!(message(compute(&[1.])).contains("group_weights"));
 }

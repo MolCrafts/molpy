@@ -97,6 +97,7 @@ analysis family has its own page under [Compute](../compute/index.md).
 | decomposition | `Pca`, `Kmeans` | [Decomposition](../compute/decomposition.md) |
 | hbond | `HBonds` | [HBond](../compute/hbond.md) |
 | voronoi | `RadicalVoronoi`, `VoronoiIntegration`, `VoronoiDomainAnalysis`, `VoronoiVoidAnalysis`, `MolecularMoments`, `FiniteFieldPolarizability` | [Voronoi](../compute/voronoi.md) |
+| rmsd | `Rmsd` | [RMSD](../compute/rmsd.md) |
 | msd | `Msd`, `Unwrap` → `LinearFit` | [MSD](../compute/msd.md) |
 | vacf | `Vacf` → `CumulativeTrapezoid` → `Plateau` | [VACF](../compute/vacf.md) |
 | pmsd | `DipoleMoment` → `Msd` → `LinearFit` | [PMSD](../compute/pmsd.md) |

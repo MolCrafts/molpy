@@ -499,6 +499,7 @@ pub use time_series::{
     TimeCorrelation, TorsionStates, TorsionStatesInput, TorsionStatesResult, Ttcf, TtcfInput,
     Unwrap, UnwrapAccumulator, UnwrapInput, Vacf, Window,
 };
+pub use time_series::{Rmsd, RmsdInput, RmsdResult};
 #[cfg(feature = "voronoi")]
 pub use voronoi::{
     FiniteFieldPolarizability, FiniteFieldPolarizabilityInput, LengthUnit, MolecularMoments,
