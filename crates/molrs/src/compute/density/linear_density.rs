@@ -212,34 +212,33 @@ impl Grid {
             members
                 .extend((0..groups.n_items()).filter_map(|i| groups.group_of(i).map(|k| (k, i))));
             members.sort_by_key(|&(k, _)| k);
+            // Translate in float32 before accumulating in member order like einsum.
+            let weighted_sum = |group: &[(u64, usize)], shift: [f32; 3]| {
+                let mut sum = [0.; 3];
+                for &(_, i) in group {
+                    for (d, x) in position(i).into_iter().enumerate() {
+                        sum[d] += frame.masses[i] * F::from(x + shift[d]);
+                    }
+                }
+                sum
+            };
             let mut count = 0;
             for group in members.chunk_by(|a, b| a.0 == b.0) {
                 let mass = compound_sum(group, frame.masses);
                 let charge = compound_sum(group, frame.charges);
-                // MDAnalysis uses einsum for the numerator, in member order.
-                let mut sum = [0.; 3];
-                for &(_, i) in group {
-                    for (d, x) in position(i).into_iter().enumerate() {
-                        sum[d] += frame.masses[i] * F::from(x);
-                    }
-                }
                 if mass == 0. || !mass.is_finite() {
                     return Err(ComputeError::OutOfRange {
                         field: "compound mass",
                         value: mass.to_string(),
                     });
                 }
+                let mut sum = weighted_sum(group, [0.; 3]);
                 let shift = std::array::from_fn::<_, 3, _>(|d| {
                     let center = (sum[d] / mass) as f32;
                     wrap(center, lengths[d]) - center
                 });
                 if shift != [0.; 3] {
-                    sum = [0.; 3];
-                    for &(_, i) in group {
-                        for (d, x) in position(i).into_iter().enumerate() {
-                            sum[d] += frame.masses[i] * F::from(x + shift[d]);
-                        }
-                    }
+                    sum = weighted_sum(group, shift);
                 }
                 if !sum.iter().all(|x| x.is_finite()) {
                     return Err(ComputeError::NonFinite {
