@@ -178,6 +178,7 @@ impl ProteinTorsions {
             while first < atoms && atom_residues[first] == r {
                 first += 1;
             }
+            let atoms_in_residue = atom_names.iter().enumerate().take(first).skip(start);
             if self.family == Janin {
                 if !PROTEIN.contains(&name.as_str()) {
                     return Err(ComputeError::OutOfRange {
@@ -191,7 +192,7 @@ impl ProteinTorsions {
                     continue;
                 }
                 let mut groups = [None; 5];
-                for (i, atom) in atom_names.iter().enumerate().take(first).skip(start) {
+                for (i, atom) in atoms_in_residue {
                     let slot = match atom.as_str() {
                         "N" => 0,
                         "CA" => 1,
@@ -219,7 +220,7 @@ impl ProteinTorsions {
                 continue;
             }
             let mut slots = [None; SideAtom::ALL.len()];
-            for (i, atom) in atom_names.iter().enumerate().take(first).skip(start) {
+            for (i, atom) in atoms_in_residue {
                 if let Some(slot) = SideAtom::NAMES.iter().position(|&name| name == atom) {
                     slots[slot] = Some(i);
                 }
@@ -280,27 +281,31 @@ impl Compute for ProteinTorsions {
         let positions = input.positions;
         let frames = positions.dim().0;
         let boxes = input.boxes;
-        let error = |e: crate::core::MolRsError| ComputeError::BadShape {
+        let error = |got| ComputeError::BadShape {
             expected: "defined protein dihedrals".into(),
-            got: e.to_string(),
+            got,
         };
         let space = boxes.and_then(|b| b.first()).cloned().unwrap_or_else(|| {
             SimBox::new(Cell::Undefined, [0.; 3], [false; 3]).expect("valid free space")
         });
         let angles = if let Some(b) = boxes.filter(|b| b.iter().any(|x| !x.approx_eq(&space, 0.))) {
             let mut a = Array2::zeros((frames, paths.len()));
-            for ((frame, cell), mut row) in positions.outer_iter().zip(b).zip(a.rows_mut()) {
-                row.assign(
-                    &cell
-                        .dihedral_angles(frame.into_dyn(), &paths)
-                        .map_err(error)?,
-                );
+            for (i, ((frame, cell), mut row)) in
+                positions.outer_iter().zip(b).zip(a.rows_mut()).enumerate()
+            {
+                let angles = cell.dihedral_angles(frame.into_dyn(), &paths).map_err(|e| {
+                    // The geometry kernel numbers a single frame from zero.
+                    let message = e.to_string();
+                    let detail = message.trim_end_matches(" in frame 0");
+                    error(format!("{detail} in frame {i}"))
+                })?;
+                row.assign(&angles);
             }
             a
         } else {
             space
                 .dihedral_angles(positions.into_dyn(), &paths)
-                .map_err(error)?
+                .map_err(|e| error(e.to_string()))?
                 .into_dimensionality::<Ix2>()
                 .expect("trajectory returns a matrix")
         };
@@ -468,5 +473,15 @@ mod tests {
         assert_eq!(a[[0, 0]], FRAC_PI_2);
         assert_eq!(a[[1, 0]], -FRAC_PI_2);
         assert_eq!(a[[2, 0]].abs(), PI);
+
+        let mut invalid = x.clone();
+        invalid[[1, 3, 2]] = 0.; // Last two atoms coincide only in frame 1.
+        let error = ProteinTorsions::new(Chi5)
+            .compute(ProteinTorsionsInput {
+                positions: invalid.view(),
+                ..input
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("undefined dihedral 0 in frame 1"));
     }
 }
