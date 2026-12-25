@@ -201,6 +201,12 @@ class TestPmft:
                 pairs=pairs, orientations=angles, query_orientations=query
             )
             assert result.raw_counts[cell] == result.raw_counts.sum() == 1
+            with pytest.raises(TypeError, match="orientations"):
+                estimator.compute(pairs=pairs, query_orientations=query)
+            with pytest.raises(ValueError, match="orientations for"):
+                estimator.compute(
+                    pairs=pairs, orientations=None, query_orientations=query
+                )
             with pytest.raises(ValueError):
                 estimator.compute(pairs=pairs, orientations=angles)
             with pytest.raises(ValueError):

@@ -799,6 +799,8 @@ fn pmft_cross_orientations() {
     ]);
     let xy = ok(ok(PmftXy::new(2., 2., 4, 4)).compute(&data));
     assert_eq!(xy.inner.raw_counts[[2, 1]], 1);
+    assert!(message(ok(PmftXyt::new(2., 2., 4, 4, 4)).compute(&data)).contains("orientations"));
+    assert!(message(ok(PmftR12::new(2., 2, 4, 4)).compute(&data)).contains("orientations"));
     let data = object(vec![
         ("pairs", search.query(&query).unwrap().into()),
         ("query_orientations", shaped(vec![0., 0., 0., 1.], &[1, 4])),

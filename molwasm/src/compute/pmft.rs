@@ -57,7 +57,8 @@ macro_rules! pmft {
                 })
             }
 
-            /// `{ pairs, orientations?, query_orientations? }`.
+            /// Pass `pairs` and optionally `query_orientations`. The field
+            /// `orientations` is required for XYT and R12, optional for XY and XYZ.
             pub fn compute(&self, data: &JsValue) -> Result<$result, JsError> {
                 let data = Fields::new(data, stringify!($name))?;
                 let pairs = data.neighbors("pairs")?;
