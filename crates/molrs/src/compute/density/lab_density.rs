@@ -130,11 +130,11 @@ impl Accumulate for LabDensityAccumulator {
         };
         let [x, y, z] = self.config.axes;
         for row in positions.rows() {
-            if let (Some(i), Some(j), Some(k)) = (
-                x.index_closed(row[0])?,
-                y.index_closed(row[1])?,
-                z.index_closed(row[2])?,
-            ) {
+            // A miss on any axis excludes the point from the entire grid.
+            if let Some(i) = x.index_closed(row[0])?
+                && let Some(j) = y.index_closed(row[1])?
+                && let Some(k) = z.index_closed(row[2])?
+            {
                 self.counts[[i, j, k]] += 1;
             }
         }
