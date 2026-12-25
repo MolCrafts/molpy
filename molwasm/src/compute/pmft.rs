@@ -40,7 +40,7 @@ macro_rules! pmft {
         $(#[$meta:meta])*
         $name:ident, $coordinate:ident, $result:ident,
         ($($arg:ident: $ty:ty),+),
-        |$data:ident| $orientations:expr
+        $read:ident $(, $columns:expr)?
     ) => {
         $(#[$meta])*
         #[wasm_bindgen]
@@ -57,14 +57,16 @@ macro_rules! pmft {
                 })
             }
 
-            /// `{ pairs, orientations? }`.
+            /// `{ pairs, orientations?, query_orientations? }`.
             pub fn compute(&self, data: &JsValue) -> Result<$result, JsError> {
-                let $data = Fields::new(data, stringify!($name))?;
-                let pairs = $data.neighbors("pairs")?;
-                let orientations = $orientations?;
+                let data = Fields::new(data, stringify!($name))?;
+                let pairs = data.neighbors("pairs")?;
+                let orientations = data.$read("orientations" $(, $columns)?)?;
+                let query = data.$read("query_orientations" $(, $columns)?)?;
                 let input = mc::PmftInput {
                     pairs: &pairs,
                     orientations: orientations.as_ref().map(|o| o.view()),
+                    query_orientations: query.as_ref().map(|o| o.view()),
                 };
                 Ok(self.inner.compute(input)?.into())
             }
@@ -76,28 +78,28 @@ pmft! {
     /// PMFT over (r, θ₁, θ₂); `orientations` are planar angles.
     PmftR12, R12, PmftR12Result,
     (r_max: F, n_r: usize, n_t1: usize, n_t2: usize),
-    |data| data.opt_reals("orientations")
+    opt_reals
 }
 
 pmft! {
     /// PMFT over (x, y); `orientations` are planar angles.
     PmftXy, Xy, PmftXyResult,
     (x_max: F, y_max: F, n_x: usize, n_y: usize),
-    |data| data.opt_reals("orientations")
+    opt_reals
 }
 
 pmft! {
     /// PMFT over (x, y, θ); `orientations` are planar angles.
     PmftXyt, Xyt, PmftXytResult,
     (x_max: F, y_max: F, n_x: usize, n_y: usize, n_t: usize),
-    |data| data.opt_reals("orientations")
+    opt_reals
 }
 
 pmft! {
     /// PMFT over (x, y, z); `orientations` are `N × 4` quaternions.
     PmftXyz, Xyz, PmftXyzResult,
     (x_max: F, y_max: F, z_max: F, n_x: usize, n_y: usize, n_z: usize),
-    |data| data.opt_matrix("orientations", Some(4))
+    opt_matrix, Some(4)
 }
 
 described!(

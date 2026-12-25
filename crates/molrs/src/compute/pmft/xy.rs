@@ -11,8 +11,8 @@ use crate::compute::{Axis, ComputeError, require_angles};
 /// `(x, y) = R(−θ_i) · (dx, dy)` (Å), binned on
 /// `[−x_max, x_max) × [−y_max, y_max)`; `dz` is ignored.
 ///
-/// Mirrors `freud.pmft.PmftXy`
-/// ([source](https://github.com/glotzerlab/freud/blob/main/freud/pmft/PmftXy.cc)).
+/// Mirrors `freud.pmft.PMFTXY`
+/// ([source](https://github.com/glotzerlab/freud/blob/v3.6.1/freud/pmft/PMFTXY.cc)).
 /// Orientations are planar angles (radians); without them the bond is
 /// binned in the lab frame. The reference measure is the box area
 /// `L_x · L_y` (orthorhombic boxes).
@@ -43,7 +43,6 @@ impl PairCoordinate for Xy {
     type Orientation = F;
     type Orientations<'a> = ArrayView1<'a, F>;
     type Dim = Ix2;
-    const DIM: usize = 2;
     const LAB_FRAME: Option<F> = Some(0.0);
 
     fn orientations(angles: ArrayView1<'_, F>) -> Result<Vec<F>, ComputeError> {
@@ -54,11 +53,9 @@ impl PairCoordinate for Xy {
         &self.axes
     }
 
-    fn coords(&self, disp: Vec3, oi: F, _oj: F, out: &mut [F]) -> bool {
+    fn projection(oi: F) -> impl Fn(Vec3, F) -> Vec3 {
         let (s, c) = oi.sin_cos();
-        out[0] = c * disp[0] + s * disp[1];
-        out[1] = -s * disp[0] + c * disp[1];
-        true
+        move |[x, y, _], _| [c * x + s * y, -s * x + c * y, 0.0]
     }
 
     fn ref_measure(&self, simbox: &SimBox) -> Result<F, ComputeError> {
@@ -78,6 +75,7 @@ crate::compute::spec::compute_spec! {
     inputs {
         pairs: Neighbors;
         orientations: Angles, optional;
+        query_orientations: Angles, optional;
     }
 }
 
@@ -102,6 +100,7 @@ mod tests {
         let r = &pmft(8)
             .compute(PmftInput {
                 pairs: &nl,
+                query_orientations: None,
                 orientations: None,
             })
             .unwrap();
@@ -121,6 +120,7 @@ mod tests {
         let r = &pmft(4)
             .compute(PmftInput {
                 pairs: &nl,
+                query_orientations: None,
                 orientations: None,
             })
             .unwrap();
@@ -141,6 +141,7 @@ mod tests {
         let r = pmft(4)
             .compute(PmftInput {
                 pairs: &nl,
+                query_orientations: None,
                 orientations: None,
             })
             .unwrap();
@@ -157,6 +158,7 @@ mod tests {
         let r = &pmft(8)
             .compute(PmftInput {
                 pairs: &nl,
+                query_orientations: None,
                 orientations: None,
             })
             .unwrap();
@@ -181,6 +183,7 @@ mod tests {
         let with_orient = &pmft(8)
             .compute(PmftInput {
                 pairs: &nl,
+                query_orientations: None,
                 orientations: Some(orient.view()),
             })
             .unwrap();
@@ -208,6 +211,7 @@ mod tests {
         assert!(matches!(
             pmft(4).compute(PmftInput {
                 pairs: &nl,
+                query_orientations: None,
                 orientations: Some(short.view()),
             }),
             Err(ComputeError::DimensionMismatch { .. })
@@ -216,6 +220,7 @@ mod tests {
         assert!(matches!(
             pmft(4).compute(PmftInput {
                 pairs: &nl,
+                query_orientations: None,
                 orientations: Some(nan.view()),
             }),
             Err(ComputeError::NonFinite { .. })
@@ -229,6 +234,7 @@ mod tests {
         let p = pmft(8);
         let input = PmftInput {
             pairs: &nl,
+            query_orientations: None,
             orientations: None,
         };
         let solo = p.compute(input).unwrap();

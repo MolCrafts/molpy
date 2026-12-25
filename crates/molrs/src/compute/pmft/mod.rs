@@ -13,14 +13,14 @@
 //! |------------|----------------|--------------|
 //! | [`R12`] | `(r, θ₁, θ₂)` — distance + the bond angle in each particle's frame (2-D) | planar angles, required |
 //! | [`Xy`] | `(x, y)` — the bond in the query particle's frame (2-D) | planar angles, or the lab frame |
-//! | [`Xyt`] | `(x, y, θ)` — the bond in the query frame + the relative orientation (2-D) | planar angles, required |
+//! | [`Xyt`] | `(x, y, θ)` — the bond in the query frame + the point angle from the reverse bond (2-D) | planar angles, required |
 //! | [`Xyz`] | `(x, y, z)` — the bond in the query particle's frame (3-D) | quaternions, or the lab frame |
 //!
 //! `Pmft<C>` owns everything the four share, once: the box (the neighbor
 //! table's own, [`Neighbors::simbox`]), the half-shell test, binning through
 //! [`Axis`] (half-open bins), the reference density `ρ_ref`, the `−ln`
 //! transform and the edges. Its `compute` takes one snapshot's neighbor table
-//! and orientation array; many snapshots go through
+//! and orientations; many snapshots go through
 //! [`Batch`](crate::compute::Batch). Orientations are what the caller reads
 //! from its frame — planar angles (radians) or `(w, x, y, z)` quaternions.
 
@@ -60,9 +60,6 @@ pub trait PairCoordinate: std::fmt::Debug + Clone + Send + Sync + 'static {
     /// The dimension of the binned grid (`Ix2`, `Ix3`).
     type Dim: Dimension;
 
-    /// Number of coordinates per bond.
-    const DIM: usize;
-
     /// A particle's orientation when none are given — the lab frame — or
     /// `None` when the coordinates are undefined without orientations.
     const LAB_FRAME: Option<Self::Orientation>;
@@ -76,20 +73,12 @@ pub trait PairCoordinate: std::fmt::Debug + Clone + Send + Sync + 'static {
         orientations: Self::Orientations<'_>,
     ) -> Result<Vec<Self::Orientation>, ComputeError>;
 
-    /// The `DIM` binned axes.
+    /// The binned axes in output order.
     fn axes(&self) -> &[Axis];
 
-    /// The coordinates of the bond `disp = r_j − r_i` (Å) seen from `i`,
-    /// whose orientation is `oi`, towards `j`, whose orientation is `oj`,
-    /// written into `out` (`DIM` long). `false` when the bond has no
-    /// coordinates (no direction where one is needed).
-    fn coords(
-        &self,
-        disp: Vec3,
-        oi: Self::Orientation,
-        oj: Self::Orientation,
-        out: &mut [F],
-    ) -> bool;
+    /// Prepare the query frame once. Project a directed displacement and
+    /// point orientation onto the binned axes (unused components are zero).
+    fn projection(oi: Self::Orientation) -> impl Fn(Vec3, Self::Orientation) -> Vec3;
 
     /// The measure of the coordinate space a uniform pair density spreads
     /// over: the box area (2-D) or volume (3-D), times the range of every
@@ -99,9 +88,9 @@ pub trait PairCoordinate: std::fmt::Debug + Clone + Send + Sync + 'static {
     /// [`ComputeError::OutOfRange`] for a box the coordinates do not support.
     fn ref_measure(&self, simbox: &SimBox) -> Result<F, ComputeError>;
 
-    /// The measure of the bin centred at `center`: the product of the axis
+    /// The measure of a bin with first-axis centre `center`: the product of the axis
     /// widths, times the Jacobian of curvilinear coordinates.
-    fn bin_measure(&self, center: &[F]) -> F {
+    fn bin_measure(&self, center: F) -> F {
         let _ = center;
         self.axes().iter().map(Axis::width).product()
     }
@@ -137,10 +126,13 @@ impl<C: PairCoordinate> Pmft<C> {
 pub struct PmftInput<'a, C: PairCoordinate> {
     /// One snapshot's neighbor table, with the `disp` column and its box.
     pub pairs: &'a Neighbors,
-    /// The particles' orientations, one per particle — the same array
-    /// indexes `i` and `j`, so a cross-query table needs equal point sets.
+    /// One orientation per reference point. Also used for queries of equal size
+    /// when no separate query orientations are supplied.
     /// `None` is the lab frame, for the coordinates that have one.
     pub orientations: Option<C::Orientations<'a>>,
+    /// One orientation per query. For Xy and Xyz omit `orientations` when
+    /// supplying this field. A self query takes one shared array.
+    pub query_orientations: Option<C::Orientations<'a>>,
 }
 
 impl<C: PairCoordinate> Clone for PmftInput<'_, C> {
@@ -170,61 +162,6 @@ pub struct PmftResult<C: PairCoordinate> {
     pub edges: Vec<Array1<F>>,
 }
 
-impl<C: PairCoordinate> Pmft<C> {
-    /// Bin one bond seen from a particle oriented `oi` towards one oriented
-    /// `oj`.
-    fn push(
-        &self,
-        counts: &mut ArrayD<u64>,
-        disp: Vec3,
-        oi: C::Orientation,
-        oj: C::Orientation,
-        point: &mut [F],
-        bin: &mut [usize],
-    ) -> Result<(), ComputeError> {
-        if !self.coordinate.coords(disp, oi, oj, point) {
-            return Ok(());
-        }
-        for ((slot, axis), &x) in bin.iter_mut().zip(self.coordinate.axes()).zip(point.iter()) {
-            match axis.index(x)? {
-                Some(b) => *slot = b,
-                None => return Ok(()),
-            }
-        }
-        counts[IxDyn(bin)] += 1;
-        Ok(())
-    }
-
-    /// The orientation of every particle, validated, or the lab frame's.
-    fn orientations(&self, input: &PmftInput<'_, C>) -> Result<Vec<C::Orientation>, ComputeError> {
-        let (n_q, n_p) = (input.pairs.n_query_points(), input.pairs.n_points());
-        let Some(given) = input.orientations else {
-            let lab = C::LAB_FRAME.ok_or_else(|| ComputeError::BadShape {
-                expected: format!(
-                    "orientations for {:?}: its coordinates need them",
-                    self.coordinate
-                ),
-                got: "None".into(),
-            })?;
-            return Ok(vec![lab; n_q.max(n_p)]);
-        };
-        let orientations = C::orientations(given)?;
-        for (n, what) in [
-            (n_q, "orientations vs query points"),
-            (n_p, "orientations vs points"),
-        ] {
-            if orientations.len() != n {
-                return Err(ComputeError::DimensionMismatch {
-                    expected: n,
-                    got: orientations.len(),
-                    what,
-                });
-            }
-        }
-        Ok(orientations)
-    }
-}
-
 impl<C: PairCoordinate> Compute for Pmft<C> {
     type Input<'a> = PmftInput<'a, C>;
     type Output = PmftResult<C>;
@@ -244,13 +181,66 @@ impl<C: PairCoordinate> Compute for Pmft<C> {
         })?;
         let disp = require_disp(pairs)?;
         let symmetric = is_half_shell(pairs.mode());
-        let orientations = self.orientations(&input)?;
+        let (n_q, n_p) = (pairs.n_query_points(), pairs.n_points());
+        if input.orientations.is_some()
+            && input.query_orientations.is_some()
+            && (symmetric || C::LAB_FRAME.is_some())
+        {
+            return Err(ComputeError::BadShape {
+                expected: "one orientation array for self queries or query-only coordinates".into(),
+                got: "both orientations and query_orientations".into(),
+            });
+        }
+        if input.orientations.is_none() && C::LAB_FRAME.is_none() {
+            return Err(ComputeError::BadShape {
+                expected: "orientations for the reference points".into(),
+                got: "None".into(),
+            });
+        }
+        let points = input.orientations.map(C::orientations).transpose()?;
+        let queries = input.query_orientations.map(C::orientations).transpose()?;
+        let queries = queries.as_deref().or(points.as_deref());
+        for (values, expected, what) in [
+            (points.as_deref(), n_p, "orientations vs points"),
+            (queries, n_q, "query_orientations vs query points"),
+        ] {
+            if let Some(values) = values
+                && values.len() != expected
+            {
+                return Err(ComputeError::DimensionMismatch {
+                    expected,
+                    got: values.len(),
+                    what,
+                });
+            }
+        }
+        // A half shell uses the same population in both directions.
+        let points = if symmetric {
+            queries
+        } else {
+            points.as_deref()
+        };
 
         let axes = self.coordinate.axes();
         let shape: Vec<usize> = axes.iter().map(Axis::n_bins).collect();
         let mut counts = ArrayD::<u64>::zeros(IxDyn(&shape));
-        let mut point = vec![0.0; C::DIM];
-        let mut bin = vec![0_usize; C::DIM];
+        let bins = counts.as_slice_mut().expect("new grid is contiguous");
+        let mut push = |point: Vec3| -> Result<(), ComputeError> {
+            // Axis::index bounds each digit of the row-major offset.
+            let mut offset = 0;
+            for (axis, x) in axes.iter().zip(point) {
+                let Some(bin) = axis.index(x)? else {
+                    return Ok(());
+                };
+                offset = offset * axis.n_bins() + bin;
+            }
+            bins[offset] += 1;
+            Ok(())
+        };
+        // Neighbor lists usually group rows by query. Cache just the last
+        // projection so unsorted tables and isolated sites need no extra storage.
+        let mut last_query = None;
+        let mut cached = None;
         for (k, ((&i, &j), row)) in pairs
             .query_point_indices()
             .iter()
@@ -259,24 +249,26 @@ impl<C: PairCoordinate> Compute for Pmft<C> {
             .enumerate()
         {
             let (i, j) = (i as usize, j as usize);
-            if i >= orientations.len() || j >= orientations.len() {
+            if i >= n_q || j >= n_p {
                 return Err(ComputeError::OutOfRange {
                     field: "pair index",
                     value: format!("({i}, {j}) of pair {k} past the table's point counts"),
                 });
             }
             let d = [row[0], row[1], row[2]];
-            let (oi, oj) = (orientations[i], orientations[j]);
-            self.push(&mut counts, d, oi, oj, &mut point, &mut bin)?;
+            let oi = queries
+                .map(|q| q[i])
+                .or(C::LAB_FRAME)
+                .expect("validated query frame");
+            let oj = points.map_or(oi, |p| p[j]);
+            if last_query != Some(i) {
+                last_query = Some(i);
+                cached = None;
+            }
+            let project = cached.get_or_insert_with(|| C::projection(oi));
+            push(project(d, oj))?;
             if symmetric {
-                self.push(
-                    &mut counts,
-                    [-d[0], -d[1], -d[2]],
-                    oj,
-                    oi,
-                    &mut point,
-                    &mut bin,
-                )?;
+                push(C::projection(oj)([-d[0], -d[1], -d[2]], oi))?;
             }
         }
 
@@ -288,18 +280,24 @@ impl<C: PairCoordinate> Compute for Pmft<C> {
         };
         let rho_ref = n_ordered_pairs / self.coordinate.ref_measure(simbox)?;
 
-        let centers: Vec<Array1<F>> = axes.iter().map(Axis::centers).collect();
         let mut density = ArrayD::<F>::zeros(IxDyn(&shape));
         let mut pmf = ArrayD::<F>::from_elem(IxDyn(&shape), F::INFINITY);
-        let mut center = vec![0.0; C::DIM];
-        for (index, &count) in counts.indexed_iter() {
-            for (a, c) in center.iter_mut().enumerate() {
-                *c = centers[a][index[a]];
-            }
-            let rho = count as F / self.coordinate.bin_measure(&center);
-            density[&index] = rho;
-            if rho > 0.0 && rho_ref > 0.0 {
-                pmf[&index] = -(rho / rho_ref).ln();
+        // The only varying Jacobian is radial. Each first-axis slice
+        // therefore shares a measure, even for R12.
+        for (((counts, mut density), mut pmf), center) in counts
+            .outer_iter()
+            .zip(density.outer_iter_mut())
+            .zip(pmf.outer_iter_mut())
+            .zip(axes[0].centers())
+        {
+            let measure = self.coordinate.bin_measure(center);
+            for ((&count, rho), w) in counts.iter().zip(&mut density).zip(&mut pmf) {
+                if count != 0 {
+                    *rho = count as F / measure;
+                    if rho_ref > 0.0 {
+                        *w = -(*rho / rho_ref).ln();
+                    }
+                }
             }
         }
 
@@ -337,7 +335,12 @@ fn ortho_lengths(simbox: &SimBox) -> Result<[F; 3], ComputeError> {
 /// An angle wrapped into `[0, 2π)` (radians), the range the angle axes span;
 /// `2π` itself (a rounding of a tiny negative angle) is the angle 0.
 fn wrap_angle(a: F) -> F {
-    let w = a.rem_euclid(TAU);
+    // Within one turn the signed remainder is already a.
+    let w = if a.abs() < TAU {
+        if a < 0.0 { a + TAU } else { a }
+    } else {
+        a.rem_euclid(TAU)
+    };
     if w < TAU { w } else { 0.0 }
 }
 
@@ -361,7 +364,146 @@ fn angle_axis(n: usize) -> Result<Axis, ComputeError> {
 pub(super) mod tests {
     use super::*;
     use crate::compute::fixtures::neighbors_of;
-    use crate::core::Cell;
+    use crate::core::{Cell, NeighborQuery};
+    use ndarray::array;
+
+    #[test]
+    fn directed_cross_frames_follow_each_endpoint() {
+        use std::f64::consts::FRAC_PI_2;
+
+        let cell = SimBox::new(Cell::Lengths([10.0; 3]), [0.0; 3], [false; 3]).unwrap();
+        // Only the +x pair is in range. Move either endpoint independently,
+        // including the case i == j. The query frame turns +x into -y.
+        for (i, j) in [(0, 0), (1, 0), (0, 2)] {
+            let mut p = array![[1., 0., 0.], [8., 8., 0.], [9., 8., 0.]];
+            let mut q = array![[0., 0., 0.], [5., 5., 0.]];
+            p.swap([0, 0], [j, 0]);
+            p.swap([0, 1], [j, 1]);
+            q.swap([0, 0], [i, 0]);
+            q.swap([0, 1], [i, 1]);
+            let pairs = NeighborQuery::new(&cell, p.view(), 1.5)
+                .unwrap()
+                .query(q.view());
+            let mut a = array![0., 0.];
+            let mut b = array![0., 0., 0.];
+            a[i] = FRAC_PI_2;
+            b[j] = FRAC_PI_2;
+            let xy = Pmft::<Xy>::new(2., 2., 4, 4)
+                .unwrap()
+                .compute(PmftInput {
+                    pairs: &pairs,
+                    orientations: None,
+                    query_orientations: Some(a.view()),
+                })
+                .unwrap();
+            assert_eq!(xy.raw_counts.sum(), 1);
+            assert_eq!(xy.raw_counts[[2, 1]], 1);
+            assert!((xy.pmf[[2, 1]] + (100.0_f64 / 6.).ln()).abs() < 1e-12);
+            assert_eq!(xy.pmf.iter().filter(|&&v| v == F::INFINITY).count(), 15);
+            let mut quat = array![[1., 0., 0., 0.], [1., 0., 0., 0.]];
+            quat[[i, 0]] = 0.;
+            quat[[i, 2]] = 2.;
+            let xyz = Pmft::<Xyz>::new(2., 2., 2., 4, 4, 4)
+                .unwrap()
+                .compute(PmftInput {
+                    pairs: &pairs,
+                    orientations: None,
+                    query_orientations: Some(quat.view()),
+                })
+                .unwrap();
+            assert_eq!(xyz.raw_counts.sum(), 1);
+            assert_eq!(xyz.raw_counts[[1, 2, 2]], 1);
+            // Forward angle 0, reverse ±π: b - ψ = 3π/2, b - φ = π/2, a - ψ = 3π/2.
+            let xyt = Pmft::<Xyt>::new(2., 2., 4, 4, 4)
+                .unwrap()
+                .compute(PmftInput {
+                    pairs: &pairs,
+                    orientations: Some(b.view()),
+                    query_orientations: Some(a.view()),
+                })
+                .unwrap();
+            assert_eq!(xyt.raw_counts.sum(), 1);
+            assert_eq!(xyt.raw_counts[[2, 1, 3]], 1);
+            let r12 = Pmft::<R12>::new(2., 2, 4, 4)
+                .unwrap()
+                .compute(PmftInput {
+                    pairs: &pairs,
+                    orientations: Some(b.view()),
+                    query_orientations: Some(a.view()),
+                })
+                .unwrap();
+            assert_eq!(r12.raw_counts.sum(), 1);
+            assert_eq!(r12.raw_counts[[1, 1, 3]], 1);
+        }
+    }
+
+    #[test]
+    fn coincident_cross_pair_and_endpoint_validation() {
+        let cell = SimBox::new(Cell::Lengths([10.0; 3]), [0.0; 3], [false; 3]).unwrap();
+        let p = array![[1., 1., 0.]];
+        let q = array![[1., 1., 0.], [5., 5., 0.]];
+        let pairs = NeighborQuery::new(&cell, p.view(), 1.5)
+            .unwrap()
+            .query(q.view());
+        let a = array![0., 0.];
+        let b = array![0.];
+        let r12 = Pmft::<R12>::new(2., 2, 4, 4).unwrap();
+        let input = PmftInput {
+            pairs: &pairs,
+            orientations: Some(b.view()),
+            query_orientations: Some(a.view()),
+        };
+        let r = r12.compute(input).unwrap();
+        assert_eq!(r.raw_counts.sum(), 1);
+        assert_eq!(r.raw_counts[[0, 0, 2]], 1);
+        assert!(
+            r12.compute(PmftInput {
+                query_orientations: None,
+                ..input
+            })
+            .is_err()
+        );
+        assert!(
+            r12.compute(PmftInput {
+                orientations: None,
+                ..input
+            })
+            .is_err()
+        );
+        assert!(
+            r12.compute(PmftInput {
+                orientations: Some(a.view()),
+                ..input
+            })
+            .is_err()
+        );
+        assert!(
+            r12.compute(PmftInput {
+                query_orientations: Some(array![0., F::NAN].view()),
+                ..input
+            })
+            .is_err()
+        );
+        let self_pairs = table(&[[0.; 3], [1., 0., 0.]], 10., 10., 1.5);
+        assert!(
+            r12.compute(PmftInput {
+                pairs: &self_pairs,
+                orientations: Some(a.view()),
+                ..input
+            })
+            .is_err()
+        );
+        assert!(
+            Pmft::<Xyz>::new(2., 2., 2., 4, 4, 4)
+                .unwrap()
+                .compute(PmftInput {
+                    pairs: &pairs,
+                    orientations: None,
+                    query_orientations: Some(array![[1., 0., 0., 0.], [0., 0., 0., 0.]].view()),
+                })
+                .is_err()
+        );
+    }
 
     /// A self-query table over `positions` in an open box of side `box_len`
     /// (`box_len × box_len × lz`).
@@ -382,6 +524,7 @@ pub(super) mod tests {
             (wrap_angle(-std::f64::consts::FRAC_PI_2) - 1.5 * std::f64::consts::PI).abs() < 1e-15
         );
         assert_eq!(wrap_angle(TAU), 0.0);
+        assert_eq!(wrap_angle(-2.5 * TAU), TAU / 2.0);
     }
 
     /// A table nothing searched in a box carries none; the reference density
@@ -403,6 +546,7 @@ pub(super) mod tests {
             .unwrap()
             .compute(PmftInput {
                 pairs: &nl,
+                query_orientations: None,
                 orientations: None,
             })
             .unwrap_err();
@@ -422,6 +566,7 @@ pub(super) mod tests {
             .unwrap()
             .compute(PmftInput {
                 pairs: &nl,
+                query_orientations: None,
                 orientations: None,
             })
             .unwrap_err();
