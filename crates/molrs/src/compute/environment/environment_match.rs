@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Bound::{Excluded, Unbounded};
 
-use crate::op::{DEFAULT_GAP_TOL, superpose, transform_point};
+use crate::op::{DEFAULT_GAP_TOL, det3, superpose, transform_point};
 use molrs::core::{Neighbors, QueryMode};
 use molrs::op::{
     F, Vec3,
@@ -248,10 +248,22 @@ fn registered_match(
                 value: e.to_string(),
             },
         )?;
-        return Ok(a
-            .iter()
+        if a.iter()
             .zip(b.iter())
-            .all(|(x, y)| norm(sub(transform_point(&fit.rigid, x[0]), y[0])) < threshold));
+            .all(|(x, y)| norm(sub(transform_point(&fit.rigid, x[0]), y[0])) < threshold)
+        {
+            return Ok(true);
+        }
+        // Quaternion roundoff can leave a nonzero residual for an exact
+        // signed axis permutation. Accept the rounded candidate only if
+        // it proves a proper rotation with zero error on every bond.
+        let mut exact = fit.rigid;
+        exact.rotation = exact.rotation.map(|row| row.map(F::round));
+        return Ok(exact.rotation.iter().all(|&row| norm(row) == 1.)
+            && det3(&exact.rotation) == 1.
+            && a.iter()
+                .zip(b.iter())
+                .all(|(x, y)| transform_point(&exact, x[0]) == y[0]));
     }
 
     let compatible = |x: Vec3, y: Vec3, left: &[[Vec3; 2]], right: &[[Vec3; 2]]| {
@@ -464,6 +476,19 @@ mod tests {
         assert!(!lab_match(&a, &b, 0.125));
         assert!(!lab_match(&[a[1]; 2], &b, 0.2));
         assert!(lab_match(&[a[1]; 2], &[a[1]; 2], 0.01));
+    }
+
+    #[test]
+    fn exact_quarter_turn_has_zero_residual() {
+        let a = [[1., 0., 0.], [0., 1.5, 0.], [0., 0., 2.]];
+        let mut b = a.map(|[x, y, z]| [-y, x, z]);
+        let mags = magnitudes_sorted(&a);
+        let m = EnvironmentMatch::new(F::EPSILON)
+            .unwrap()
+            .with_registration(true);
+        assert!(m.matches(&a, &b, (&mags, &mags)).unwrap());
+        b[0][1] += F::EPSILON;
+        assert!(!m.matches(&a, &b, (&mags, &magnitudes_sorted(&b))).unwrap());
     }
 
     #[test]
