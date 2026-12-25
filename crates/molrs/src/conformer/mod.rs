@@ -144,6 +144,10 @@ mod tests {
     use molrs::core::NodeId;
     use molrs::core::PortKind;
     use molrs::core::keys;
+    #[cfg(feature = "smiles")]
+    use molrs::op::vec3::{norm, sub};
+    #[cfg(all(feature = "smiles", feature = "rayon"))]
+    use rayon::prelude::*;
 
     /// `H–C–C–H` with a `$` port on each C–H valence and a `frag_id` on every
     /// atom: four atoms, three bonds, two ports, two distinct fragment labels
@@ -315,9 +319,6 @@ mod tests {
         use crate::conformer::distgeom::DgConstraints;
         use molrs::io::smiles::SmilesIr;
 
-        #[cfg(feature = "rayon")]
-        use rayon::prelude::*;
-
         let cases = ["c1ccccc1C(=O)OC", "CC(=O)Nc1ccccc1"]
             .into_iter()
             .flat_map(|smiles| (0..5).map(move |seed| (smiles, seed)));
@@ -329,22 +330,17 @@ mod tests {
                 .to_atomistic()
                 .expect("graph");
             let embedder = Conformer::new(true, 0, Some(seed), false, true, true);
-            let (out, _report) = embedder.generate(&mol).expect("embeds");
+            let (out, _) = embedder.generate(&mol).expect("embeds");
             let c = DgConstraints::from_graph(&out).expect("constraints");
             let p = coords(&out);
-            let dist = |i: usize, j: usize| {
-                ((p[i][0] - p[j][0]).powi(2)
-                    + (p[i][1] - p[j][1]).powi(2)
-                    + (p[i][2] - p[j][2]).powi(2))
-                .sqrt()
-            };
             let pairs = c
                 .bonds
                 .iter()
                 .map(|&[i, j]| (i, j))
                 .chain(c.angles.iter().map(|a| (a.atoms[0], a.atoms[2])));
             for (i, j) in pairs {
-                let (d, lo, hi) = (dist(i, j), c.bounds.lower(i, j), c.bounds.upper(i, j));
+                let d = norm(sub(p[i], p[j]));
+                let (lo, hi) = (c.bounds.lower(i, j), c.bounds.upper(i, j));
                 assert!(
                     d > lo - 0.05 && d < hi + 0.05,
                     "{smiles} seed {seed}: {i}-{j} at {d:.3} Å, bounds {lo:.3}..{hi:.3}"
@@ -359,8 +355,6 @@ mod tests {
     #[test]
     fn bridged_carbons_stay_separated_without_stereo_tags() {
         use molrs::io::smiles::SmilesIr;
-        #[cfg(feature = "rayon")]
-        use rayon::prelude::*;
 
         let cases = ["C1CC2CCC1C2", "C1C2CCC1CC2", "C12C3C4C1C5C2C3C45"]
             .into_iter()
@@ -378,10 +372,7 @@ mod tests {
                 .bounds;
             for i in 1..m.n_atoms() {
                 for j in 0..i {
-                    let d = (0..3)
-                        .map(|k| (x[i][k] - x[j][k]).powi(2))
-                        .sum::<f64>()
-                        .sqrt();
+                    let d = norm(sub(x[i], x[j]));
                     assert!(
                         d > bounds.lower(i, j) * 0.8 && d < bounds.upper(i, j) * 1.2,
                         "{text} seed {seed}: {i}-{j} distance {d}"
