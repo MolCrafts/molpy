@@ -162,8 +162,13 @@ impl ResidueContacts {
     ) -> F {
         let squared = |i, j| {
             let d = sub(points.point(i), points.point(j));
-            let d = mic.map_or(d, |m| m.apply(d));
-            dot(d, d)
+            match mic {
+                None => dot(d, d),
+                Some(m) => {
+                    let image = m.apply(d);
+                    dot(image, image)
+                }
+            }
         };
         if left.len() == 1 && right.len() == 1 {
             return squared(left[0], right[0]).sqrt();
