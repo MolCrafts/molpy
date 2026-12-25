@@ -174,12 +174,14 @@ impl Poly {
             ]
         };
 
-        let mut new_faces: Vec<(i64, [F; 3], Vec<usize>)> = Vec::new();
+        let new_faces = &mut self.faces;
         let mut cap_verts: Vec<usize> = Vec::new();
 
-        for (fid, vector, lp) in &self.faces {
+        // Each surviving face lends its old loop buffer to the next face.
+        let mut out = Vec::new();
+        new_faces.retain_mut(|(_, _, lp)| {
+            out.clear();
             let m = lp.len();
-            let mut out: Vec<usize> = Vec::with_capacity(m + 2);
             for k in 0..m {
                 let a = lp[k];
                 let b = lp[(k + 1) % m];
@@ -208,10 +210,12 @@ impl Poly {
             if out.len() >= 2 && out.first() == out.last() {
                 out.pop();
             }
-            if out.len() >= 3 {
-                new_faces.push((*fid, *vector, out));
+            if out.len() < 3 {
+                return false;
             }
-        }
+            std::mem::swap(lp, &mut out);
+            true
+        });
 
         // Build the cap face on the cut plane from the collected intersection
         // vertices, ordered CCW about their centroid with outward normal +n.
@@ -225,7 +229,6 @@ impl Poly {
         }
 
         self.verts = new_verts;
-        self.faces = new_faces;
     }
 
     /// Distance from the generator (the cell-local origin) to the farthest
