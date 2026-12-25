@@ -136,7 +136,9 @@ class TestEnvironment:
         np.testing.assert_allclose(result.phi_edges, np.linspace(-np.pi, np.pi, 9))
         assert result.raw_counts.sum() == 2 * nb.n_pairs
         area = np.outer(-np.diff(np.cos(result.theta_edges)), np.diff(result.phi_edges))
-        np.testing.assert_allclose(result.bond_order * area, result.raw_counts, rtol=1e-12)
+        np.testing.assert_allclose(
+            result.bond_order * area, result.raw_counts, rtol=1e-12
+        )
 
     def test_local_descriptors_feature_matrix(self, fcc):
         _, nb = fcc
