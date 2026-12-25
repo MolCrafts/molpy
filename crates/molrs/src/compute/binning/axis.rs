@@ -118,16 +118,24 @@ impl Axis {
     /// scale) is hoisted out of the loop.
     #[inline]
     pub fn index(&self, x: F) -> Result<Option<usize>, ComputeError> {
-        // In range first: NaN fails both comparisons and ±∞ lies outside
-        // the finite bounds, so the finiteness check runs only off the hot
-        // path.
-        if x >= self.min && x < self.max {
-            return Ok(Some(self.locate(x)));
+        self.indexer()(x)
+    }
+
+    /// Prepare the half-open lookup once when a dynamic visitor prevents
+    /// the compiler from hoisting the two divisions out of the pair loop.
+    #[inline]
+    pub(crate) fn indexer(&self) -> impl Fn(F) -> Result<Option<usize>, ComputeError> {
+        let scale = self.n_bins as F / (self.max - self.min);
+        let margin = self.guess_margin();
+        move |x| {
+            if x >= self.min && x < self.max {
+                return Ok(Some(self.locate(x, scale, margin)));
+            }
+            if !x.is_finite() {
+                return Err(Self::non_finite());
+            }
+            Ok(None)
         }
-        if !x.is_finite() {
-            return Err(Self::non_finite());
-        }
-        Ok(None)
     }
 
     /// Like [`index`](Self::index), with the upper edge closed: `x = max` is
@@ -145,7 +153,8 @@ impl Axis {
         if x < self.min || x > self.max {
             return Ok(None);
         }
-        Ok(Some(self.locate(x)))
+        let scale = self.n_bins as F / (self.max - self.min);
+        Ok(Some(self.locate(x, scale, self.guess_margin())))
     }
 
     /// The bin holding `x` under the `upper` edge rule: [`index`](Self::index)
@@ -174,15 +183,14 @@ impl Axis {
     /// correction decides, which makes the result independent of how the
     /// guess rounds.
     #[inline]
-    fn locate(&self, x: F) -> usize {
+    fn locate(&self, x: F, scale: F, margin: F) -> usize {
         let last = self.n_bins - 1;
-        let t = (x - self.min) * (self.n_bins as F / (self.max - self.min));
+        let t = (x - self.min) * scale;
         let guess = (t as usize).min(last);
         // Exact: `guess as F` is an integer in `[t − 1, t]` (Sterbenz), so
         // the subtraction does not round. A clamped guess (`t ≥ n_bins`) has
         // `frac ≥ 1` and takes the edge path.
         let frac = t - guess as F;
-        let margin = self.guess_margin();
         if frac > margin && frac < 1.0 - margin {
             return guess;
         }

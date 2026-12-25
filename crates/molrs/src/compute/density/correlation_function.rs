@@ -106,6 +106,7 @@ impl Compute for CorrelationFunction {
         let (a, b) = (input.values_a, input.values_b);
         let mut failure: Option<ComputeError> = None;
         let mut k = 0usize;
+        let bin_index = self.axis.indexer();
         pairs.visit_pairs(&mut |i, j, dist_sq, _| {
             let index = k;
             k += 1;
@@ -115,7 +116,7 @@ impl Compute for CorrelationFunction {
             let Some(d2) = dist_sq else {
                 return;
             };
-            let bin = match self.axis.index(d2.sqrt()) {
+            let bin = match bin_index(d2.sqrt()) {
                 Ok(Some(bin)) => bin,
                 Ok(None) => return,
                 Err(_) => {
