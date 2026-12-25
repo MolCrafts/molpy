@@ -387,6 +387,7 @@ pub fn compose_rigid(outer: &Rigid, inner: &Rigid) -> Rigid {
 /// [`unit_or_zero`](crate::op::vec3)), and so does every off-axis component.
 ///
 /// Parsons et al., *J. Comput. Chem.* **26** (2005) 1063.
+#[inline(always)]
 pub fn place_from_internal_coords(
     a: Vec3,
     b: Vec3,
