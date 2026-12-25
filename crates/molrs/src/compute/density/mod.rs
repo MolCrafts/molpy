@@ -2,6 +2,7 @@
 //!
 //! | Method | Measures |
 //! |--------|----------|
+//! | [`LinearDensity`] | time-averaged Cartesian mass and charge profiles |
 //! | [`LocalDensity`] | per-particle number density in a sphere of radius `r_max` (Å) |
 //! | [`GaussianDensity`] | grid-smeared density (a [`Gaussian`](crate::compute::Gaussian) spread on a [`RegularGrid`](crate::compute::RegularGrid)) |
 //! | [`CorrelationFunction`] | distance-binned correlation `⟨A_i · B_j⟩(r)` of per-particle fields |
@@ -17,6 +18,7 @@
 mod correlation_function;
 mod gaussian_density;
 mod lab_density;
+mod linear_density;
 mod local_density;
 mod mass_density;
 mod spatial_distribution;
@@ -27,6 +29,9 @@ pub use correlation_function::{
 };
 pub use gaussian_density::{GaussianDensity, GaussianDensityInput, GaussianDensityResult};
 pub use lab_density::{LabDensity, LabDensityAccumulator, LabDensityResult};
+pub use linear_density::{
+    LinearDensity, LinearDensityAccumulator, LinearDensityFrame, LinearDensityResult,
+};
 pub use local_density::{LocalDensity, LocalDensityInput, LocalDensityResult};
 pub use mass_density::{MassDensity, MassDensityInput, MassDensityResult};
 pub use spatial_distribution::{

@@ -288,6 +288,33 @@ class TestEnvironment:
         assert len(result.cluster_idx) == len(points)
         assert result.n_clusters >= 1
 
+    def test_environment_vector_threshold(self):
+        a = np.diag([1.0, 1.5, 2.0])
+        rotated = a[[2, 0, 1]] @ np.array([[0, 1, 0], [-1, 0, 0], [0, 0, 1]])
+        stretched = rotated.copy()
+        stretched[0, 2] += 0.125
+        nb = mp.core.Neighbors(
+            False,
+            12,
+            3,
+            [0] * 3 + [1] * 3 + [2] * 3,
+            list(range(3, 12)),
+            disp=np.vstack([a, rotated, stretched]).tolist(),
+        )
+        fixed = mp.compute.EnvironmentMatch(threshold=0.125)
+        aligned = mp.compute.EnvironmentMatch(threshold=0.125, registration=True)
+        np.testing.assert_array_equal(
+            fixed.compute(neighbors=nb).cluster_idx, [0, 1, 2]
+        )
+        np.testing.assert_array_equal(
+            aligned.compute(neighbors=nb).cluster_idx, [0, 0, 1]
+        )
+        limited = mp.compute.EnvironmentMatch(
+            0.125, registration=True, max_neighbors_for_registration=2
+        )
+        with pytest.raises(ValueError, match="registration limit"):
+            limited.compute(neighbors=nb)
+
     def test_angular_separation_global(self):
         out = mc.AngularSeparationGlobal().compute(
             query=identity_quaternions(3), reference=identity_quaternions(2)
@@ -384,12 +411,11 @@ class TestPmft:
 
 class TestFeatureRoundTrip:
     def test_steinhardt_result_feeds_pca(self, fcc):
-        pca = getattr(mc, "Pca", None)
-        if pca is None:
-            pytest.skip("Pca is not bound in this build")
         points, nb = fcc
-        steinhardt = mc.Steinhardt([4, 6]).compute(neighbors=nb)
-        assert pca(1).compute(features=steinhardt).coords.shape == (len(points), 1)
+        steinhardt = mp.compute.Steinhardt([4, 6]).compute(neighbors=nb)
+        fit = mp.compute.Pca(1).compute(features=steinhardt)
+        assert fit.coords.shape == (len(points), 1)
+        np.testing.assert_allclose(fit.transform(features=steinhardt), fit.coords)
 
     def test_local_descriptors_result_feeds_kmeans(self, fcc):
         # Pca would refuse it: the l = 0 columns are constant.

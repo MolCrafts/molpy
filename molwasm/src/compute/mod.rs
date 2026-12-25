@@ -39,6 +39,7 @@
 //! console.log(gr.toJSON().rdf.data);
 //! ```
 
+mod bat;
 mod config;
 mod dielectric;
 mod distribution;
@@ -47,9 +48,14 @@ mod environment;
 mod fitting;
 mod groups;
 mod handle;
+mod helix;
+mod linear_density;
 mod order;
 mod pmft;
+mod polymer;
 mod porosity;
+mod rmsd;
+mod rmsf;
 mod spectroscopy;
 mod structure;
 mod time_series;
@@ -61,6 +67,7 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
+pub use bat::*;
 pub use config::{Axis, RegularGrid};
 pub use dielectric::*;
 pub use distribution::*;
@@ -68,9 +75,14 @@ pub use dynamics::*;
 pub use environment::*;
 pub use fitting::*;
 pub use groups::*;
+pub use helix::*;
+pub use linear_density::*;
 pub use order::*;
 pub use pmft::*;
+pub use polymer::*;
 pub use porosity::*;
+pub use rmsd::*;
+pub use rmsf::*;
 pub use spectroscopy::*;
 pub use structure::*;
 pub use time_series::*;

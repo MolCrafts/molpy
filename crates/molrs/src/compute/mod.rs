@@ -344,6 +344,7 @@
 //! | `diffraction` | [`StaticStructureFactorDebye`], [`StaticStructureFactorDirect`], [`DiffractionPattern`] |
 //! | `dynamics` | [`VanHove`] G(r, t), [`PairPresence`] and its [`Presence`] series |
 //! | `hbond` | [`HBonds`]: detection, presence series and network components |
+//! | `helix` | [`HelixGeometry`]: local windows and fitted axes of alpha-carbon segments |
 //! | `order` | the one bond-harmonic average ([`QlmTable`]) behind [`Steinhardt`], [`Hexatic`], [`SolidLiquid`], [`ContinuousCoordination`]; [`Nematic`], [`Cubatic`] |
 //! | `environment` | [`BondOrientationalOrder`], [`LocalDescriptors`], [`LocalBondProjection`], [`EnvironmentMatch`], angular separation |
 //! | `pmft` | one [`Pmft`] over a [`PairCoordinate`] ([`R12`], [`Xy`], [`Xyt`], [`Xyz`]) |
@@ -354,6 +355,7 @@
 //! | `voronoi` | `RadicalVoronoi`, `VoronoiDomainAnalysis`, `VoronoiVoidAnalysis`, `VoronoiIntegration`, `FiniteFieldPolarizability` (feature `voronoi`) |
 //! | `porosity` | [`FreeVolume`], [`PoreSizeDistribution`] |
 
+mod bat;
 mod binning;
 mod cluster;
 mod contacts;
@@ -371,6 +373,7 @@ mod fitting;
 pub(crate) mod fixtures;
 mod grid;
 mod hbond;
+mod helix;
 mod kinetic;
 mod kmeans;
 mod named_enum;
@@ -378,6 +381,7 @@ mod order;
 mod percolation;
 mod piercing;
 mod pmft;
+mod polymer;
 mod porosity;
 mod rdf;
 pub(crate) mod require;
@@ -389,6 +393,10 @@ mod time_series;
 mod voronoi;
 
 // Re-exports
+pub use bat::{
+    Bat, BatCartesian, BatCartesianInput, BatCartesianResult, BatInput, BatOrder, BatOrderInput,
+    BatOrderResult, BatResult,
+};
 pub use binning::{Axis, Histogram, UpperEdge};
 pub use cluster::{Cluster, ClusterInput, ClusterResult};
 pub use contacts::{CloseContacts, CloseContactsInput, CloseContactsResult};
@@ -401,6 +409,9 @@ pub use density::{
     MassDensityInput, MassDensityResult, SpatialDistribution, SpatialDistributionAccumulator,
     SpatialDistributionFrame, SpatialDistributionResult, SphereVoxelization,
     SphereVoxelizationInput, SphereVoxelizationResult,
+};
+pub use density::{
+    LinearDensity, LinearDensityAccumulator, LinearDensityFrame, LinearDensityResult,
 };
 pub use dielectric::{
     DipoleMoment, DipoleMomentInput, DipoleMomentResult, EwaldBoundary, StaticDielectric,
@@ -439,6 +450,7 @@ pub use fitting::{
 };
 pub use grid::{Gaussian, Indicator, RegularGrid, SpreadKernel, StencilReach};
 pub use hbond::{HBond, HBondCriterion, HBondDistanceKind, HBonds, HBondsInput, HBondsResult};
+pub use helix::{HelixGeometry, HelixGeometryInput, HelixGeometryResult};
 pub use kinetic::{KineticEnergy, KineticEnergyInput, KineticEnergyResult};
 pub use kmeans::{Kmeans, KmeansInput, KmeansResult};
 pub use order::{
@@ -450,6 +462,10 @@ pub use order::{
 pub use percolation::{Percolation, PercolationInput, PercolationResult};
 pub use piercing::{RingPiercing, RingPiercingInput, RingPiercingResult};
 pub use pmft::{PairCoordinate, Pmft, PmftInput, PmftResult, R12, Xy, Xyt, Xyz};
+pub use polymer::{
+    PersistenceLength, PersistenceLengthAccumulator, PersistenceLengthFrame,
+    PersistenceLengthResult,
+};
 pub use porosity::{
     FreeVolume, FreeVolumeInput, FreeVolumeResult, PoreSizeDistribution, PoreSizeDistributionInput,
     PoreSizeDistributionResult,
@@ -501,6 +517,8 @@ pub use time_series::{
     Unwrap, UnwrapAccumulator, UnwrapInput, Vacf, Window,
 };
 pub use time_series::{ElapsedMsd, ElapsedMsdAccumulator, ElapsedMsdFrame, ElapsedMsdResult};
+pub use time_series::{Rmsd, RmsdInput, RmsdResult};
+pub use time_series::{Rmsf, RmsfAccumulator, RmsfFrame, RmsfResult};
 #[cfg(feature = "voronoi")]
 pub use voronoi::{
     FiniteFieldPolarizability, FiniteFieldPolarizabilityInput, LengthUnit, MolecularMoments,

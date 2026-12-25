@@ -16,7 +16,7 @@ Every compute class has the same two steps:
   ``CombinedDistribution``, ``SpatialDistribution``) takes one list per field,
   an entry per frame. Nothing here reads a ``Frame``.
 
-``Msd``, ``ElapsedMsd``, ``Vacf``, ``Rdf``, ``SiteRdf``, ``ContactSurvival`` and ``EnergyDrift``
+``PersistenceLength``, ``Msd``, ``ElapsedMsd``, ``Rmsf``, ``Vacf``, ``Rdf``, ``SiteRdf``, ``ContactSurvival`` and ``EnergyDrift``
 are **streams only** (``molrs::compute::Stream``). Call ``x.accumulator()``,
 then ``push`` one frame at a time. You can keep pushing after ``finish()``.
 For regular sampling, ``Msd`` limits the history to ``max_lag``. For irregular
@@ -24,7 +24,10 @@ sampling, :class:`ElapsedMsdAccumulator` retains every frame and stores
 particle sums for each distinct elapsed time.
 
 ``LabDensity`` supports both contracts and returns a histogram from ``finish()``.
-``Unwrap`` also supports both contracts. Each push into its
+``LinearDensity`` supports batch and streaming inputs. Its accumulator reports
+profiles over all accepted frames each time you call ``finish()``.
+
+``Unwrap`` supports both contracts. Each push into its
 :class:`UnwrapAccumulator` returns the continuous coordinates for that frame.
 
 A result is a read-only object, and a result one compute produces is what the
@@ -47,6 +50,12 @@ from molpy._core import (
     AngularSeparationNeighbor,
     AngularSeparationNeighborResult,
     Axis,
+    Bat,
+    BatCartesian,
+    BatCartesianResult,
+    BatOrder,
+    BatOrderResult,
+    BatResult,
     BinaryTransport,
     BinaryTransportResult,
     BondOrientationalOrder,
@@ -110,6 +119,8 @@ from molpy._core import (
     HBond,
     HBonds,
     HBondsResult,
+    HelixGeometry,
+    HelixGeometryResult,
     Hexatic,
     HexaticResult,
     Histogram,
@@ -122,6 +133,9 @@ from molpy._core import (
     KmeansResult,
     KramersKronig,
     KramersKronigCheck,
+    LinearDensity,
+    LinearDensityAccumulator,
+    LinearDensityResult,
     LinearFit,
     LinearFitResult,
     LocalBondProjection,
@@ -137,6 +151,9 @@ from molpy._core import (
     MassDensityResult,
     MolecularMoments,
     Msd,
+    PersistenceLength,
+    PersistenceLengthAccumulator,
+    PersistenceLengthResult,
     Nematic,
     NematicResult,
     OneSidedSpectrum,
@@ -172,7 +189,12 @@ from molpy._core import (
     ReorientationAcf,
     RingPiercing,
     RingPiercingResult,
+    Rmsf,
+    RmsfAccumulator,
+    RmsfResult,
     RotationalAutocorrelation,
+    Rmsd,
+    RmsdResult,
     RouseModes,
     RouseModesResult,
     RouteAgreement,
@@ -289,6 +311,8 @@ __all__ = [
     "HBond",
     "HBonds",
     "HBondsResult",
+    "HelixGeometry",
+    "HelixGeometryResult",
     "Hexatic",
     "HexaticResult",
     "Histogram",
@@ -310,17 +334,31 @@ __all__ = [
     "LabDensity",
     "LabDensityAccumulator",
     "LabDensityResult",
+    "LinearDensity",
+    "LinearDensityAccumulator",
+    "LinearDensityResult",
     "LocalDensity",
     "LocalDensityResult",
     "LocalDescriptors",
     "LocalDescriptorsResult",
     "MolecularMoments",
     "Msd",
+    "PersistenceLength",
+    "PersistenceLengthAccumulator",
+    "PersistenceLengthResult",
     "Nematic",
     "NematicResult",
     "OneSidedSpectrum",
+    "Bat",
+    "BatCartesian",
+    "BatCartesianResult",
+    "BatOrder",
+    "BatOrderResult",
+    "BatResult",
     "BinaryTransport",
     "BinaryTransportResult",
+    "Rmsd",
+    "RmsdResult",
     "RouseModes",
     "RouseModesResult",
     "OriginMoments",
@@ -368,6 +406,9 @@ __all__ = [
     "SiteRdfResult",
     "RegularGrid",
     "ReorientationAcf",
+    "Rmsf",
+    "RmsfAccumulator",
+    "RmsfResult",
     "RotationalAutocorrelation",
     "RouteAgreement",
     "RouteAgreementCheck",

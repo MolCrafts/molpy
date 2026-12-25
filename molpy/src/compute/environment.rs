@@ -217,16 +217,14 @@ impl PyLocalBondProjection {
 
 described!(PyLocalBondProjection, LocalBondProjection);
 
-/// Cluster particles whose neighbour environments match within
-/// ``rmsd_threshold`` (``molrs::compute::EnvironmentMatch``).
+/// Cluster nonempty environments by one-to-one bond vector matches.
 ///
-/// Parameters
-/// ----------
-/// rmsd_threshold : float
-/// registration : bool, optional
-/// max_neighbors_for_registration : int, optional
+/// Args:
+///     threshold: Every paired vector distance must be strictly below this value (Å).
+///     registration: Fit a proper rotation about the origin per assignment (default False).
+///     max_neighbors_for_registration: Refuse larger registered environments (default 8).
 ///
-/// ``compute(neighbors=)`` returns an ``EnvironmentMatchResult`` (a partition).
+/// ``compute(neighbors=)`` returns the connected components as an ``EnvironmentMatchResult``.
 #[pyclass(module = "molpy.compute", name = "EnvironmentMatch", frozen)]
 pub(crate) struct PyEnvironmentMatch {
     inner: EnvironmentMatch,
@@ -235,13 +233,13 @@ pub(crate) struct PyEnvironmentMatch {
 #[pymethods]
 impl PyEnvironmentMatch {
     #[new]
-    #[pyo3(signature = (rmsd_threshold, *, registration = None, max_neighbors_for_registration = None))]
+    #[pyo3(signature = (threshold, *, registration = None, max_neighbors_for_registration = None))]
     fn new(
-        rmsd_threshold: f64,
+        threshold: f64,
         registration: Option<bool>,
         max_neighbors_for_registration: Option<usize>,
     ) -> Result<Self> {
-        let mut inner = EnvironmentMatch::new(rmsd_threshold)?;
+        let mut inner = EnvironmentMatch::new(threshold)?;
         if let Some(registration) = registration {
             inner = inner.with_registration(registration);
         }

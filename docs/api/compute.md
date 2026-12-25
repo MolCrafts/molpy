@@ -13,8 +13,9 @@ Every analysis is a class with one method. The constructor takes the
 configuration that defines the measurement — bins, cutoffs, `max_lag`, a
 window, a tolerance — and nothing else. `compute(...)` takes the data, always
 by keyword: arrays, the sample interval `dt`, neighbour tables, a partition,
-or the result of another compute. Streams such as `Msd`, `ElapsedMsd`, `Vacf`,
-`Rdf` and `SiteRdf` have no `compute`. `x.accumulator()` hands out an accumulator that
+or the result of another compute. The streams `PersistenceLength`, `Msd`, `ElapsedMsd`,
+[`Rmsf`](../compute/rmsf.md), `Vacf`, `ContactSurvival`, `EnergyDrift`, `Rdf`
+and `SiteRdf` have no `compute`. `x.accumulator()` hands out an accumulator that
 takes one frame per `push(...)`, and `finish()` reads the result. Every
 optional setting defaults to `None`,
 which means "the core default"; `X.spec()` lists a class's parameters with
@@ -94,21 +95,26 @@ analysis family has its own page under [Compute](../compute/index.md).
 |--------|-----------------|-------|
 | neighbour search | `mp.core.NeighborList`, `mp.core.Neighbors` (core, not on `molpy.compute`) | [NeighborList](../compute/neighborlist.md) |
 | rdf | `Rdf`, `SiteRdf`, `CorrelationFunction` | [RDF](../compute/rdf.md) |
-| density | `LocalDensity`, `GaussianDensity`, `LabDensity`, `SphereVoxelization` | [Density](../compute/density.md) |
+| density | `LinearDensity`, `LocalDensity`, `GaussianDensity`, `LabDensity`, `SphereVoxelization` | [Density](../compute/density.md) |
 | porosity | `FreeVolume`, `PoreSizeDistribution` | [Porosity](../compute/porosity.md) |
 | diffraction | `StaticStructureFactorDebye`, `StaticStructureFactorDirect`, `DiffractionPattern` | [Diffraction](../compute/diffraction.md) |
 | pmft | `PmftXy`, `PmftXyt`, `PmftXyz`, `PmftR12` | [PMFT](../compute/pmft.md) and [query_orientations](../compute/pmft.md#different-query-and-point-populations) |
 | distribution | `DistributionFunction`, `CombinedDistribution`, `Axis` | [Distribution](../compute/distribution.md) |
+| internal coordinates | `BatOrder`, `Bat`, `BatCartesian` | [Bond-angle-torsion coordinates](../compute/distribution.md#reversible-bond-angle-torsion-coordinates) |
 | spatial | `SpatialDistribution`, `RegularGrid` | [Spatial](../compute/spatial.md) |
 | order | `Steinhardt`, `Hexatic`, `SolidLiquid`, `ContinuousCoordination`, `Nematic`, `Cubatic` | [Order](../compute/order.md) |
 | environment | `BondOrientationalOrder`, [`LocalDescriptors`](../compute/environment.md#bond-descriptors), `EnvironmentMatch`, `AngularSeparationNeighbor`, `AngularSeparationGlobal`, `LocalBondProjection` | [Environment](../compute/environment.md) |
 | shape | `CenterOfMass`, `GyrationTensor`, `InertiaTensor`, `KineticEnergy` | [Shape](../compute/shape.md) |
 | cluster | `Cluster` | [Cluster](../compute/cluster.md) |
 | built-structure checks | `Percolation`, `RingPiercing`, `CloseContacts` (on bonded, periodic snapshots: does the network span the cell, does a bond thread a ring, which unbonded atoms overlap) | — |
-| decomposition | `Pca`, `Kmeans` | [Decomposition](../compute/decomposition.md) |
+| decomposition | `Pca(n_components, *, standardize=None)` standardizes by default. Pass `False` for Cartesian covariance axes. `PcaResult.total_variance` includes discarded components. `PcaResult.transform(features=...)` reuses the fit. `Kmeans` clusters feature rows. | [Decomposition](../compute/decomposition.md) |
 | hbond | `HBonds` (including `guess_hydrogens`, `guess_acceptors`, `donor_hydrogen_pairs`) | [HBond](../compute/hbond.md) |
+| helix | `HelixGeometry` | [Helix geometry](../compute/helix.md) |
 | voronoi | `RadicalVoronoi`, `VoronoiIntegration`, `VoronoiDomainAnalysis`, `VoronoiVoidAnalysis`, `MolecularMoments`, `FiniteFieldPolarizability` | [Voronoi](../compute/voronoi.md) |
+| rmsd | `Rmsd` | [RMSD](../compute/rmsd.md) |
+| backbone correlation | `PersistenceLength` | [Polymer persistence length](../compute/shape.md#polymer-persistence-length) |
 | msd | `Msd`, `Unwrap` → `LinearFit` | [MSD](../compute/msd.md) |
+| rmsf | `Rmsf` → `RmsfResult.residues` | [RMSF](../compute/rmsf.md) |
 | vacf | `Vacf` → `CumulativeTrapezoid` → `Plateau` | [VACF](../compute/vacf.md) |
 | pmsd | `DipoleMoment` → `Msd` → `LinearFit` | [PMSD](../compute/pmsd.md) |
 | jacf | `CurrentAcf` → `CumulativeTrapezoid` | [JACF](../compute/jacf.md) |

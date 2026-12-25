@@ -3,6 +3,11 @@
 use std::sync::LazyLock;
 
 use crate::compute::ElapsedMsd;
+use crate::compute::HelixGeometry;
+use crate::compute::LinearDensity;
+use crate::compute::PersistenceLength;
+use crate::compute::Rmsd;
+use crate::compute::Rmsf;
 use crate::compute::SiteRdf;
 use crate::compute::{
     AngularSeparationGlobal, AngularSeparationNeighbor, BinaryTransport, BondOrientationalOrder,
@@ -21,6 +26,7 @@ use crate::compute::{
     StaticStructureFactorDebye, StaticStructureFactorDirect, Steinhardt, Survival, TorsionStates,
     Ttcf, Unwrap, Vacf, VanHove, Xy, Xyt, Xyz,
 };
+use crate::compute::{Bat, BatCartesian, BatOrder};
 
 static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
     [
@@ -28,10 +34,15 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         Correlator::spec(),
         Msd::spec(),
         ElapsedMsd::spec(),
+        PersistenceLength::spec(),
         Vacf::spec(),
         BinaryTransport::spec(),
+        Rmsd::spec(),
         RouseModes::spec(),
         OriginMoments::spec(),
+        BatOrder::spec(),
+        Bat::spec(),
+        BatCartesian::spec(),
         TorsionStates::spec(),
         StateTransitions::spec(),
         CoordinationEnvironment::spec(),
@@ -46,6 +57,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         Survival::spec(),
         ContactSurvival::spec(),
         EnergyDrift::spec(),
+        Rmsf::spec(),
         Derivative::spec(),
         Unwrap::spec(),
         Spectrum::spec(),
@@ -72,6 +84,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         SiteRdf::spec(),
         CorrelationFunction::spec(),
         MassDensity::spec(),
+        LinearDensity::spec(),
         LocalDensity::spec(),
         GaussianDensity::spec(),
         SphereVoxelization::spec(),
@@ -86,6 +99,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         PairPresence::spec(),
         VanHove::spec(),
         HBonds::spec(),
+        HelixGeometry::spec(),
         // order and environment
         Steinhardt::spec(),
         Hexatic::spec(),

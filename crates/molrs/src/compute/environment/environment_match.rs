@@ -1,59 +1,32 @@
-//! Environment matching by neighbor-bond fingerprint, with optional
-//! rotation-invariant registration.
+//! Environment matching by one-to-one bond vector assignments.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::ops::Bound::{Excluded, Unbounded};
 
-use crate::op::{DEFAULT_GAP_TOL, SuperpositionError, superpose};
-use molrs::core::{Neighbors, QueryMode, Topology};
-use molrs::op::{F, Vec3};
+use smallvec::SmallVec;
+
+use crate::op::{DEFAULT_GAP_TOL, det3, superpose, transform_point};
+use molrs::core::{Neighbors, QueryMode};
+use molrs::op::{
+    F, Vec3,
+    vec3::{norm, scale, sub},
+};
 
 use crate::compute::{Compute, ComputeError, Partition, is_half_shell, require_disp};
 
-/// `EnvironmentMatch` analyzer.
+/// Cluster particles whose nonempty environments admit a bijection with
+/// every bond vector distance strictly below the threshold (Å).
 ///
-/// Environment matching / clustering by neighbor-vector geometry.
+/// Compare vectors in the lab frame by default. With registration, test the
+/// proper origin-fixed least-squares rotation for each feasible permutation.
+/// This can require `n!` fits, so the default registration limit is 8 bonds.
 ///
-/// Mirrors `freud.environment.EnvironmentCluster` / `EnvironmentMatch`
-/// ([source](https://github.com/glotzerlab/freud/blob/main/freud/environment/EnvironmentMatch.cc)).
-///
-/// Configuration: the RMSD threshold, the matching mode and the registration
-/// neighbor limit. Data: one snapshot's neighbor table with the `disp`
-/// column. Two modes:
-///
-/// - **No-rotation** (`with_registration(false)`, the default): two
-///   particles match when their **sorted bond magnitudes** agree
-///   pair-wise within `rmsd_threshold`.
-/// - **Registration** (`with_registration(true)`): two particles match
-///   when there is a **rotation** and a **permutation** of one bond
-///   set that minimises the RMSD vs the other to within
-///   `rmsd_threshold`. Optimal rotation per permutation is found by
-///   Horn's quaternion method ([`crate::op::superpose`]), rotation only:
-///   the bond vectors are already relative to the centre particle, so no
-///   translation is fitted.
-///   Permutations are enumerated by Heap's algorithm, so registration costs
-///   up to `n!` per comparison; an environment with more neighbors than
-///   [`max_neighbors_for_registration`](Self::with_max_neighbors_for_registration)
-///   (default 8 → 40 320 permutations) is an error rather than a silent
-///   switch to magnitude-only matching.
-///
-/// After per-pair match decisions, particles are clustered into
-/// environment classes: the connected components of the "matches" graph
-/// ([`Topology::connected_components`]), labelled in order of their lowest
-/// particle index. The result is a [`Partition`].
-///
-/// A half-shell table credits each bond to both particles (the `j` side
-/// reversed); a cross-query table to the query particle only.
-///
-/// # Performance
-///
-/// Per-particle bond fingerprints are built in a **single O(n_pairs)
-/// pass** over the neighbor list. Particles are then bucketed by neighbor
-/// count, and matching compares every pair *within* a bucket: O(b²) per
-/// bucket of size `b`. That quadratic comparison is intrinsic to environment
-/// matching (freud does the same) and is the dominant cost at scale.
+/// A half-shell table credits both particles (reversing the second bond),
+/// a cross-query table only the query particle. The result is a [`Partition`]
+/// into connected components, numbered by first particle occurrence.
 #[derive(Debug, Clone, Copy)]
 pub struct EnvironmentMatch {
-    rmsd_threshold: F,
+    threshold: F,
     registration: bool,
     max_neighbors_for_registration: usize,
 }
@@ -72,27 +45,26 @@ impl EnvironmentMatch {
     /// The largest environment registration accepts when not set.
     pub const DEFAULT_MAX_NEIGHBORS_FOR_REGISTRATION: usize = 8;
 
-    /// Environments match when their best-fit RMSD ≤ `rmsd_threshold` (Å).
+    /// Require every matched distance to be below `threshold` (Å).
     /// Registration off; registration limit 8 neighbors.
     ///
     /// # Errors
     /// [`ComputeError::OutOfRange`] for a negative or NaN threshold.
-    pub fn new(rmsd_threshold: F) -> Result<Self, ComputeError> {
-        if rmsd_threshold.is_nan() || rmsd_threshold < 0.0 {
+    pub fn new(threshold: F) -> Result<Self, ComputeError> {
+        if threshold.is_nan() || threshold < 0.0 {
             return Err(ComputeError::OutOfRange {
-                field: "EnvironmentMatch::rmsd_threshold",
-                value: rmsd_threshold.to_string(),
+                field: "EnvironmentMatch::threshold",
+                value: threshold.to_string(),
             });
         }
         Ok(Self {
-            rmsd_threshold,
+            threshold,
             registration: Self::DEFAULT_REGISTRATION,
             max_neighbors_for_registration: Self::DEFAULT_MAX_NEIGHBORS_FOR_REGISTRATION,
         })
     }
 
-    /// Toggle rotation-invariant registration (Horn's quaternion +
-    /// brute-force permutation matching).
+    /// Fit a proper rotation for each candidate assignment.
     pub fn with_registration(mut self, on: bool) -> Self {
         self.registration = on;
         self
@@ -117,8 +89,8 @@ impl EnvironmentMatch {
     }
 
     /// The match threshold, Å.
-    pub fn rmsd_threshold(&self) -> F {
-        self.rmsd_threshold
+    pub fn threshold(&self) -> F {
+        self.threshold
     }
 
     /// The registration neighbor limit.
@@ -128,12 +100,49 @@ impl EnvironmentMatch {
 
     /// Whether environments `a` and `b` (same bond count) match.
     fn matches(&self, a: &[Vec3], b: &[Vec3], mags: (&[F], &[F])) -> Result<bool, ComputeError> {
-        let rmsd = if self.registration {
-            rmsd_with_registration(a, b, self.rmsd_threshold)?
-        } else {
-            rmsd_no_rotation(mags.0, mags.1)
-        };
-        Ok(rmsd <= self.rmsd_threshold)
+        if a.is_empty()
+            || self.threshold == 0.0
+            || mags
+                .0
+                .iter()
+                .zip(mags.1)
+                .any(|(&x, &y)| separated(x, y, self.threshold))
+        {
+            return Ok(false);
+        }
+        if !self.registration {
+            return Ok(lab_match(a, b, self.threshold));
+        }
+        if a.len() == 1 {
+            return Ok((mags.0[0] - mags.1[0]).abs() < self.threshold);
+        }
+        if a == b {
+            return Ok(true);
+        }
+        // An exact permutation proves a zero-residual identity fit. Consume
+        // each partner once, preserving the original order for the search.
+        if mags.0 == mags.1 {
+            let mut unmatched = b.to_vec();
+            for x in a {
+                let Some(i) = unmatched.iter().position(|y| y == x) else {
+                    break;
+                };
+                unmatched.swap_remove(i);
+            }
+            if unmatched.is_empty() {
+                return Ok(true);
+            }
+        }
+        // Adjacent ± pairs cancel exactly at the centroid, so superpose
+        // fits only a rotation. Swap whole pairs during the search.
+        let symmetric = |v: &[Vec3]| v.iter().map(|&x| [x, scale(x, -1.)]).collect::<Vec<_>>();
+        registered_match(
+            &mut symmetric(a),
+            &mut symmetric(b),
+            &vec![1.; 2 * a.len()],
+            0,
+            self.threshold,
+        )
     }
 }
 
@@ -186,111 +195,139 @@ fn build_all_bond_vectors(nlist: &Neighbors) -> Result<Vec<Vec<Vec3>>, ComputeEr
     Ok(bonds)
 }
 
-/// Magnitude-only fingerprint derived from bond vectors (for the
-/// no-rotation mode). Bonds are finite, so the order is total.
+/// Sorted radii are a necessary filter by the reverse triangle inequality.
 fn magnitudes_sorted(bonds: &[Vec3]) -> Vec<F> {
-    let mut mags: Vec<F> = bonds
-        .iter()
-        .map(|b| (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt())
-        .collect();
+    let mut mags: Vec<_> = bonds.iter().copied().map(norm).collect();
     mags.sort_by(F::total_cmp);
     mags
 }
 
-/// RMSD between sorted-magnitude fingerprints of equal length (no rotation).
-fn rmsd_no_rotation(a: &[F], b: &[F]) -> F {
-    if a.is_empty() {
-        return 0.0;
-    }
-    let s: F = a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum();
-    (s / a.len() as F).sqrt()
+// Leave borderline decisions to the actual vector residuals. Allow for
+// rounding in both 3D norms and their difference.
+fn separated(x: F, y: F, limit: F) -> bool {
+    (x - y).abs() > limit + 8. * F::EPSILON * x.max(y)
 }
 
-/// Optimal-rotation RMSD between two bond-vector sets `a[i] ↔ b[i]`,
-/// `√(min_R Σ |R aᵢ − bᵢ|² / n)` over proper rotations `R` only (no
-/// translation: the vectors are relative to the centre particle, as in freud's
-/// `MatchEnv` registration).
-///
-/// [`superpose`] centres both sets, which would add a translation degree of
-/// freedom. It is fed the point-reflection-symmetric sets `{aᵢ} ∪ {−aᵢ}` and
-/// `{bᵢ} ∪ {−bᵢ}` instead: both centroids are then exactly 0, the
-/// cross-covariance `S = Σ a bᵀ` merely doubles (same optimal `R`), and the
-/// weighted RMSD² over the `2n` points, `2 Σ |R aᵢ − bᵢ|² / 2n`, equals the
-/// rotation-only RMSD² over the original `n`.
-///
-/// # Errors
-/// [`ComputeError::OutOfRange`] carrying any superposition failure other than
-/// "no points" (two empty environments coincide); the bonds are finite and
-/// the weights unit, so none is expected.
-fn rmsd_horn(a: &[Vec3], b: &[Vec3]) -> Result<F, ComputeError> {
-    let reference: Vec<Vec3> = a
-        .iter()
-        .copied()
-        .chain(a.iter().map(|v| [-v[0], -v[1], -v[2]]))
-        .collect();
-    let target: Vec<Vec3> = b
-        .iter()
-        .copied()
-        .chain(b.iter().map(|v| [-v[0], -v[1], -v[2]]))
-        .collect();
-    let weights = vec![1.0; reference.len()];
-    match superpose(&reference, &target, &weights, DEFAULT_GAP_TOL) {
-        Ok(fit) => Ok(fit.rmsd),
-        Err(SuperpositionError::NoPoints) => Ok(0.0),
-        Err(e) => Err(ComputeError::OutOfRange {
-            field: "EnvironmentMatch registration",
-            value: e.to_string(),
-        }),
+/// Grow a matching by one bond at a time. Search alternating paths only
+/// when a bond has no free partner. The queue avoids a recursion limit
+/// for unrestricted lab-frame coordination numbers.
+fn lab_match(a: &[Vec3], b: &[Vec3], threshold: F) -> bool {
+    let close = |x, y| norm(sub(x, y)) < threshold;
+    if a.iter().zip(b).all(|(&x, &y)| close(x, y)) {
+        return true;
     }
+    let mut owner = vec![None; b.len()];
+    let mut previous = vec![None; b.len()];
+    let mut queue = VecDeque::new();
+    'bond: for start in 0..a.len() {
+        previous.fill(None);
+        queue.clear();
+        queue.push_back((start, None));
+        while let Some((i, via)) = queue.pop_front() {
+            for (j, &y) in b.iter().enumerate() {
+                if previous[j].is_some() || !close(a[i], y) {
+                    continue;
+                }
+                previous[j] = Some((i, via));
+                if let Some(next) = owner[j] {
+                    queue.push_back((next, Some(j)));
+                } else {
+                    // Flip the path from the free partner back to start.
+                    let mut end = Some(j);
+                    while let Some(k) = end {
+                        let (left, prior) = previous[k].unwrap();
+                        owner[k] = Some(left);
+                        end = prior;
+                    }
+                    continue 'bond;
+                }
+            }
+        }
+        return false;
+    }
+    true
 }
 
-/// Heap's algorithm: enumerate every permutation of `b`, callback per perm.
-/// Stops when `cb` returns `Ok(false)` or an error.
-fn for_each_permutation(
-    b: &mut [Vec3],
-    cb: &mut impl FnMut(&[Vec3]) -> Result<bool, ComputeError>,
-) -> Result<(), ComputeError> {
-    let n = b.len();
-    let mut c = vec![0usize; n];
-    if !cb(b)? {
-        return Ok(());
+/// The prefix is paired. Rotations preserve lengths and pair distances,
+/// so two residuals below t can change a pair distance by less than 2t.
+fn registered_match(
+    a: &mut [[Vec3; 2]],
+    b: &mut [[Vec3; 2]],
+    weights: &[F],
+    depth: usize,
+    threshold: F,
+) -> Result<bool, ComputeError> {
+    if depth == a.len() {
+        let fit = superpose(a.as_flattened(), b.as_flattened(), weights, DEFAULT_GAP_TOL).map_err(
+            |e| ComputeError::OutOfRange {
+                field: "EnvironmentMatch registration",
+                value: e.to_string(),
+            },
+        )?;
+        if a.iter()
+            .zip(b.iter())
+            .all(|(x, y)| norm(sub(transform_point(&fit.rigid, x[0]), y[0])) < threshold)
+        {
+            return Ok(true);
+        }
+        // Quaternion roundoff can leave a nonzero residual for an exact
+        // signed axis permutation. Accept the rounded candidate only if
+        // it proves a proper rotation with zero error on every bond.
+        let mut exact = fit.rigid;
+        exact.rotation = exact.rotation.map(|row| row.map(F::round));
+        return Ok(exact.rotation.iter().all(|&row| norm(row) == 1.)
+            && det3(&exact.rotation) == 1.
+            && a.iter()
+                .zip(b.iter())
+                .all(|(x, y)| transform_point(&exact, x[0]) == y[0]));
     }
-    let mut i = 0;
-    while i < n {
-        if c[i] < i {
-            if i & 1 == 0 {
-                b.swap(0, i);
-            } else {
-                b.swap(c[i], i);
+
+    // Branch on the most constrained remaining vector first. Keep its
+    // candidates so we only check each pair against the prefix once.
+    let mut best = depth;
+    let mut partners = SmallVec::<[usize; 8]>::new();
+    for (i, &[x, _]) in a.iter().enumerate().skip(depth) {
+        let mut candidates = SmallVec::new();
+        for (j, &[y, _]) in b.iter().enumerate().skip(depth) {
+            if !separated(norm(x), norm(y), threshold)
+                && (0..depth).all(|k| {
+                    let dx = norm(sub(x, a[k][0]));
+                    let dy = norm(sub(y, b[k][0]));
+                    !separated(dx, dy, 2. * threshold)
+                })
+            {
+                candidates.push(j);
             }
-            if !cb(b)? {
-                return Ok(());
-            }
-            c[i] += 1;
-            i = 0;
-        } else {
-            c[i] = 0;
-            i += 1;
+        }
+        if candidates.is_empty() {
+            return Ok(false);
+        }
+        if i == depth || candidates.len() < partners.len() {
+            best = i;
+            partners = candidates;
         }
     }
-    Ok(())
+    a.swap(depth, best);
+    for j in partners {
+        if b[depth..j].contains(&b[j]) {
+            continue;
+        }
+        b.swap(depth, j);
+        if registered_match(a, b, weights, depth + 1, threshold)? {
+            return Ok(true);
+        }
+        b.swap(depth, j);
+    }
+    a.swap(depth, best);
+    Ok(false)
 }
 
-/// Best RMSD over all permutations of `b` (same length as `a`), using Horn's
-/// optimal rotation per permutation. Early-exits when a perm meets
-/// `threshold`.
-fn rmsd_with_registration(a: &[Vec3], b: &[Vec3], threshold: F) -> Result<F, ComputeError> {
-    if a.is_empty() {
-        return Ok(0.0);
+fn root(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
     }
-    let mut b_work = b.to_vec();
-    let mut best = F::INFINITY;
-    for_each_permutation(&mut b_work, &mut |perm| {
-        best = best.min(rmsd_horn(a, perm)?);
-        // Continue while we haven't yet matched.
-        Ok(best > threshold)
-    })?;
-    Ok(best)
+    i
 }
 
 impl Compute for EnvironmentMatch {
@@ -317,7 +354,7 @@ impl Compute for EnvironmentMatch {
         }
         if self.registration
             && let Some((&too_many, bucket)) = by_len
-                .range(self.max_neighbors_for_registration + 1..)
+                .range((Excluded(self.max_neighbors_for_registration), Unbounded))
                 .next()
         {
             return Err(ComputeError::OutOfRange {
@@ -331,26 +368,41 @@ impl Compute for EnvironmentMatch {
             });
         }
 
-        let mut edges: Vec<[usize; 2]> = Vec::new();
-        for bucket in by_len.values() {
+        // Stream unions, keeping the lowest particle as each root. A match
+        // is not transitive, so every particle remains a comparison candidate.
+        let mut parent: Vec<_> = (0..n).collect();
+        for (_, bucket) in by_len.range_mut(1..) {
+            bucket.sort_unstable_by(|&i, &j| fingerprints[i][0].total_cmp(&fingerprints[j][0]));
             for (ai, &a) in bucket.iter().enumerate() {
+                let mut ra = root(&mut parent, a);
                 for &b in &bucket[ai + 1..] {
-                    let mags = (fingerprints[a].as_slice(), fingerprints[b].as_slice());
-                    if self.matches(&bonds[a], &bonds[b], mags)? {
-                        edges.push([a, b]);
+                    if separated(fingerprints[a][0], fingerprints[b][0], self.threshold) {
+                        break;
+                    }
+                    let rb = root(&mut parent, b);
+                    if ra != rb
+                        && self.matches(
+                            &bonds[a],
+                            &bonds[b],
+                            (&fingerprints[a], &fingerprints[b]),
+                        )?
+                    {
+                        parent[ra.max(rb)] = ra.min(rb);
+                        ra = ra.min(rb);
                     }
                 }
             }
         }
-        let mut matches = Topology::with_atoms(n);
-        matches.add_bonds(&edges);
-        // Components are labelled 0, 1, … in order of their lowest particle.
-        let cluster_idx: Vec<u32> = matches
-            .connected_components()
-            .into_iter()
-            .map(|label| label as u32)
-            .collect();
-        let n_clusters = cluster_idx.iter().max().map_or(0, |&m| m as usize + 1);
+        let mut cluster_idx = Vec::with_capacity(n);
+        let mut n_clusters = 0;
+        for (i, &p) in parent.iter().enumerate() {
+            if i == p {
+                cluster_idx.push(n_clusters as u32);
+                n_clusters += 1;
+            } else {
+                cluster_idx.push(cluster_idx[p]);
+            }
+        }
 
         Ok(EnvironmentMatchResult {
             cluster_idx,
@@ -386,7 +438,7 @@ impl Partition for EnvironmentMatchResult {
 crate::compute::spec::compute_spec! {
     EnvironmentMatch as "EnvironmentMatch";
     params |s| {
-        rmsd_threshold: Float;
+        threshold: Float;
         registration: Bool = EnvironmentMatch::DEFAULT_REGISTRATION => s.registration;
         max_neighbors_for_registration: Int
             = EnvironmentMatch::DEFAULT_MAX_NEIGHBORS_FOR_REGISTRATION
@@ -430,9 +482,132 @@ mod tests {
         m.compute(EnvironmentMatchInput { neighbors: nl }).unwrap()
     }
 
-    /// Two identical octahedra at different centres should be classed
-    /// together; their satellite atoms (each with a single bond) form a
-    /// second class.
+    #[test]
+    fn lab_assignment_can_reassign_but_not_reuse_partners() {
+        // The first bond can use either partner, the second only the first.
+        let a = [[1., 0., 0.], [1.125, 0., 0.]];
+        let b = [[1., 0., 0.], [0.875, 0., 0.]];
+        assert!(lab_match(&a, &b, 0.2));
+        assert!(!lab_match(&a, &b, 0.125));
+        assert!(!lab_match(&[a[1]; 2], &b, 0.2));
+        assert!(lab_match(&[a[1]; 2], &[a[1]; 2], 0.01));
+    }
+
+    #[test]
+    fn registration_preserves_multiplicity_under_permutation() {
+        let x = [1., 0., 0.];
+        let y = [0., 1., 0.];
+        let a = [x, x, x, y];
+        let mags = magnitudes_sorted(&a);
+        let m = EnvironmentMatch::new(0.01).unwrap().with_registration(true);
+        assert!(m.matches(&a, &[y, x, x, x], (&mags, &mags)).unwrap());
+        assert!(!m.matches(&a, &[x, x, y, y], (&mags, &mags)).unwrap());
+    }
+
+    #[test]
+    fn exact_quarter_turn_has_zero_residual() {
+        let a = [[1., 0., 0.], [0., 1.5, 0.], [0., 0., 2.]];
+        let mut b = a.map(|[x, y, z]| [-y, x, z]);
+        let mags = magnitudes_sorted(&a);
+        let m = EnvironmentMatch::new(F::EPSILON)
+            .unwrap()
+            .with_registration(true);
+        assert!(m.matches(&a, &b, (&mags, &mags)).unwrap());
+        b[0][1] += F::EPSILON;
+        assert!(!m.matches(&a, &b, (&mags, &magnitudes_sorted(&b))).unwrap());
+    }
+
+    #[test]
+    fn registration_excludes_reflection_and_translation() {
+        let a = [[1., 0., 0.], [0., 2., 0.], [0., 0., 3.]];
+        let m = EnvironmentMatch::new(0.01).unwrap().with_registration(true);
+        for b in [
+            a.map(|[x, y, z]| [-x, y, z]),
+            a.map(|[x, y, z]| [x + 0.25, y, z]),
+        ] {
+            assert!(
+                !m.matches(&a, &b, (&magnitudes_sorted(&a), &magnitudes_sorted(&b)))
+                    .unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn angular_outlier_fails_after_fitting_even_with_equal_radii() {
+        // Two long orthogonal bonds pin the axes. Tilting the short bond
+        // by ~0.14 radians keeps RMSD below 0.1 but its residual above 0.1.
+        let a = [[10., 0., 0.], [0., 12., 0.], [0., 0., 1.]];
+        let b = [a[0], a[1], [0.14, 0., (1.0_f64 - 0.14 * 0.14).sqrt()]];
+        let m = EnvironmentMatch::new(0.1).unwrap().with_registration(true);
+        assert!(
+            !m.matches(&a, &b, (&magnitudes_sorted(&a), &magnitudes_sorted(&b)))
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn transitive_chain_and_empty_environments() {
+        use molrs::core::{NeighborColumns, NeighborPair};
+        let pairs = [1.25, 3., 1., 1.125]
+            .into_iter()
+            .enumerate()
+            .map(|(i, x)| NeighborPair {
+                i: i as u32,
+                j: 0,
+                dist_sq: x * x,
+                disp: [x, 0., 0.],
+            });
+        let nl = Neighbors::from_pairs(
+            pairs,
+            NeighborColumns::FULL,
+            QueryMode::CrossQuery {
+                n_points: 1,
+                n_query_points: 6,
+            },
+        );
+        for registration in [false, true] {
+            let m = EnvironmentMatch::new(0.15)
+                .unwrap()
+                .with_registration(registration)
+                .with_max_neighbors_for_registration(usize::MAX)
+                .unwrap();
+            assert_eq!(classify(m, &nl).cluster_idx, [0, 1, 0, 0, 2, 3]);
+        }
+        let m = EnvironmentMatch::new(0.).unwrap();
+        assert!(
+            !m.matches(&[[1.; 3]], &[[1.; 3]], (&[3_f64.sqrt()], &[3_f64.sqrt()]))
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn equal_radii_do_not_erase_directions() {
+        let x = [1., 0., 0.];
+        let y = [0., 1., 0.];
+        let m = EnvironmentMatch::new(0.1).unwrap();
+        assert!(
+            !m.matches(&[x, y], &[x, [-1., 0., 0.]], (&[1.; 2], &[1.; 2]))
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn registered_outlier_cannot_hide_in_the_mean() {
+        let a = [[1., 0., 0.], [0., 1.5, 0.], [0., 0., 2.]];
+        let b = [[0., 0., 2.125], [0., 1., 0.], [-1.5, 0., 0.]];
+        for (threshold, expected) in [(0.1, false), (0.125, false), (0.126, true)] {
+            let m = EnvironmentMatch::new(threshold)
+                .unwrap()
+                .with_registration(true);
+            assert_eq!(
+                m.matches(&a, &b, (&magnitudes_sorted(&a), &magnitudes_sorted(&b)))
+                    .unwrap(),
+                expected
+            );
+        }
+    }
+
+    /// Corresponding satellites on the two octahedra have the same direction.
     fn paired_octahedra() -> Snapshot {
         let mut p: Vec<[F; 3]> = Vec::new();
         for &(cx, cy, cz) in &[(5.0_f64, 5.0, 5.0), (10.0_f64, 5.0, 5.0)] {
@@ -456,17 +631,8 @@ mod tests {
         let frame = paired_octahedra();
         let nl = nlist_from_frame(&frame, 1.2);
         let r = &classify(EnvironmentMatch::new(1e-9).unwrap(), &nl);
-        // Centres are particles 0 and 7. Their fingerprints are both
-        // [1,1,1,1,1,1] → same class.
-        assert_eq!(r.cluster_idx[0], r.cluster_idx[7]);
-        // Each satellite has fingerprint [1] → another (single) class
-        // shared by all 12 satellites.
-        for k in (1..=6).chain(8..=13) {
-            assert_eq!(r.cluster_idx[k], r.cluster_idx[1]);
-        }
-        // Centres vs satellites must differ (different fingerprint length).
-        assert_ne!(r.cluster_idx[0], r.cluster_idx[1]);
-        assert_eq!(r.n_clusters, 2);
+        assert_eq!(r.cluster_idx, [0, 1, 2, 3, 4, 5, 6, 0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(r.n_clusters, 7);
     }
 
     #[test]
@@ -478,17 +644,15 @@ mod tests {
         );
         let nl = nlist_from_frame(&frame, 1.5);
         let r = &classify(EnvironmentMatch::new(1e-9).unwrap(), &nl);
-        // 0 and 2 each have one bond of length 1 → same class.
-        assert_eq!(r.cluster_idx[0], r.cluster_idx[2]);
-        // 1 has two bonds → different class.
-        assert_ne!(r.cluster_idx[1], r.cluster_idx[0]);
-        assert_eq!(r.n_clusters, 2);
+        // The end bonds point in opposite directions.
+        assert_eq!(r.cluster_idx, [0, 1, 2]);
+        assert_eq!(r.n_clusters, 3);
     }
 
     #[test]
     fn threshold_merges_near_matches() {
         // Two centres with slightly perturbed bond lengths: 1.00 vs 1.01.
-        // Threshold 0.05 merges them; threshold 0.005 keeps them apart.
+        // Threshold 0.05 merges them; threshold 0.001 keeps them apart.
         let mut p: Vec<[F; 3]> = Vec::new();
         for (cx, off) in &[(5.0_f64, 1.00_f64), (10.0_f64, 1.01_f64)] {
             p.push([*cx, 5.0, 5.0]);
@@ -589,7 +753,7 @@ mod tests {
                 .unwrap(),
             &nl,
         );
-        assert_eq!(r.n_clusters, 2);
+        assert_eq!(r.n_clusters, 7);
         assert!(matches!(
             EnvironmentMatch::new(1e-6)
                 .unwrap()
@@ -620,11 +784,6 @@ mod tests {
         assert!(matches!(err, ComputeError::NonFinite { .. }));
     }
 
-    /// Two octahedra at different orientations: the magnitude-only mode
-    /// already merges them (their sorted magnitudes are equal). Add a
-    /// case that ONLY registration mode catches: equal bond-magnitude
-    /// sets in two different relative orientations whose lab-frame
-    /// bond vectors differ but RMSD-with-rotation is zero.
     #[test]
     fn registration_matches_rotated_octahedra() {
         // Particle 0: octahedron, axes (±x, ±y, ±z).
@@ -658,8 +817,8 @@ mod tests {
             EnvironmentMatch::new(1e-6).unwrap().with_registration(true),
             &nl,
         );
-        // The two centres (indices 0 and 7) must share a class under
-        // registration mode.
+        let fixed = classify(EnvironmentMatch::new(1e-6).unwrap(), &nl);
+        assert_ne!(fixed.cluster_idx[0], fixed.cluster_idx[7]);
         assert_eq!(r.cluster_idx[0], r.cluster_idx[7]);
     }
 }

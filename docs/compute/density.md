@@ -310,6 +310,54 @@ for selected in frames:
 np.testing.assert_array_equal(stream.finish().density, result.density)
 ```
 
+## Cartesian slab profiles
+
+For an interface perpendicular to z, a density profile along z shows how much
+mass or net charge lies at each depth. `LinearDensity` measures all three
+directions together. Each frame contributes the sum of the weights in each
+slab, including zero for empty slabs. Opposite charges in a slab cancel
+before the population standard deviation is calculated.
+
+```python
+import molpy as mp
+import numpy as np
+
+cell = mp.core.Box.ortho([8.0, 8.0, 12.0])
+stream = mp.compute.LinearDensity(bin_size=2.0).accumulator()
+for depth in (1.0, 3.0):
+    stream.push(
+        positions=np.array([[1., 1., depth], [1., 1., 5.]]),
+        simbox=cell,
+        masses=np.array([12., 16.]),
+        charges=np.array([1., -1.]),
+    )
+profile = stream.finish()
+print(profile.bin_edges, profile.charge_density[2], profile.charge_density_stddev[2])
+```
+
+Rows correspond to x, y and z. The `mass_density` and `mass_density_stddev`
+arrays use g/cm³. The corresponding charge arrays use e·mol/cm³. For a fixed
+periodic, axis-aligned orthorhombic box, each side fits a whole number of
+requested widths (default 0.25 Å, accepted counts 1 to 1,000,000). As in
+MDAnalysis, the longest side sets the shared range and bin count, while
+`slice_volumes` divides the box volume by each side's own count. Shorter
+axes can therefore have empty trailing bins. Coordinates relative to the
+box origin, cell lengths and edges use single precision to reproduce the
+trajectory grid. Moments use double precision.
+
+To follow residues, segments or fragments, pass their unsigned labels as
+`partition` on every frame. Each compound translates as a unit according
+to its mass center. As in MDAnalysis, compound masses and charges use
+pairwise summation, while the weighted coordinates accumulate in member
+order. Rounding can place a center just below a mathematical slab edge.
+The computed center determines the slab.
+
+Supply intact compounds if you want centers of whole
+molecules, since the calculation uses selected coordinates as supplied
+without minimum-image reconstruction. Each selected compound must have
+positive total mass. For trajectories already in memory, `compute` accepts
+one sequence per field with the same names as `push`.
+
 ## When it goes wrong
 
 **Every atom reports nearly the same density, and you expected two phases.**

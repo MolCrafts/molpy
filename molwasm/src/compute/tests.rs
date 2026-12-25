@@ -128,10 +128,15 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         Correlator,
         ElapsedMsd,
         Msd,
+        PersistenceLength,
         Vacf,
         BinaryTransport,
+        Rmsd,
         RouseModes,
         OriginMoments,
+        BatOrder,
+        Bat,
+        BatCartesian,
         TorsionStates,
         StateTransitions,
         CoordinationEnvironment,
@@ -146,6 +151,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         Survival,
         ContactSurvival,
         EnergyDrift,
+        Rmsf,
         Derivative,
         Unwrap,
         Spectrum,
@@ -169,6 +175,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         SiteRdf,
         CorrelationFunction,
         MassDensity,
+        LinearDensity,
         LocalDensity,
         GaussianDensity,
         SphereVoxelization,
@@ -182,6 +189,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         PairPresence,
         VanHove,
         HBonds,
+        HelixGeometry,
         Steinhardt,
         Hexatic,
         SolidLiquid,
@@ -309,6 +317,8 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
         &[],
     );
     holds_spec_defaults(ok(Msd::new(4, None, None, None)), &[]);
+    holds_spec_defaults(Rmsf::new(), &[]);
+    holds_spec_defaults(PersistenceLength::new(), &[]);
     holds_spec_defaults(ok(Vacf::new(4, None, None, None)), &[]);
     holds_spec_defaults(ok(OnsagerCorrelation::new(4, None)), &[]);
     holds_spec_defaults(ok(DipoleAcf::new(4, None, None, None)), &[]);
@@ -322,6 +332,9 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     holds_spec_defaults(ok(Spectrum::new("hann", 2)), &[]);
 
     holds_spec_defaults(ok(CumulativeTrapezoid::new(None)), &[]);
+    holds_spec_defaults(BatOrder::new(), &[]);
+    holds_spec_defaults(Bat::new(), &[]);
+    holds_spec_defaults(BatCartesian::new(), &[]);
     holds_spec_defaults(DebyeFit::new(), &[]);
     holds_spec_defaults(ok(LinearFit::new(0.1, 0.9)), &[]);
     holds_spec_defaults(ok(Plateau::new(0.1, 0.9)), &[]);
@@ -354,6 +367,7 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     holds_spec_defaults(ok(SiteRdf::new(10, 3.0, 0.0)), &[]);
     holds_spec_defaults(ok(Rdf::new(10, 3.0, 0.0, None)), &[]);
     holds_spec_defaults(ok(CorrelationFunction::new(10, 3.0, 0.0)), &[]);
+    holds_spec_defaults(ok(LinearDensity::new(None)), &[]);
     holds_spec_defaults(ok(LocalDensity::new(3.0, None)), &[]);
     holds_spec_defaults(
         ok(GaussianDensity::new(vec![4, 4, 4], 0.5, None, None)),
@@ -410,11 +424,13 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     );
     holds_spec_defaults(ok(VanHove::new(&axis, vec![1, 2], None, None, None)), &[]);
     holds_spec_defaults(ok(HBonds::new(None, None, None, None)), &[]);
+    holds_spec_defaults(ok(HelixGeometry::new(None)), &[]);
 
     holds_spec_defaults(ok(Steinhardt::new(vec![6], None, None, None)), &[]);
     holds_spec_defaults(ok(Hexatic::new(6)), &[]);
     holds_spec_defaults(ok(SolidLiquid::new(None, None, None)), &[]);
     holds_spec_defaults(ok(ContinuousCoordination::new(2.0)), &[]);
+    holds_spec_defaults(Rmsd::new(), &[]);
     holds_spec_defaults(Nematic::new(), &[]);
     holds_spec_defaults(ok(Cubatic::new(None, None, None, None, None, None)), &[]);
 
@@ -437,7 +453,7 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     holds_spec_defaults(CenterOfMass::new(), &[]);
     holds_spec_defaults(GyrationTensor::new(), &[]);
     holds_spec_defaults(InertiaTensor::new(), &[]);
-    holds_spec_defaults(ok(Pca::new(2)), &[]);
+    holds_spec_defaults(ok(Pca::new(2, None)), &[]);
     holds_spec_defaults(ok(Kmeans::new(2, None, None)), &[]);
     holds_spec_defaults(ok(FreeVolume::new(0.0, None, None)), &[]);
     holds_spec_defaults(ok(PoreSizeDistribution::new(0.5, None)), &[]);
@@ -599,6 +615,28 @@ fn vacf_folds_one_velocity_record_per_frame() {
         object(vec![("a", reals(&[1.0])), ("dt", JsValue::from(2.0))]),
     ]);
     assert!(message(vacf.compute(&ragged)).contains("dt"));
+}
+
+#[wasm_bindgen_test]
+fn rmsf_fits_frames_and_preserves_empty_residues() {
+    let first = object(vec![
+        ("positions", reals(&[0., 0., 0.])),
+        ("reference", reals(&[3., 0., 0.])),
+    ]);
+    let next = object(vec![("positions", reals(&[2., 0., 0.]))]);
+    let rmsf = Rmsf::new();
+    let out = ok(rmsf.compute(&list(vec![first.clone(), next.clone()])));
+    assert_eq!(out.inner.rmsf[0], 0.);
+    assert!(message(rmsf.compute(&list(vec![next, first]))).contains("reference"));
+    let mapping = |index| {
+        object(vec![
+            ("residue_indices", naturals(&[index])),
+            ("masses", reals(&[1.])),
+            ("n_residues", JsValue::from(2)),
+        ])
+    };
+    assert_eq!(ok(out.residues(&mapping(1))), [-1., 0.]);
+    assert!(message(out.residues(&mapping(2))).contains("residue_indices"));
 }
 
 /// `EnergyDrift` folds one `{ time, energy }` record per sample: E = −100 +
@@ -897,6 +935,47 @@ fn order_tables_flow_from_steinhardt_to_solid_liquid() {
 }
 
 #[wasm_bindgen_test]
+fn environment_vector_threshold() {
+    let sites = [[1., 1., 1.], [2., 1., 1.], [5., 1., 1.], [5., 2.125, 1.]];
+    let input = object(vec![("neighbors", neighbors(&sites, 10., 1.25).into())]);
+    for (threshold, register, count) in [(0.2, false, 4), (0.125, true, 2), (0.2, true, 1)] {
+        let matcher = ok(EnvironmentMatch::new(threshold, Some(register), Some(1)));
+        assert_eq!(ok(matcher.compute(&input)).inner.n_clusters, count);
+    }
+}
+
+#[wasm_bindgen_test]
+fn truncated_pca_serializes_full_variance() {
+    let features = shaped(vec![2., 0., -2., 0., 0., 1., 0., -1.], &[4, 2]);
+    let fit = ok(ok(Pca::new(1, Some(false))).compute(&object(vec![("features", features)])));
+    let total = get(&ok(fit.to_json()), "total_variance").as_f64().unwrap();
+    assert!((total - 10. / 3.).abs() < 1e-12);
+}
+
+#[wasm_bindgen_test]
+fn cartesian_pca_projects_new_rows() {
+    let features = shaped(vec![1.0, 7.0, 5.0, 7.0], &[2, 2]);
+    let fit = ok(ok(Pca::new(1, Some(false))).compute(&object(vec![("features", features)])));
+    let result = ok(fit.to_json());
+    for (key, expected) in [
+        ("axes", vec![1.0, 0.0]),
+        ("variance", vec![8.0]),
+        ("mean", vec![3.0, 7.0]),
+        ("scale", vec![1.0, 1.0]),
+    ] {
+        assert_eq!(
+            Float64Array::new(&get(&get(&result, key), "data")).to_vec(),
+            expected
+        );
+    }
+    let row = shaped(vec![8.0, 9.0], &[1, 2]);
+    let scores = ok(fit.transform(&object(vec![("features", row)])));
+    assert_eq!(Float64Array::new(&get(&scores, "data")).to_vec(), [5.0]);
+    let bad = shaped(vec![8.0], &[1, 1]);
+    assert!(message(fit.transform(&object(vec![("features", bad)]))).contains("n_cols"));
+}
+
+#[wasm_bindgen_test]
 fn groups_take_any_partition_and_feature_matrix() {
     let sites = [
         [1.0, 1.0, 1.0],
@@ -919,7 +998,7 @@ fn groups_take_any_partition_and_feature_matrix() {
     assert_eq!(com.inner.centers.nrows(), 2);
 
     let features = shaped(vec![0.0, 0.0, 0.1, 0.0, 5.0, 5.0, 5.1, 5.0], &[4, 2]);
-    let pca = ok(ok(Pca::new(1)).compute(&object(vec![("features", features)])));
+    let pca = ok(ok(Pca::new(1, None)).compute(&object(vec![("features", features)])));
     let kmeans =
         ok(ok(Kmeans::new(2, None, None)).compute(&object(vec![("features", pca.into())])));
     let labels = &kmeans.inner.labels;
@@ -1126,4 +1205,75 @@ fn hbond_topology_sites() {
     assert!(HBonds::donor_hydrogen_pairs(&graph, &h).is_err());
     graph.add_bonds(&[0, 1, 0, 2]).unwrap();
     assert_eq!(ok(HBonds::donor_hydrogen_pairs(&graph, &h)), [0, 1, 0, 2]);
+}
+
+#[wasm_bindgen_test]
+fn helix_geometry_splits_gaps_and_uses_reference() {
+    let points = (0..10)
+        .flat_map(|i| {
+            let [x, y] = [[1., 0.], [0., 1.], [-1., 0.], [0., -1.]][i % 4];
+            [x, y, i as F]
+        })
+        .collect();
+    let data = object(vec![
+        ("positions", shaped(points, &[1, 10, 3])),
+        (
+            "residue_indices",
+            naturals(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 11]),
+        ),
+    ]);
+    let helix = ok(HelixGeometry::new(Some(vec![0., 0., -2.])));
+    let result = ok(helix.compute(&data));
+    assert_eq!(result.inner.local_axes.dim(), (1, 6, 3));
+    assert_eq!(result.inner.global_tilts[[0, 0]], 0.);
+    assert!(HelixGeometry::new(Some(vec![0.; 3])).is_err());
+    Reflect::set(&data, &"residue_indices".into(), &naturals(&[0; 10])).unwrap();
+    assert!(helix.compute(&data).is_err());
+}
+
+#[wasm_bindgen_test]
+fn rmsd_weighted_groups_share_the_fit() {
+    let compute = |weights: &[F]| {
+        let reference = vec![0., 0., 0., 1., 0., 0., 0., 1., 0., 2., 0., 0.];
+        let mut mobile = reference.clone();
+        mobile[9] += 2.;
+        Rmsd::new().compute(&object(vec![
+            ("positions", shaped(mobile, &[1, 4, 3])),
+            ("reference", shaped(reference, &[4, 3])),
+            ("fit", naturals(&[0, 1, 2])),
+            ("groups", list(vec![naturals(&[0, 3]), naturals(&[3])])),
+            ("weights", reals(&[1., 2., 1.])),
+            ("group_weights", reals(weights)),
+        ]))
+    };
+    let result = ok(compute(&[3., 1., 2.]));
+    assert_eq!(result.inner.fitted[0], 0.);
+    assert_eq!(result.inner.groups.row(0).to_vec(), [1., 2.]);
+    assert!(message(compute(&[1.])).contains("group_weights"));
+}
+
+mod bat;
+
+#[wasm_bindgen_test]
+fn linear_density_uses_compound_weights() {
+    let method = ok(LinearDensity::new(Some(2.0)));
+    let frames = |labels: &[u32], masses: &[F], periodic| {
+        let simbox = JsBox {
+            inner: cube_box(8., periodic),
+        };
+        list(vec![object(vec![
+            ("positions", reals(&[1., 0., 0., 5., 0., 0.])),
+            ("charges", reals(&[1., -2.])),
+            ("masses", reals(masses)),
+            ("simbox", simbox.into()),
+            ("partition", naturals(labels)),
+        ])])
+    };
+    let result = ok(method.compute(&frames(&[4, 4], &[1., 3.], true)));
+    assert_eq!(result.inner.mass_density.dim(), (3, 4));
+    assert!(result.inner.charge_density[[0, 2]] < 0.);
+    assert!(result.to_json().is_ok());
+    assert!(method.compute(&frames(&[4], &[1., 3.], true)).is_err());
+    assert!(method.compute(&frames(&[4, 4], &[0., 0.], true)).is_err());
+    assert!(method.compute(&frames(&[4, 4], &[1., 3.], false)).is_err());
 }
