@@ -118,6 +118,11 @@ fn reals(value: &JsValue) -> Option<Vec<F>> {
         .then(|| Float64Array::new(value).to_vec())
 }
 
+/// A JavaScript number that fits an unsigned wasm32 index without rounding.
+pub(super) fn natural(x: F) -> Option<u32> {
+    (x.fract() == 0.0 && (0.0..=F::from(u32::MAX)).contains(&x)).then(|| x as u32)
+}
+
 /// `value` read as non-negative integers that fit `u32`.
 fn naturals(value: &JsValue) -> Option<Vec<u32>> {
     if let Some(typed) = value.dyn_ref::<Uint32Array>() {
@@ -128,10 +133,7 @@ fn naturals(value: &JsValue) -> Option<Vec<u32>> {
     }
     Array::from(value)
         .iter()
-        .map(|item| {
-            let x = item.as_f64()?;
-            (x.fract() == 0.0 && (0.0..=F::from(u32::MAX)).contains(&x)).then_some(x as u32)
-        })
+        .map(|item| item.as_f64().and_then(natural))
         .collect()
 }
 
@@ -256,7 +258,7 @@ impl<'a> Fields<'a> {
     fn natural_of(&self, key: &str, value: &JsValue) -> Result<usize, ComputeError> {
         value
             .as_f64()
-            .filter(|x| x.fract() == 0.0 && *x >= 0.0 && *x <= F::from(u32::MAX))
+            .and_then(natural)
             .map(|x| x as usize)
             .ok_or_else(|| self.fail(key, "a non-negative integer", value))
     }
@@ -401,7 +403,6 @@ impl<'a> Fields<'a> {
     }
 
     /// A per-item flag mask (`Mask`).
-    #[cfg(feature = "voronoi")]
     pub(crate) fn mask(&self, key: &str) -> Result<Vec<bool>, ComputeError> {
         let expected = "a Uint8Array or boolean[]";
         let value = self.require(key, expected)?;

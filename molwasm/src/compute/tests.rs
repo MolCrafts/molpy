@@ -865,7 +865,10 @@ fn errors_are_the_core_compute_error() {
 
 #[wasm_bindgen_test]
 fn sasa_keeps_unselected_blockers() {
-    let calc = ok(Sasa::new(Some(0.0), Some(1)));
+    for count in [1.5, f64::NAN, f64::INFINITY, js_sys::Number::MAX_SAFE_INTEGER] {
+        assert!(Sasa::new(None, Some(count)).is_err());
+    }
+    let calc = ok(Sasa::new(Some(0.0), Some(1.0)));
     let input = object(vec![
         ("positions", shaped(vec![0., 0., 0., 1., 0., 0.], &[2, 3])),
         ("radii", reals(&[1., 1.])),

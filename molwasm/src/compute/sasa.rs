@@ -4,7 +4,7 @@ use molrs::compute::{self as mc, Compute};
 use wasm_bindgen::prelude::*;
 
 use super::handle::{described, output};
-use super::wire::Fields;
+use super::wire::{Fields, natural};
 
 output! {
     /// Areas (Å²), atom mapping, exposed counts and atom selection.
@@ -21,10 +21,13 @@ pub struct Sasa {
 impl Sasa {
     /// Probe radius in Å and sample count, defaulting to 1.4 and 960.
     #[wasm_bindgen(constructor)]
-    pub fn new(probe_radius: Option<f64>, n_sphere_points: Option<usize>) -> Result<Sasa, JsError> {
+    pub fn new(probe_radius: Option<f64>, n_sphere_points: Option<f64>) -> Result<Sasa, JsError> {
+        let count = n_sphere_points.unwrap_or(mc::Sasa::DEFAULT_N_SPHERE_POINTS as f64);
+        let count = natural(count)
+            .ok_or_else(|| JsError::new("n_sphere_points must be a non-negative integer"))?;
         let inner = mc::Sasa::new(
             probe_radius.unwrap_or(mc::Sasa::DEFAULT_PROBE_RADIUS),
-            n_sphere_points.unwrap_or(mc::Sasa::DEFAULT_N_SPHERE_POINTS),
+            count as usize,
         )?;
         Ok(Self { inner })
     }
