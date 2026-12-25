@@ -16,14 +16,12 @@ Every compute class has the same two steps:
   ``CombinedDistribution``, ``SpatialDistribution``) takes one list per field,
   an entry per frame. Nothing here reads a ``Frame``.
 
-Five are **streams only**, as in the core (``molrs::compute::Stream``):
-``Msd``, ``ElapsedMsd``, ``Vacf``, ``Rdf``, ``ContactSurvival`` and ``EnergyDrift`` have no ``compute``.
-``x.accumulator()`` hands out an accumulator (:class:`CorrelatorAccumulator` /
-:class:`RdfAccumulator` / :class:`ContactSurvivalAccumulator` /
-:class:`EnergyDriftAccumulator`);
-``push`` one frame at a time and ``finish()`` reads the result, which does not
-consume the accumulator — memory stays bounded whatever the trajectory
-length.
+``Msd``, ``ElapsedMsd``, ``Vacf``, ``Rdf``, ``ContactSurvival`` and ``EnergyDrift``
+are **streams only** (``molrs::compute::Stream``). Call ``x.accumulator()``,
+then ``push`` one frame at a time. You can keep pushing after ``finish()``.
+For regular sampling, ``Msd`` limits the history to ``max_lag``. For irregular
+sampling, :class:`ElapsedMsdAccumulator` retains every frame and stores
+particle sums for each distinct elapsed time.
 
 ``Unwrap`` supports both contracts. Each push into its
 :class:`UnwrapAccumulator` returns the continuous coordinates for that frame.
