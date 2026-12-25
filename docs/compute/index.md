@@ -50,7 +50,7 @@ through `.tunables()`.
 `Unwrap` can process a whole array or return a continuous frame from each
 `push`. This lets a displacement calculation consume that frame immediately.
 
-`Msd`, `Vacf`, `Rdf` and `EnergyDrift` accumulate results over a trajectory.
+`Msd`, [`Rmsf`](rmsf.md), `Vacf`, `Rdf`, `ContactSurvival` and `EnergyDrift` accumulate results over a trajectory.
 Call `.accumulator()` to start, `push` one frame at a time and read the result
 with `finish()`
 over every frame pushed so far — without consuming the accumulator, so a run
@@ -281,6 +281,7 @@ The pages are grouped the way the questions group, not the way the classes do.
 | Question | Page | Entry points |
 |---|---|---|
 | How far do atoms wander? (self-diffusion) | [MSD](msd.md) | `Msd` → `LinearFit` |
+| How much does each atom fluctuate around its mean position? | [RMSF](rmsf.md) | `Rmsf` |
 | What does the velocity remember? | [VACF](vacf.md) | `Vacf` → `CumulativeTrapezoid` → `Plateau` |
 | Ionic conductivity, from displacements? | [PMSD](pmsd.md) | `DipoleMoment` → `Msd` → `LinearFit` |
 | …and from currents? | [JACF](jacf.md) | `CurrentAcf` → `CumulativeTrapezoid` |

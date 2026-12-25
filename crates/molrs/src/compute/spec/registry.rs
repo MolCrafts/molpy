@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 
 use crate::compute::ElapsedMsd;
 use crate::compute::HelixGeometry;
+use crate::compute::Rmsf;
 use crate::compute::SiteRdf;
 use crate::compute::{
     AngularSeparationGlobal, AngularSeparationNeighbor, BinaryTransport, BondOrientationalOrder,
@@ -47,6 +48,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         Survival::spec(),
         ContactSurvival::spec(),
         EnergyDrift::spec(),
+        Rmsf::spec(),
         Derivative::spec(),
         Unwrap::spec(),
         Spectrum::spec(),

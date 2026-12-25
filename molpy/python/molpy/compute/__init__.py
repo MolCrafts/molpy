@@ -16,7 +16,7 @@ Every compute class has the same two steps:
   ``CombinedDistribution``, ``SpatialDistribution``) takes one list per field,
   an entry per frame. Nothing here reads a ``Frame``.
 
-``Msd``, ``ElapsedMsd``, ``Vacf``, ``Rdf``, ``SiteRdf``, ``ContactSurvival`` and ``EnergyDrift``
+``Msd``, ``ElapsedMsd``, ``Rmsf``, ``Vacf``, ``Rdf``, ``SiteRdf``, ``ContactSurvival`` and ``EnergyDrift``
 are **streams only** (``molrs::compute::Stream``). Call ``x.accumulator()``,
 then ``push`` one frame at a time. You can keep pushing after ``finish()``.
 For regular sampling, ``Msd`` limits the history to ``max_lag``. For irregular
@@ -174,6 +174,9 @@ from molpy._core import (
     ReorientationAcf,
     RingPiercing,
     RingPiercingResult,
+    Rmsf,
+    RmsfAccumulator,
+    RmsfResult,
     RotationalAutocorrelation,
     RouseModes,
     RouseModesResult,
@@ -372,6 +375,9 @@ __all__ = [
     "SiteRdfResult",
     "RegularGrid",
     "ReorientationAcf",
+    "Rmsf",
+    "RmsfAccumulator",
+    "RmsfResult",
     "RotationalAutocorrelation",
     "RouteAgreement",
     "RouteAgreementCheck",

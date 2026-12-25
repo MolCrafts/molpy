@@ -77,6 +77,8 @@ pub use rigid::{
     rotvec_to_matrix, transform_point,
 };
 pub use so3::unit_vector_from_uniform;
+#[cfg(feature = "compute")]
+pub(crate) use superpose::horn_fit;
 pub use superpose::{
     DEFAULT_GAP_TOL, Freedom, Superposition, SuperpositionError, center_points, centroid,
     principal_axes, superpose,

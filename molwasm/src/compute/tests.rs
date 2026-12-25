@@ -146,6 +146,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         Survival,
         ContactSurvival,
         EnergyDrift,
+        Rmsf,
         Derivative,
         Unwrap,
         Spectrum,
@@ -310,6 +311,7 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
         &[],
     );
     holds_spec_defaults(ok(Msd::new(4, None, None, None)), &[]);
+    holds_spec_defaults(Rmsf::new(), &[]);
     holds_spec_defaults(ok(Vacf::new(4, None, None, None)), &[]);
     holds_spec_defaults(ok(OnsagerCorrelation::new(4, None)), &[]);
     holds_spec_defaults(ok(DipoleAcf::new(4, None, None, None)), &[]);
@@ -601,6 +603,28 @@ fn vacf_folds_one_velocity_record_per_frame() {
         object(vec![("a", reals(&[1.0])), ("dt", JsValue::from(2.0))]),
     ]);
     assert!(message(vacf.compute(&ragged)).contains("dt"));
+}
+
+#[wasm_bindgen_test]
+fn rmsf_fits_frames_and_preserves_empty_residues() {
+    let first = object(vec![
+        ("positions", reals(&[0., 0., 0.])),
+        ("reference", reals(&[3., 0., 0.])),
+    ]);
+    let next = object(vec![("positions", reals(&[2., 0., 0.]))]);
+    let rmsf = Rmsf::new();
+    let out = ok(rmsf.compute(&list(vec![first.clone(), next.clone()])));
+    assert_eq!(out.inner.rmsf[0], 0.);
+    assert!(message(rmsf.compute(&list(vec![next, first]))).contains("reference"));
+    let mapping = |index| {
+        object(vec![
+            ("residue_indices", naturals(&[index])),
+            ("masses", reals(&[1.])),
+            ("n_residues", JsValue::from(2)),
+        ])
+    };
+    assert_eq!(ok(out.residues(&mapping(1))), [-1., 0.]);
+    assert!(message(out.residues(&mapping(2))).contains("residue_indices"));
 }
 
 /// `EnergyDrift` folds one `{ time, energy }` record per sample: E = −100 +
