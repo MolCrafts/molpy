@@ -144,6 +144,10 @@ mod tests {
     use molrs::core::NodeId;
     use molrs::core::PortKind;
     use molrs::core::keys;
+    #[cfg(feature = "smiles")]
+    use molrs::op::vec3::{norm, sub};
+    #[cfg(all(feature = "smiles", feature = "rayon"))]
+    use rayon::prelude::*;
 
     /// `H–C–C–H` with a `$` port on each C–H valence and a `frag_id` on every
     /// atom: four atoms, three bonds, two ports, two distinct fragment labels
@@ -315,36 +319,34 @@ mod tests {
         use crate::conformer::distgeom::DgConstraints;
         use molrs::io::smiles::SmilesIr;
 
-        for smiles in ["c1ccccc1C(=O)OC", "CC(=O)Nc1ccccc1"] {
+        let cases = ["c1ccccc1C(=O)OC", "CC(=O)Nc1ccccc1"]
+            .into_iter()
+            .flat_map(|smiles| (0..5).map(move |seed| (smiles, seed)));
+        #[cfg(feature = "rayon")]
+        let cases = cases.par_bridge();
+        cases.for_each(|(smiles, seed)| {
             let mol = SmilesIr::parse(smiles)
                 .expect("valid SMILES")
                 .to_atomistic()
                 .expect("graph");
-            for seed in 0..5 {
-                let embedder = Conformer::new(true, 0, Some(seed), false, true, true);
-                let (out, _report) = embedder.generate(&mol).expect("embeds");
-                let c = DgConstraints::from_graph(&out).expect("constraints");
-                let p = coords(&out);
-                let dist = |i: usize, j: usize| {
-                    ((p[i][0] - p[j][0]).powi(2)
-                        + (p[i][1] - p[j][1]).powi(2)
-                        + (p[i][2] - p[j][2]).powi(2))
-                    .sqrt()
-                };
-                let pairs = c
-                    .bonds
-                    .iter()
-                    .map(|&[i, j]| (i, j))
-                    .chain(c.angles.iter().map(|a| (a.atoms[0], a.atoms[2])));
-                for (i, j) in pairs {
-                    let (d, lo, hi) = (dist(i, j), c.bounds.lower(i, j), c.bounds.upper(i, j));
-                    assert!(
-                        d > lo - 0.05 && d < hi + 0.05,
-                        "{smiles} seed {seed}: {i}-{j} at {d:.3} Å, bounds {lo:.3}..{hi:.3}"
-                    );
-                }
+            let embedder = Conformer::new(true, 0, Some(seed), false, true, true);
+            let (out, _) = embedder.generate(&mol).expect("embeds");
+            let c = DgConstraints::from_graph(&out).expect("constraints");
+            let p = coords(&out);
+            let pairs = c
+                .bonds
+                .iter()
+                .map(|&[i, j]| (i, j))
+                .chain(c.angles.iter().map(|a| (a.atoms[0], a.atoms[2])));
+            for (i, j) in pairs {
+                let d = norm(sub(p[i], p[j]));
+                let (lo, hi) = (c.bounds.lower(i, j), c.bounds.upper(i, j));
+                assert!(
+                    d > lo - 0.05 && d < hi + 0.05,
+                    "{smiles} seed {seed}: {i}-{j} at {d:.3} Å, bounds {lo:.3}..{hi:.3}"
+                );
             }
-        }
+        });
     }
 
     /// Unspecified tetrahedra in a cage cannot all have the same signed
@@ -353,30 +355,31 @@ mod tests {
     #[test]
     fn bridged_carbons_stay_separated_without_stereo_tags() {
         use molrs::io::smiles::SmilesIr;
-        for text in ["C1CC2CCC1C2", "C1C2CCC1CC2", "C12C3C4C1C5C2C3C45"] {
+
+        let cases = ["C1CC2CCC1C2", "C1C2CCC1CC2", "C12C3C4C1C5C2C3C45"]
+            .into_iter()
+            .flat_map(|text| [0, 140].into_iter().map(move |seed| (text, seed)));
+        #[cfg(feature = "rayon")]
+        let cases = cases.par_bridge();
+        cases.for_each(|(text, seed)| {
             let m = SmilesIr::parse(text).unwrap().to_atomistic().unwrap();
-            for seed in [0, 140] {
-                let (mol, _) = Conformer::new(true, 0, Some(seed), false, true, true)
-                    .generate(&m)
-                    .expect("a bridged hydrocarbon embeds");
-                let x = coords(&mol);
-                let bounds = super::distgeom::DgConstraints::from_graph(&mol)
-                    .unwrap()
-                    .bounds;
-                for i in 1..m.n_atoms() {
-                    for j in 0..i {
-                        let d = (0..3)
-                            .map(|k| (x[i][k] - x[j][k]).powi(2))
-                            .sum::<f64>()
-                            .sqrt();
-                        assert!(
-                            d > bounds.lower(i, j) * 0.8 && d < bounds.upper(i, j) * 1.2,
-                            "{text} seed {seed}: {i}-{j} distance {d}"
-                        );
-                    }
+            let (mol, _) = Conformer::new(true, 0, Some(seed), false, true, true)
+                .generate(&m)
+                .expect("a bridged hydrocarbon embeds");
+            let x = coords(&mol);
+            let bounds = super::distgeom::DgConstraints::from_graph(&mol)
+                .unwrap()
+                .bounds;
+            for i in 1..m.n_atoms() {
+                for j in 0..i {
+                    let d = norm(sub(x[i], x[j]));
+                    assert!(
+                        d > bounds.lower(i, j) * 0.8 && d < bounds.upper(i, j) * 1.2,
+                        "{text} seed {seed}: {i}-{j} distance {d}"
+                    );
                 }
             }
-        }
+        });
     }
 
     /// A PEO heptamer's 3D refinement can relieve its torsion strain by

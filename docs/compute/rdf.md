@@ -131,9 +131,9 @@ $$
 
 $n(R)$ is the average number of atoms within radius $R$. Evaluate it at the
 first minimum of $g(r)$ — the natural boundary of the first shell — and you get
-the coordination number. There is no `coordination` field on the result object;
-you build this integral yourself, and the recipe is
-[four lines, below](#computing-it).
+the coordination number. For a binned RDF starting at zero,
+[`result.coordination()`](#coordination-at-bin-edges) gives this number at
+each upper bin edge by summing the observed counts.
 
 <figure id="fig-rdf-coordination" class="molcrafts-figure" markdown>
 <div class="molcrafts-figure__body molcrafts-figure__body--chart">
@@ -242,34 +242,88 @@ print(np.allclose(averaged.rdf, result.rdf))   # -> True
 `finish()` does not consume the accumulator: read it mid-run to watch the
 curve converge, then keep pushing.
 
-The result object carries `bin_centers`, `bin_edges`, `rdf`, the cumulative
-pair count `n_r`, and the bookkeeping (`n_frames`, `n_points`, `volume`) needed
-to normalize anything yourself. For a 2-D system pass `dimensionality=2` to the
-constructor, so the shells are rings rather than spheres.
+The result gives the raw pair count in each bin as `n_r`, summed over all
+frames. A self-query counts each unordered pair once and excludes the particle
+itself. A cross-query counts each directed pair supplied by the search.
+Distinct particles can occupy the same position. Their separation is zero,
+so they contribute to the first bin when `r_min=0`. That bin has the full
+volume of a sphere with radius `bin_edges[1]`. For a two-dimensional system,
+pass `dimensionality=2` to use ring areas.
 
-### Coordination number, in four lines
+### Shared sites and directed pairs
 
-Nothing on the result gives you $n(R)$ directly, so build the integral
-$n(R) = 4\pi\rho\int_0^R r^2 g(r)\,\mathrm{d}r$ from the returned arrays. The
-density you need is already there, as `n_points / volume`:
+A cross-query performs no identity exclusion. Querying a set against itself
+includes each site paired with itself and both directions of each neighbouring
+pair. For the ordinary RDF of one set, use `query_self()` or a `NeighborList`.
+A positive `r_min` removes *all* zero separations, including distinct particles
+at the same position.
 
 ```python
-r, g = result.bin_centers, result.rdf
-rho = result.n_points / result.volume
-shell = 4 * np.pi * rho * r**2 * g
-n_of_r = np.cumsum(shell * (r[1] - r[0]))
-
-print(round(float(np.interp(4.5, r, n_of_r)), 1))   # -> 12.0
-print(round(float(np.interp(6.0, r, n_of_r)), 1))   # -> 18.0
-print(round(float(np.interp(7.0, r, n_of_r)), 1))   # -> 42.0
+sites = np.array([[0., 0., 0.], [1.25, 0., 0.]])
+cell = mp.core.Box(mp.core.Cell.lengths([8.] * 3))
+query = mp.core.NeighborQuery(cell, sites, 2.)
+cross = query.query(sites)
+for pairs, expected in [(cross, [2, 0, 2, 0]), (query.query_self(), [0, 0, 1, 0])]:
+    aggregate = mp.compute.Rdf(4, 2., 0.).accumulator()
+    aggregate.push(pairs)
+    np.testing.assert_array_equal(aggregate.finish().n_r, expected)
 ```
 
-Those are the FCC shells exactly: 12 nearest neighbours, then 6 more, then 24
-more — 12, 18, 42. Because the crystal's $g(r)$ is a set of isolated spikes,
-$n(R)$ is a staircase, and any $R$ in the flat region between two shells gives
-the same integer. Run the identical four lines on the argon liquid and you get
-the 12.2 quoted above; the only difference is that the liquid's steps are
-rounded, so *where* you evaluate matters.
+### A distribution for each pair of sites
+
+To see which sites contribute to a peak, use one `SiteRdf` stream per ordered
+pair of selections. Build the search on the reference selection and pass
+the query selection to `query()` each frame. The result axes are query site,
+reference site and radial bin. Indices are local to each selection. Here the
+only query site is also the second reference site, so their shared identity
+appears at `[0, 1, 0]`.
+
+```python
+by_site = mp.compute.SiteRdf(n_bins=4, r_max=2., r_min=0.).accumulator()
+by_site.push(query.query(sites[1:]))
+resolved = by_site.finish()
+assert resolved.n_r.shape == (1, 2, 4)
+assert resolved.n_r[0, 1, 0] == 1
+np.testing.assert_array_equal(resolved.cdf[0, 0], [0, 0, 1, 1])
+```
+
+Keep each selection in the same order across frames. The stream rejects size
+changes and half-shell tables, but cannot detect a permutation. For $F$ frames,
+`n_r[i, j, k]` is the total count $C_{ijk}$ in shell $k$.
+The inclusive cumulative mean `cdf[i, j, k]` is $\sum_{h=0}^k C_{ijh}/F$,
+starting at `r_min` and excluding the upper edge of bin $k$.
+For shell volume $S_k$, `rdf[i, j, k]` is
+$C_{ijk}\bar V/(F S_k)$ with $\bar V$ equal to `volume / n_frames`.
+Each frame contributes its box volume once. There is no doubling or division
+by selection sizes. Divide `resolved.rdf` by the mean volume for number density,
+or `resolved.n_r` by the frame count for mean counts per shell.
+
+The histogram and each result tensor are dense. Each uses eight bytes per
+query site, reference site and bin combination, even for pairs that never
+meet. Choose small selections when resolving many bins.
+
+### Coordination at bin edges
+
+`result.coordination()` sums `n_r` through each bin and divides by the total
+number of query particles across frames. For self-queries it doubles the
+counts first because each pair contributes a neighbour to both particles.
+The method requires `r_min=0` so that the innermost counts are available.
+Using the counts avoids the error of approximating shell volumes at bin
+centres, which is largest in relative terms in the first bin.
+
+Each value counts neighbours strictly closer than the corresponding upper
+edge. For this crystal the three radii below coincide with bin edges.
+
+```python
+upper = result.bin_edges[1:]
+n_of_r = result.coordination()
+for radius in (4.5, 6.0, 7.0):
+    print(n_of_r[np.searchsorted(upper, radius)])   # 12.0, 18.0, 42.0
+```
+
+The first FCC shell contains 12 neighbours, the next adds 6 and the third
+adds 24. Between shells the count stays constant. The liquid's steps are
+rounded, so the choice of radius matters.
 
 The argon curve in Figure 1 is the same calculation on a longer trajectory:
 
@@ -280,6 +334,22 @@ from docs_series.structure import radial_distribution
 
 radial_distribution(argon_trajectory())
 ```
+
+## Correlating values on neighbouring particles
+
+If each particle carries a value such as a charge, you can ask how the
+product of two values varies with separation. For each radial bin,
+`mp.compute.CorrelationFunction` averages $A_i B_j$ over the directed pairs
+in that bin. The result gives the number of products in `bin_counts` and
+their mean in `correlation`. Empty bins have a mean of zero.
+
+A [self-query](neighborlist.md) excludes each particle itself and contributes
+both $A_i B_j$ and $A_j B_i$ for each pair of distinct particles. For example,
+two particles at the same position with $A=(2,1)$ and $B=(4,4)$ give two
+products in the first bin when `r_min=0`. Their mean is $(8+4)/2=6$.
+A cross-query contributes each supplied pair once, even when the query and
+reference indices match. A positive `r_min` excludes zero separation in both
+cases.
 
 ## When the curve looks wrong
 

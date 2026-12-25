@@ -238,6 +238,7 @@ impl PyInputSpec {
         match self.inner.kind {
             InputKind::Positions => "positions",
             InputKind::Vectors => "vectors",
+            InputKind::Frame => "frame",
             InputKind::Trajectory => "trajectory",
             InputKind::Series => "series",
             InputKind::Scalars => "scalars",
@@ -245,6 +246,7 @@ impl PyInputSpec {
             InputKind::Index => "index",
             InputKind::Count => "count",
             InputKind::Indices => "indices",
+            InputKind::Strings => "strings",
             InputKind::IndexPairs => "index_pairs",
             InputKind::IndexLists => "index_lists",
             InputKind::Tuples => "tuples",

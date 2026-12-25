@@ -15,6 +15,7 @@
 //! | `IndexLists` | an array of `Uint32Array` or `number[]`, one per list |
 //! | `Mask` | `Uint8Array` or `boolean[]` |
 //! | `Positions`, `Vectors`, `Quaternions`, `Series` | a shaped array (below) |
+//! | `Frame` | a topology `Frame` handle |
 //! | `Trajectory`, `Field` | a shaped array of rank 3 |
 //! | `Images` | `Int32Array` or `number[]`, flat, the shape of the positions |
 //! | `SimBox` / `Boxes` | a `Box` / an array of `Box` |
@@ -118,6 +119,11 @@ fn reals(value: &JsValue) -> Option<Vec<F>> {
         .then(|| Float64Array::new(value).to_vec())
 }
 
+/// A JavaScript number that fits an unsigned wasm32 index without rounding.
+pub(super) fn natural(x: F) -> Option<u32> {
+    (x.fract() == 0.0 && (0.0..=F::from(u32::MAX)).contains(&x)).then_some(x as u32)
+}
+
 /// `value` read as non-negative integers that fit `u32`.
 fn naturals(value: &JsValue) -> Option<Vec<u32>> {
     if let Some(typed) = value.dyn_ref::<Uint32Array>() {
@@ -128,10 +134,7 @@ fn naturals(value: &JsValue) -> Option<Vec<u32>> {
     }
     Array::from(value)
         .iter()
-        .map(|item| {
-            let x = item.as_f64()?;
-            (x.fract() == 0.0 && (0.0..=F::from(u32::MAX)).contains(&x)).then_some(x as u32)
-        })
+        .map(|item| item.as_f64().and_then(natural))
         .collect()
 }
 
@@ -256,7 +259,7 @@ impl<'a> Fields<'a> {
     fn natural_of(&self, key: &str, value: &JsValue) -> Result<usize, ComputeError> {
         value
             .as_f64()
-            .filter(|x| x.fract() == 0.0 && *x >= 0.0 && *x <= F::from(u32::MAX))
+            .and_then(natural)
             .map(|x| x as usize)
             .ok_or_else(|| self.fail(key, "a non-negative integer", value))
     }
@@ -301,13 +304,32 @@ impl<'a> Fields<'a> {
         naturals(&value).ok_or_else(|| self.fail(key, expected, &value))
     }
 
+    /// A list of exact labels, without JavaScript string coercion.
+    pub(crate) fn strings(&self, key: &str) -> Result<Vec<String>, ComputeError> {
+        let expected = "an array of strings";
+        let value = self.require(key, expected)?;
+        if !Array::is_array(&value) {
+            return Err(self.fail(key, expected, &value));
+        }
+        Array::from(&value)
+            .iter()
+            .map(|v| v.as_string().ok_or_else(|| self.fail(key, "a string", &v)))
+            .collect()
+    }
+
+    /// An optional list of non-negative indices.
+    pub(crate) fn opt_indices(&self, key: &str) -> Result<Option<Vec<usize>>, ComputeError> {
+        self.optional(key, |value| {
+            naturals(value)
+                .map(|indices| indices.into_iter().map(|i| i as usize).collect())
+                .ok_or_else(|| self.fail(key, "a Uint32Array", value))
+        })
+    }
+
     /// A flat list of indices (`Indices`), as `usize`.
     pub(crate) fn indices(&self, key: &str) -> Result<Vec<usize>, ComputeError> {
-        Ok(self
-            .naturals(key)?
-            .into_iter()
-            .map(|i| i as usize)
-            .collect())
+        self.opt_indices(key)?
+            .ok_or_else(|| self.fail(key, "a Uint32Array", &JsValue::UNDEFINED))
     }
 
     /// A flat list of `(i, j)` pairs (`IndexPairs`).
@@ -400,22 +422,28 @@ impl<'a> Fields<'a> {
             .collect()
     }
 
+    /// An optional per-item flag mask.
+    pub(crate) fn opt_mask(&self, key: &str) -> Result<Option<Vec<bool>>, ComputeError> {
+        self.optional(key, |value| {
+            let expected = "a Uint8Array or boolean[]";
+            if let Some(bytes) = value.dyn_ref::<js_sys::Uint8Array>() {
+                return Ok(bytes.to_vec().into_iter().map(|b| b != 0).collect());
+            }
+            if !Array::is_array(value) {
+                return Err(self.fail(key, expected, value));
+            }
+            Array::from(value)
+                .iter()
+                .map(|flag| flag.as_bool())
+                .collect::<Option<_>>()
+                .ok_or_else(|| self.fail(key, expected, value))
+        })
+    }
+
     /// A per-item flag mask (`Mask`).
-    #[cfg(feature = "voronoi")]
     pub(crate) fn mask(&self, key: &str) -> Result<Vec<bool>, ComputeError> {
-        let expected = "a Uint8Array or boolean[]";
-        let value = self.require(key, expected)?;
-        if let Some(bytes) = value.dyn_ref::<js_sys::Uint8Array>() {
-            return Ok(bytes.to_vec().into_iter().map(|b| b != 0).collect());
-        }
-        if !Array::is_array(&value) {
-            return Err(self.fail(key, expected, &value));
-        }
-        Array::from(&value)
-            .iter()
-            .map(|flag| flag.as_bool())
-            .collect::<Option<_>>()
-            .ok_or_else(|| self.fail(key, expected, &value))
+        self.opt_mask(key)?
+            .ok_or_else(|| self.fail(key, "a Uint8Array or boolean[]", &JsValue::UNDEFINED))
     }
 
     /// A rank-2 real array; with `cols`, a flat array is read as rows of

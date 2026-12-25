@@ -8,16 +8,16 @@ use molrs::compute::{
     AngularSeparationGlobal, AngularSeparationGlobalInput, AngularSeparationGlobalResult,
     AngularSeparationNeighbor, AngularSeparationNeighborInput, AngularSeparationNeighborResult,
     BondOrientationalOrder, BondOrientationalOrderInput, BondOrientationalOrderResult, Compute,
-    EnvironmentMatch, EnvironmentMatchInput, EnvironmentMatchResult, FeatureMatrix,
-    LocalBondProjection, LocalBondProjectionInput, LocalBondProjectionResult, LocalDescriptors,
-    LocalDescriptorsInput, LocalDescriptorsResult,
+    EnvironmentMatch, EnvironmentMatchInput, EnvironmentMatchResult, LocalBondProjection,
+    LocalBondProjectionInput, LocalBondProjectionResult, LocalDescriptors, LocalDescriptorsInput,
+    LocalDescriptorsResult,
 };
-use ndarray::Array2;
+use numpy::PyArray2;
 use pyo3::prelude::*;
 use pyo3::types::PyComplex;
 
 use super::error::Result;
-use super::output::{ToPy, py_result};
+use super::output::py_result;
 use super::spec::described;
 use crate::core::neighborlist::PyNeighbors;
 
@@ -37,16 +37,16 @@ py_result! {
 
 #[pymethods]
 impl PyLocalDescriptorsResult {
-    /// The ``(n_bonds, 2 * n_sphs)`` feature matrix (real and imaginary parts
-    /// interleaved), one row per bond.
+    /// Read-only view of the ``(n_bonds, 2 * n_sphs)`` feature matrix, one row
+    /// per bond with real and imaginary parts interleaved.
     #[getter]
-    fn features<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let features = &self.inner;
-        let mut matrix = Array2::zeros((features.n_rows(), features.n_cols()));
-        for (row, mut out) in matrix.rows_mut().into_iter().enumerate() {
-            out.assign(&features.row(row));
-        }
-        matrix.to_py(py)
+    fn features(slf: Bound<'_, Self>) -> PyResult<Bound<'_, PyArray2<f64>>> {
+        // SAFETY: NumPy retains the frozen result as its base. Its owned matrix
+        // never moves or resizes, and Python gets no writable access.
+        let matrix = slf.get().inner.features();
+        let view = unsafe { PyArray2::borrow_from_array(matrix, slf.clone().into_any()) };
+        view.call_method1("setflags", (false,))?;
+        Ok(view)
     }
 
     /// The descriptor of bond ``pair`` at ``(l, m)``, or ``None`` out of range.
@@ -64,18 +64,19 @@ impl PyLocalDescriptorsResult {
 }
 
 py_result! {
-    /// The bond-orientation histogram on the sphere
-    /// (``molrs::compute::BondOrientationalOrderResult``).
+    /// Bond counts and density (``bond_order``, bonds per steradian) on a
+    /// ``(polar theta, azimuth phi)`` grid (``molrs::compute::BondOrientationalOrderResult``).
     PyBondOrientationalOrderResult(BondOrientationalOrderResult) as "BondOrientationalOrderResult" {
         bond_order, raw_counts, theta_edges, phi_edges
     }
 }
 
 py_result! {
-    /// Bond projections onto the given axes
-    /// (``molrs::compute::LocalBondProjectionResult``).
+    /// Both arrays have shape ``(n_pairs, n_axes)`` in neighbor table order.
+    /// ``projections`` holds signed dot products. ``normed_projections`` divides
+    /// them by bond length and contains NaN for zero-length bonds.
     PyLocalBondProjectionResult(LocalBondProjectionResult) as "LocalBondProjectionResult" {
-        projections
+        projections, normed_projections
     }
 }
 
@@ -134,7 +135,7 @@ described!(PyBondOrientationalOrder, BondOrientationalOrder);
 /// Spherical-harmonic descriptors of every bond up to ``l_max``
 /// (``molrs::compute::LocalDescriptors``).
 ///
-/// ``compute(neighbors=)``.
+/// ``compute(neighbors=, orientations=None)``.
 #[pyclass(module = "molpy.compute", name = "LocalDescriptors", frozen)]
 pub(crate) struct PyLocalDescriptors {
     inner: LocalDescriptors,
@@ -143,21 +144,29 @@ pub(crate) struct PyLocalDescriptors {
 #[pymethods]
 impl PyLocalDescriptors {
     #[new]
-    fn new(l_max: u32) -> Self {
-        Self {
-            inner: LocalDescriptors::new(l_max),
+    #[pyo3(signature = (l_max, *, mode = None, max_num_neighbors = None))]
+    fn new(l_max: u32, mode: Option<&str>, max_num_neighbors: Option<usize>) -> Result<Self> {
+        let mut inner = LocalDescriptors::new(l_max);
+        if let Some(mode) = mode {
+            inner = inner.with_mode(mode.parse()?);
         }
+        if let Some(k) = max_num_neighbors {
+            inner = inner.with_max_num_neighbors(k);
+        }
+        Ok(Self { inner })
     }
 
-    #[pyo3(signature = (*, neighbors))]
+    #[pyo3(signature = (*, neighbors, orientations = None))]
     fn compute(
         &self,
         py: Python<'_>,
         neighbors: PyRef<'_, PyNeighbors>,
+        orientations: Option<ArrayArg2<'_, f64>>,
     ) -> Result<PyLocalDescriptorsResult> {
         let out = {
             let input = LocalDescriptorsInput {
                 neighbors: &neighbors.inner,
+                orientations: orientations.as_ref().map(|q| q.as_array()),
             };
             py.detach(|| self.inner.compute(input))
         }?;
@@ -167,8 +176,9 @@ impl PyLocalDescriptors {
 
 described!(PyLocalDescriptors, LocalDescriptors);
 
-/// Projections of each bond onto ``(M, 3)`` axes, in the particle frame when
-/// ``(N, 4)`` orientations are given (``molrs::compute::LocalBondProjection``).
+/// Project directed bonds onto finite nonzero ``(M, 3)`` axes at their supplied scale.
+/// Optional ``(n_points, 4)`` quaternions ``(w, x, y, z)`` express each bond
+/// ``(i, j)`` in point ``j``'s frame. Omit them for lab coordinates.
 ///
 /// ``compute(neighbors=, proj_vectors=, orientations=None)``.
 #[pyclass(module = "molpy.compute", name = "LocalBondProjection", frozen)]
@@ -207,16 +217,14 @@ impl PyLocalBondProjection {
 
 described!(PyLocalBondProjection, LocalBondProjection);
 
-/// Cluster particles whose neighbour environments match within
-/// ``rmsd_threshold`` (``molrs::compute::EnvironmentMatch``).
+/// Cluster nonempty environments by one-to-one bond vector matches.
 ///
-/// Parameters
-/// ----------
-/// rmsd_threshold : float
-/// registration : bool, optional
-/// max_neighbors_for_registration : int, optional
+/// Args:
+///     threshold: Every paired vector distance must be strictly below this value (Å).
+///     registration: Fit a proper rotation about the origin per assignment (default False).
+///     max_neighbors_for_registration: Refuse larger registered environments (default 8).
 ///
-/// ``compute(neighbors=)`` returns an ``EnvironmentMatchResult`` (a partition).
+/// ``compute(neighbors=)`` returns the connected components as an ``EnvironmentMatchResult``.
 #[pyclass(module = "molpy.compute", name = "EnvironmentMatch", frozen)]
 pub(crate) struct PyEnvironmentMatch {
     inner: EnvironmentMatch,
@@ -225,13 +233,13 @@ pub(crate) struct PyEnvironmentMatch {
 #[pymethods]
 impl PyEnvironmentMatch {
     #[new]
-    #[pyo3(signature = (rmsd_threshold, *, registration = None, max_neighbors_for_registration = None))]
+    #[pyo3(signature = (threshold, *, registration = None, max_neighbors_for_registration = None))]
     fn new(
-        rmsd_threshold: f64,
+        threshold: f64,
         registration: Option<bool>,
         max_neighbors_for_registration: Option<usize>,
     ) -> Result<Self> {
-        let mut inner = EnvironmentMatch::new(rmsd_threshold)?;
+        let mut inner = EnvironmentMatch::new(threshold)?;
         if let Some(registration) = registration {
             inner = inner.with_registration(registration);
         }

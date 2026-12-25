@@ -8,7 +8,7 @@ use ndarray::ArrayView2;
 use crate::compute::ComputeError;
 
 /// [`ComputeError::NonFinite`] at the first NaN / ±∞.
-pub(super) fn require_finite<'a>(
+pub(crate) fn require_finite<'a>(
     values: impl IntoIterator<Item = &'a F>,
     where_: &'static str,
 ) -> Result<(), ComputeError> {

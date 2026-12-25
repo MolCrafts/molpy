@@ -264,3 +264,55 @@ neighbour search with a smaller cutoff than $r_1$.
 - [VACF](vacf.md) — the cage, seen in the velocity correlation
 - [Onsager](onsager.md) — whether pairing shows up in transport
 - [API reference](../api/compute.md)
+
+## Residue contact distances
+
+Before choosing a cutoff for contact survival, you can inspect how close
+two residues get in each frame. `ResidueContacts` reports distances in Å.
+It groups topology atoms by `(chain, res_id, icode)` in order of first
+appearance. The pair below requests the second residue followed by the
+first, using zero-based indices even though the residue IDs are 7 and 12.
+
+```python
+import molpy as mp
+import numpy as np
+
+topology = mp.Frame({
+    "atoms": {
+        "res_id": np.array([7, 7, 12], dtype=np.uint64),
+        "element": np.array(["C", "H", "C"]),
+    }
+})
+positions = np.array([[[0., 0., 0.], [1., 0., 0.], [4., 0., 0.]]])
+contacts = mp.compute.ResidueContacts().compute(
+    topology=topology, positions=positions, residue_pairs=[[1, 0]]
+)
+assert contacts.distances[0, 0] == 4.0
+assert contacts.selected.tolist() == [True, False, True]
+```
+
+Each column of `distances` corresponds to a row of `residue_pairs` in the
+result. Explicit pairs preserve direction and duplicates across chains.
+Without explicit pairs the candidates are same-chain pairs with $j \ge i+3$,
+in ascending index order. Both residues must have a CA atom (case-insensitive
+`name`) unless you set `ignore_nonprotein=False`. An empty candidate list
+raises an error. Supply `boxes` with one box per frame to measure minimum
+images. Omitting it gives free boundaries even if the topology has a box.
+
+The default `closest-heavy` excludes hydrogen by `element`. Use `closest` for
+all atoms or `ca` for a unique CA at each end. A missing CA drops that pair
+in the latter scheme and sets its flag in `retained` to false. Multiple CAs
+raise an error when both ends have a CA. The `selected` mask tracks atom
+membership across the whole topology.
+
+For `sidechain` and `sidechain-heavy`, pass `protein` with one Boolean per
+residue to identify proteins, including modified residues. These schemes
+exclude the exact names C, CA, N, O, HA and H. The heavy variant also
+excludes elemental hydrogen except when `res_name` is GLY, so HA2 and HA3
+can participate. An empty atom product has no minimum and raises an error.
+
+The hard minimum uses the shortest selected distance. A positive
+`soft_min_beta` requests $\beta / \log\sum_k \exp(\beta/d_k)$ over all
+selected atom pairs without normalization. Both $d_k$ and $\beta$ use Å,
+so 20 nm corresponds to 200 Å. A zero distance gives zero by continuity.
+A singleton pair, including every retained CA pair, keeps its distance.

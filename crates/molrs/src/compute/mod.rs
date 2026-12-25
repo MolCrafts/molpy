@@ -53,9 +53,9 @@
 //! # Ok::<(), molrs::compute::ComputeError>(())
 //! ```
 //!
-//! # Compute reads no frames
+//! # Trajectory inputs
 //!
-//! No type here takes a `Frame`, and no type here names a field. Reading the
+//! ResidueContacts takes a topology `Frame` for atom metadata. Reading the
 //! velocity column, the masses or the quaternions out of a frame is the
 //! caller's step, through the `Frame`/`Block` API; the analysis receives the
 //! arrays. So one kernel serves a trajectory file, an in-memory MD run and a
@@ -241,7 +241,7 @@
 //! |---|---|---|
 //! | `disp` — bond *directions* | [`Steinhardt`], [`Hexatic`], [`Pmft`], [`BondOrientationalOrder`], [`LocalDescriptors`], [`LocalBondProjection`], [`EnvironmentMatch`] | `NeighborColumns::DISP` or `FULL` |
 //! | `dist_sq` — distances | [`Rdf`], [`CorrelationFunction`], [`LocalDensity`], [`PairPresence`] (each takes any `PairSource`); [`HBonds`] | `NeighborColumns::DIST_SQ` or `FULL` |
-//! | indices only — connectivity | [`Cluster`], [`AngularSeparationNeighbor`], and the pairs of a [`QlmTable`] in [`SolidLiquid`] and [`ContinuousCoordination`] | any policy, `INDICES_ONLY` included |
+//! | indices only — connectivity | [`Cluster`], [`AngularSeparationNeighbor`], and the pairs of a [`QlmTable`] in [`SolidLiquid`] | any policy, `INDICES_ONLY` included |
 //!
 //! `FULL` means *every column is present*. It never means a bidirectional pair
 //! list — pair direction is an independent property, recorded by the table's
@@ -339,12 +339,13 @@
 //! | `dielectric` | [`DipoleMoment`], [`StaticDielectric`], [`EwaldBoundary`] |
 //! | `kinetic` | [`KineticEnergy`] (and its temperature) of one state |
 //! | `rdf` | [`Rdf`], the pair distribution g(r), and its [`RdfAccumulator`] |
-//! | `density` | [`CorrelationFunction`], [`LocalDensity`], [`GaussianDensity`], [`SphereVoxelization`], [`SpatialDistribution`] |
+//! | `density` | [`CorrelationFunction`], [`LabDensity`], [`LocalDensity`], [`GaussianDensity`], [`SphereVoxelization`], [`SpatialDistribution`] |
 //! | `distribution` | [`DistributionFunction`] and [`CombinedDistribution`] of distances, angles and dihedrals |
 //! | `diffraction` | [`StaticStructureFactorDebye`], [`StaticStructureFactorDirect`], [`DiffractionPattern`] |
 //! | `dynamics` | [`VanHove`] G(r, t), [`PairPresence`] and its [`Presence`] series |
 //! | `hbond` | [`HBonds`]: detection, presence series and network components |
-//! | `order` | the one bond-harmonic average ([`QlmTable`]) behind [`Steinhardt`], [`Hexatic`], [`SolidLiquid`], [`ContinuousCoordination`]; [`Nematic`], [`Cubatic`] |
+//! | `helix` | [`HelixGeometry`]: local windows and fitted axes of alpha-carbon segments |
+//! | `order` | the one bond-harmonic average ([`QlmTable`]) behind [`Steinhardt`], [`Hexatic`], [`SolidLiquid`]; Voronoi-based [`ContinuousCoordination`]; [`Nematic`], [`Cubatic`] |
 //! | `environment` | [`BondOrientationalOrder`], [`LocalDescriptors`], [`LocalBondProjection`], [`EnvironmentMatch`], angular separation |
 //! | `pmft` | one [`Pmft`] over a [`PairCoordinate`] ([`R12`], [`Xy`], [`Xyt`], [`Xyz`]) |
 //! | `cluster` | [`Cluster`]: connected components of a neighbour table, optionally merged by a partition |
@@ -352,8 +353,9 @@
 //! | `decomposition` | [`Pca`] of any [`FeatureMatrix`] |
 //! | `kmeans` | [`Kmeans`] over any [`FeatureMatrix`] |
 //! | `voronoi` | `RadicalVoronoi`, `VoronoiDomainAnalysis`, `VoronoiVoidAnalysis`, `VoronoiIntegration`, `FiniteFieldPolarizability` (feature `voronoi`) |
-//! | `porosity` | [`FreeVolume`], [`PoreSizeDistribution`] |
+//! | `porosity` | [`FreeVolume`], [`PoreSizeDistribution`], [`Sasa`] |
 
+mod bat;
 mod binning;
 mod cluster;
 mod contacts;
@@ -371,6 +373,8 @@ mod fitting;
 pub(crate) mod fixtures;
 mod grid;
 mod hbond;
+mod helix;
+mod image;
 mod kinetic;
 mod kmeans;
 mod named_enum;
@@ -378,7 +382,9 @@ mod order;
 mod percolation;
 mod piercing;
 mod pmft;
+mod polymer;
 mod porosity;
+mod protein_torsions;
 mod rdf;
 pub(crate) mod require;
 mod shape;
@@ -387,19 +393,31 @@ mod spectroscopy;
 mod time_series;
 #[cfg(feature = "voronoi")]
 mod voronoi;
+mod voronoi_cells;
 
 // Re-exports
+pub use bat::{
+    Bat, BatCartesian, BatCartesianInput, BatCartesianResult, BatInput, BatOrder, BatOrderInput,
+    BatOrderResult, BatResult,
+};
 pub use binning::{Axis, Histogram, UpperEdge};
 pub use cluster::{Cluster, ClusterInput, ClusterResult};
-pub use contacts::{CloseContacts, CloseContactsInput, CloseContactsResult};
+pub use contacts::{
+    CloseContacts, CloseContactsInput, CloseContactsResult, ResidueContactScheme, ResidueContacts,
+    ResidueContactsInput, ResidueContactsResult,
+};
 pub use contract::{Accumulate, Batch, Compute, FeatureMatrix, Partition, Stream, Verdict};
 pub use decomposition::{Pca, PcaInput, PcaResult};
 pub use density::{
     CorrelationFunction, CorrelationFunctionInput, CorrelationFunctionResult, GaussianDensity,
-    GaussianDensityInput, GaussianDensityResult, LocalDensity, LocalDensityInput,
-    LocalDensityResult, MassDensity, MassDensityInput, MassDensityResult, SpatialDistribution,
-    SpatialDistributionAccumulator, SpatialDistributionFrame, SpatialDistributionResult,
-    SphereVoxelization, SphereVoxelizationInput, SphereVoxelizationResult,
+    GaussianDensityInput, GaussianDensityResult, LabDensity, LabDensityAccumulator,
+    LabDensityResult, LocalDensity, LocalDensityInput, LocalDensityResult, MassDensity,
+    MassDensityInput, MassDensityResult, SpatialDistribution, SpatialDistributionAccumulator,
+    SpatialDistributionFrame, SpatialDistributionResult, SphereVoxelization,
+    SphereVoxelizationInput, SphereVoxelizationResult,
+};
+pub use density::{
+    LinearDensity, LinearDensityAccumulator, LinearDensityFrame, LinearDensityResult,
 };
 pub use dielectric::{
     DipoleMoment, DipoleMomentInput, DipoleMomentResult, EwaldBoundary, StaticDielectric,
@@ -428,8 +446,8 @@ pub use environment::{
     AngularSeparationNeighbor, AngularSeparationNeighborInput, AngularSeparationNeighborResult,
     BondOrientationalOrder, BondOrientationalOrderInput, BondOrientationalOrderResult,
     EnvironmentMatch, EnvironmentMatchInput, EnvironmentMatchResult, LocalBondProjection,
-    LocalBondProjectionInput, LocalBondProjectionResult, LocalDescriptors, LocalDescriptorsInput,
-    LocalDescriptorsResult,
+    LocalBondProjectionInput, LocalBondProjectionResult, LocalDescriptorMode, LocalDescriptors,
+    LocalDescriptorsInput, LocalDescriptorsResult,
 };
 pub use error::ComputeError;
 pub use fitting::{
@@ -438,22 +456,32 @@ pub use fitting::{
 };
 pub use grid::{Gaussian, Indicator, RegularGrid, SpreadKernel, StencilReach};
 pub use hbond::{HBond, HBondCriterion, HBondDistanceKind, HBonds, HBondsInput, HBondsResult};
+pub use helix::{HelixGeometry, HelixGeometryInput, HelixGeometryResult};
 pub use kinetic::{KineticEnergy, KineticEnergyInput, KineticEnergyResult};
 pub use kmeans::{Kmeans, KmeansInput, KmeansResult};
 pub use order::{
-    ContinuousCoordination, ContinuousCoordinationInput, ContinuousCoordinationResult, Cubatic,
-    CubaticInput, CubaticResult, Hexatic, HexaticInput, HexaticResult, Nematic, NematicInput,
-    NematicResult, QlmTable, SolidLiquid, SolidLiquidInput, SolidLiquidResult, Steinhardt,
-    SteinhardtInput, SteinhardtResult,
+    ContinuousCoordination, ContinuousCoordinationInput, ContinuousCoordinationResult,
+};
+pub use order::{
+    Cubatic, CubaticInput, CubaticResult, Hexatic, HexaticInput, HexaticResult, Nematic,
+    NematicInput, NematicResult, QlmTable, SolidLiquid, SolidLiquidInput, SolidLiquidResult,
+    Steinhardt, SteinhardtInput, SteinhardtResult,
 };
 pub use percolation::{Percolation, PercolationInput, PercolationResult};
 pub use piercing::{RingPiercing, RingPiercingInput, RingPiercingResult};
 pub use pmft::{PairCoordinate, Pmft, PmftInput, PmftResult, R12, Xy, Xyt, Xyz};
+pub use polymer::{
+    PersistenceLength, PersistenceLengthAccumulator, PersistenceLengthFrame,
+    PersistenceLengthResult,
+};
 pub use porosity::{
     FreeVolume, FreeVolumeInput, FreeVolumeResult, PoreSizeDistribution, PoreSizeDistributionInput,
-    PoreSizeDistributionResult,
+    PoreSizeDistributionResult, Sasa, SasaInput, SasaResult,
 };
-pub use rdf::{Rdf, RdfAccumulator, RdfResult};
+pub use protein_torsions::{
+    ProteinTorsion, ProteinTorsions, ProteinTorsionsInput, ProteinTorsionsResult,
+};
+pub use rdf::{Rdf, RdfAccumulator, RdfResult, SiteRdf, SiteRdfAccumulator, SiteRdfResult};
 /// Crate-internal: the input guards every neighbor-consuming kernel calls
 /// before it reads `disp` (Å) or `dist_sq` (Å²), or before it updates both
 /// endpoints of a row and so depends on the table being half-shell.
@@ -499,13 +527,17 @@ pub use time_series::{
     TimeCorrelation, TorsionStates, TorsionStatesInput, TorsionStatesResult, Ttcf, TtcfInput,
     Unwrap, UnwrapAccumulator, UnwrapInput, Vacf, Window,
 };
+pub use time_series::{ElapsedMsd, ElapsedMsdAccumulator, ElapsedMsdFrame, ElapsedMsdResult};
+pub use time_series::{Rmsd, RmsdInput, RmsdResult};
+pub use time_series::{Rmsf, RmsfAccumulator, RmsfFrame, RmsfResult};
 #[cfg(feature = "voronoi")]
 pub use voronoi::{
     FiniteFieldPolarizability, FiniteFieldPolarizabilityInput, LengthUnit, MolecularMoments,
-    RadicalVoronoi, RadicalVoronoiInput, VORONOI_BOUNDARY, VoronoiCells, VoronoiDomainAnalysis,
-    VoronoiDomainInput, VoronoiDomainResult, VoronoiFace, VoronoiIntegration,
-    VoronoiIntegrationInput, VoronoiVoidAnalysis, VoronoiVoidInput, VoronoiVoidResult,
+    RadicalVoronoi, RadicalVoronoiInput, VoronoiDomainAnalysis, VoronoiDomainInput,
+    VoronoiDomainResult, VoronoiIntegration, VoronoiIntegrationInput, VoronoiVoidAnalysis,
+    VoronoiVoidInput, VoronoiVoidResult,
 };
+pub use voronoi_cells::{VORONOI_BOUNDARY, VoronoiCells, VoronoiFace};
 
 // ---------------------------------------------------------------------------
 // Tests — spec neighborlist-03-compute, task 1: the column requirement helpers

@@ -399,6 +399,7 @@ mod tests {
             .with_wl(true)
             .compute(SteinhardtInput {
                 neighbors: &neighbors,
+                weights: None,
             })
             .unwrap();
         let projection = Pca::new(3)

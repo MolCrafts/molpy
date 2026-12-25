@@ -39,6 +39,7 @@
 //! console.log(gr.toJSON().rdf.data);
 //! ```
 
+mod bat;
 mod config;
 mod dielectric;
 mod distribution;
@@ -47,20 +48,30 @@ mod environment;
 mod fitting;
 mod groups;
 mod handle;
+mod helix;
+mod linear_density;
 mod order;
 mod pmft;
+mod polymer;
 mod porosity;
+mod protein_torsions;
+mod residue_contacts;
+mod rmsd;
+mod rmsf;
+mod sasa;
 mod spectroscopy;
 mod structure;
 mod time_series;
 mod upstream;
 #[cfg(feature = "voronoi")]
 mod voronoi;
+mod voronoi_cells;
 mod wire;
 
 #[cfg(test)]
 mod tests;
 
+pub use bat::*;
 pub use config::{Axis, RegularGrid};
 pub use dielectric::*;
 pub use distribution::*;
@@ -68,14 +79,23 @@ pub use dynamics::*;
 pub use environment::*;
 pub use fitting::*;
 pub use groups::*;
+pub use helix::*;
+pub use linear_density::*;
 pub use order::*;
 pub use pmft::*;
+pub use polymer::*;
 pub use porosity::*;
+pub use protein_torsions::*;
+pub use residue_contacts::*;
+pub use rmsd::*;
+pub use rmsf::*;
+pub use sasa::*;
 pub use spectroscopy::*;
 pub use structure::*;
 pub use time_series::*;
 #[cfg(feature = "voronoi")]
 pub use voronoi::*;
+pub use voronoi_cells::VoronoiCells;
 
 use molrs::compute as mc;
 use wasm_bindgen::prelude::*;

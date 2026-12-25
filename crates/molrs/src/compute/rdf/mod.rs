@@ -2,13 +2,31 @@
 
 mod accumulator;
 mod result;
+mod site;
 
 pub use accumulator::RdfAccumulator;
 pub use result::RdfResult;
+pub use site::{SiteRdf, SiteRdfAccumulator, SiteRdfResult};
 
 use molrs::op::F;
 
 use crate::compute::{Axis, ComputeError, Stream};
+
+fn frame_volume(source: &dyn molrs::core::PairSource) -> Result<F, ComputeError> {
+    let simbox = source.simbox().ok_or_else(|| ComputeError::BadShape {
+        expected: "a pair source searched in a SimBox (its volume normalizes g(r))".into(),
+        got: "a source with no box — attach one with Neighbors::with_simbox".into(),
+    })?;
+    let volume = simbox.volume();
+    if !(volume.is_finite() && volume > 0.0) {
+        return Err(ComputeError::OutOfRange {
+            field: "Rdf::volume",
+            value: volume.to_string(),
+        });
+    }
+    crate::compute::require_dist_sq(source)?;
+    Ok(volume)
+}
 
 /// Radial distribution function g(r).
 ///
@@ -18,14 +36,17 @@ use crate::compute::{Axis, ComputeError, Stream};
 /// [`Neighbors`](molrs::core::Neighbors) table (self- or cross-query) or a
 /// built [`NeighborList`](molrs::core::NeighborList), which streams its pairs
 /// out of the cell list without materializing them (the bounded-memory path
-/// for large `N`). Each source carries the box it was searched in; its volume
-/// normalizes the frame, and a source with no box is an error — the compute
+/// for large `N`). Each source carries its search box. The mean volume
+/// normalizes the histogram, and a source with no box is an error — the compute
 /// never invents one.
 ///
 /// Whether the histogram is doubled (a half-shell self-query) or not (a
 /// directed cross-query) is read from the source's
 /// [`QueryMode`](molrs::core::QueryMode); see [`RdfResult`]. Every frame must
-/// have the same pairing.
+/// have the same pairing. A cross-query keeps shared identities, even when
+/// querying a set against itself. Use `query_self()` or a `NeighborList` to
+/// exclude identities. A positive `r_min` excludes all zero separations,
+/// including those of distinct coincident particles.
 ///
 /// `Rdf` is a [`Stream`] only: [`accumulator`](Stream::accumulator) hands
 /// out an [`RdfAccumulator`]; push one pair source per frame and
@@ -146,11 +167,12 @@ mod tests {
     use crate::compute::fixtures::{random_points, self_neighbors};
     use crate::core::Cell;
     use molrs::core::{
-        NeighborColumns, NeighborList, NeighborPair, Neighbors, PairSource, QueryMode, SimBox,
+        NeighborColumns, NeighborList, NeighborPair, NeighborQuery, Neighbors, PairSource,
+        QueryMode, SimBox,
     };
     use ndarray::Array2;
 
-    fn cube(box_len: F) -> SimBox {
+    pub(super) fn cube(box_len: F) -> SimBox {
         SimBox::new(
             Cell::Lengths([box_len; 3]),
             [0.0 as F, 0.0, 0.0],
@@ -329,38 +351,35 @@ mod tests {
         assert!(expected.contains("dist_sq"));
     }
 
-    /// A NaN distance used to land in bin 0; it is an error, and the frame
-    /// leaves the running state untouched.
+    /// Reject the entire frame even after a valid coincident pair.
     #[test]
-    fn nan_distance_is_non_finite_and_rejects_the_frame() {
+    fn non_finite_distance_rejects_the_frame() {
         let pair = |d2: F| NeighborPair {
             i: 0,
             j: 1,
             dist_sq: d2,
             disp: [0.0; 3],
         };
-        let good = Neighbors::from_pairs(
-            [pair(1.0)],
-            NeighborColumns::DIST_SQ,
-            QueryMode::SelfQuery { n_points: 2 },
-        )
-        .with_simbox(cube(10.0));
-        let bad = Neighbors::from_pairs(
-            [pair(2.25), pair(F::NAN)],
-            NeighborColumns::DIST_SQ,
-            QueryMode::SelfQuery { n_points: 2 },
-        )
-        .with_simbox(cube(10.0));
-
+        let points = ndarray::array![[0., 0., 0.], [1., 0., 0.]];
+        let good = self_neighbors(points.view(), &cube(10.0), 4.0);
         let rdf = Rdf::new(4, 4.0, 0.0).unwrap();
         let mut acc = rdf.accumulator();
         acc.push(&good).unwrap();
         let before = acc.finish().unwrap();
-        assert!(matches!(
-            acc.push(&bad),
-            Err(ComputeError::NonFinite { index: 1, .. })
-        ));
-        assert_eq!(acc.finish().unwrap(), before);
+        for invalid in [F::NAN, F::INFINITY, F::NEG_INFINITY] {
+            let bad = Neighbors::from_pairs(
+                [pair(0.0), pair(invalid)],
+                NeighborColumns::DIST_SQ,
+                QueryMode::SelfQuery { n_points: 2 },
+            )
+            .with_simbox(cube(10.0));
+
+            assert!(matches!(
+                acc.push(&bad),
+                Err(ComputeError::NonFinite { index: 1, .. })
+            ));
+            assert_eq!(acc.finish().unwrap(), before);
+        }
     }
 
     #[test]
@@ -409,16 +428,57 @@ mod tests {
     }
 
     #[test]
-    fn zero_distance_pairs_are_skipped() {
-        let points = Array2::<F>::zeros((2, 3));
-        let nlist = self_neighbors(points.view(), &cube(10.0), 2.0);
-
-        let rdf = Rdf::new(10, 2.0, 0.0).unwrap();
-        let result = rdf_of(&rdf, &[nlist]).unwrap();
-
-        for (i, &c) in result.n_r.iter().enumerate() {
-            assert_eq!(c, 0.0, "bin {i} should be empty, got {c}");
+    fn self_query_excludes_identity_but_counts_coincident_particles() {
+        let rdf = Rdf::new(1, 2.0, 0.0).unwrap();
+        for (n, pairs) in [(1, 0.0), (2, 1.0)] {
+            let points = Array2::zeros((n, 3));
+            let table = self_neighbors(points.view(), &cube(8.0), 2.0);
+            let result = fold(&rdf, &[&table]).unwrap();
+            assert_eq!(result.n_r.to_vec(), [pairs]);
+            assert_eq!(result.coordination().unwrap().to_vec(), [pairs]);
         }
+    }
+
+    #[test]
+    fn coincident_pairs_contribute_to_the_first_shell_and_coordination() {
+        let mut points = Array2::zeros((3, 3));
+        points[[2, 0]] = 1.25;
+        let cell = cube(8.0);
+        let mut list = NeighborList::new(2.0).unwrap();
+        list.build(points.view(), &cell);
+        let table = list.neighbors(NeighborColumns::DIST_SQ);
+        let (query, reference) = points.view().split_at(ndarray::Axis(0), 1);
+        let cross = NeighborQuery::new(&cell, reference, 2.0)
+            .unwrap()
+            .query(query);
+        let rdf = Rdf::new(4, 2.0, 0.0).unwrap();
+
+        // Shells [0, 0.5) and [1, 1.5) have volumes π/6 and 19π/6.
+        let scale = 512.0 * 6.0 / std::f64::consts::PI;
+        let result = fold(&rdf, &[&list]).unwrap();
+        assert_eq!(result.n_r.to_vec(), [1., 0., 2., 0.]);
+        assert_eq!(
+            result.coordination().unwrap().to_vec(),
+            [2. / 3., 2. / 3., 2., 2.]
+        );
+        assert!((result.rdf[0] - 2. * scale / 9.).abs() < 1e-12);
+        assert!((result.rdf[2] - 4. * scale / (9. * 19.)).abs() < 1e-12);
+        assert_eq!((result.rdf[1], result.rdf[3]), (0., 0.));
+        assert_eq!(fold(&rdf, &[&table]).unwrap(), result);
+
+        let repeated = fold(&rdf, &[&cross, &cross]).unwrap();
+        assert_eq!(repeated.n_r.to_vec(), [2., 0., 2., 0.]);
+        assert_eq!(repeated.coordination().unwrap().to_vec(), [1., 1., 2., 2.]);
+        assert!((repeated.rdf[0] - scale / 2.).abs() < 1e-12);
+        assert!((repeated.rdf[2] - scale / 38.).abs() < 1e-12);
+        assert_eq!((repeated.rdf[1], repeated.rdf[3]), (0., 0.));
+
+        let shifted = fold(&Rdf::new(3, 2.0, 0.5).unwrap(), &[&list]).unwrap();
+        assert_eq!(shifted.n_r.to_vec(), [0., 2., 0.]);
+        assert!(matches!(
+            shifted.coordination(),
+            Err(ComputeError::BadShape { .. })
+        ));
     }
 
     /// ac-004 (spec neighborlist-03-compute): the self-query normalization

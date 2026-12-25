@@ -137,7 +137,7 @@ order to label individual atoms.
 
 ## Computing it
 
-A Steinhardt calculation needs one thing: the neighbour table of one
+A Steinhardt calculation starts from the neighbour table of one
 configuration. Positions and the box are read from the frame and handed to a
 `NeighborList`; the table it produces is the data the compute consumes. The
 degrees to evaluate are configuration, so they go into the constructor, as a
@@ -189,6 +189,49 @@ directly to `Pca` or `Kmeans` as their `features`, which is how the
 [Decomposition](decomposition.md) page separates phases without labelling
 anything by hand.
 
+### Giving bonds different weights
+
+When a bond represents a shared interface, its area can measure how much
+that neighbour contributes. Supply one finite, nonnegative `float64` weight
+per row. In a half-shell table each bond contributes to both ends with
+the same weight. For directed bonds use `mp.core.Neighbors(False, n, n, ...)`
+with both indices referring to the same particles in the same order. A row
+$i \to j$ contributes only to $i$. Repeated rows count separately and the
+reverse bond can have its own weight and displacement. The local harmonic
+becomes
+
+$$
+q_{\ell m}(i) = \frac{\sum_j w_{ij}Y_{\ell m}(\hat r_{ij})}{\sum_j w_{ij}}.
+$$
+
+Each particle with usable bonds needs positive total weight. Directionless
+bonds contribute to neither sum, and particles without usable bonds have
+NaN harmonics and invariants. Omitting `weights` gives every bond unit weight.
+
+`Steinhardt` and `Hexatic` use the displacements stored in `neighbors`.
+Steinhardt uses $r=\sqrt{\mathtt{dist\_sq}}$ when supplied and the
+displacement norm otherwise, with $\cos\theta=d_z/r$ clamped to $[-1,1]$.
+For a periodic system, supply minimum-image vectors. Recomputing them from
+single-precision coordinates can change the bond angles, especially when
+the box is large compared with a bond.
+
+For example, give the bond along $x$ three times the weight of the one
+along $y$. Both $q_\ell$ and $w_\ell$ use these harmonics. With
+`average=True`, the second pass gives the central particle and each
+outgoing neighbour an equal vote, even across a zero-weight bond. An
+undefined neighbour therefore makes the averaged result undefined.
+
+```python
+pairs = mp.core.Neighbors(
+    True, 3, 3, [0, 0], [1, 2], disp=[[1., 0., 0.], [0., 1., 0.]]
+)
+weights = np.array([3., 1.])
+weighted = mp.compute.Steinhardt([4, 6], average=True, wl=True).compute(
+    neighbors=pairs, weights=weights
+)
+print(weighted.ql[0], weighted.wl[0])
+```
+
 ### Classifying atoms one by one
 
 `SolidLiquid` builds on $q_\ell$: two neighbouring atoms form a *solid-like
@@ -198,8 +241,13 @@ counts as solid when it has enough such bonds.
 Those $q_{\ell m}$ vectors are not recomputed. The Steinhardt result keeps the
 complex coefficients of every degree it evaluated, and `result.qlm(6)` hands
 over the table for $\ell = 6$. `SolidLiquid` reads its degree from that table,
-so it has no `l` of its own: the choice of $\ell$ was made once, upstream. Its
-constructor takes only the two thresholds that define "solid".
+so it has no `l` of its own. By default, the bond score is the real part of
+the complex dot product divided by both vector norms. Set `normalize_q=False`
+to use the raw real part. A bond counts at both ends only when its score is
+finite and strictly exceeds `q_threshold`. A particle with no outgoing neighbours
+has undefined harmonics, so its bonds never count. A finite zero vector scores
+zero, which counts if the threshold is negative. An atom is solid when at least
+`n_threshold` of its bonds count.
 
 ```python
 from molpy.compute import SolidLiquid
@@ -216,9 +264,33 @@ classifies 10 of 30 000 atom-frames (0.03 %) as solid. The defaults (`q_threshol
 exactly why you must retune them on a real system, where the margin is narrow
 and the answer depends on where you put the line.
 
-The same table feeds `ContinuousCoordination(power)`, a smooth alternative that
-weighs each bond by how coherent it is instead of counting the bonds that pass
-a threshold.
+### Continuous coordination
+
+A tiny Voronoi face can appear as atoms move and change the integer face
+count by one. Continuous coordination measures how much of the cell each
+face represents. For an ordinary cell of volume $V$ in $d$ dimensions, a
+face of measure $A_j$ at image distance $r_j$ contributes the fraction
+$f_j=A_j r_j/(2dV)$. Each periodic image counts separately, including
+images of the central particle.
+
+For $k$ faces, `ContinuousCoordination().compute(cells=cells).coord` gives one
+row per particle. The default columns are
+
+$$
+C_2=1/\sum_j f_j^2,\qquad
+C_{\log}=-\sum_j\ln(f_j)/\ln(k),\qquad
+C_{\exp}=\sum_j\exp(f_j-1/k).
+$$
+
+All three equal $k$ for equal fractions. Use `powers` to request
+$C_m=k^{2-m}/\sum_j f_j^m$ in any order, including repeated, negative
+or fractional powers. The log and exp columns follow unless disabled by
+`compute_log=False` or `compute_exp=False`. An empty power list selects
+only the enabled columns. With both flags off this gives shape `(N, 0)`.
+
+See [Voronoi cells](voronoi.md) for a working example. Radical cells use
+the actual signed pyramid volumes. Every fraction must be positive and
+finite, and the log index needs at least two faces.
 
 ### Orientational order of anisotropic particles
 
@@ -279,10 +351,45 @@ Note the 0.058 for the isotropic case. That is not zero, and with $N$ particles
 it never will be: $S$ has a finite-size floor of roughly $1/\sqrt{N}$. Always
 compare weak order against a randomized control at the same $N$.
 
-`Cubatic` reads the same director array and asks the harder question of
-four-fold, cube-like alignment. It has no closed form and searches for the
-best cubic frame by simulated annealing, which is why its constructor carries
-a `seed` and the annealing schedule.
+### Cubatic order
+
+Two cubes can share a vertical axis while their horizontal faces point in
+different directions. To measure this twist, `Cubatic` takes one scalar-first
+quaternion $(w,x,y,z)$ per particle. It normalizes each row and rejects
+zero or nonfinite rows. Here the second cube turns 30° about $z$.
+
+```python
+import molpy as mp
+import numpy as np
+
+half_angle = np.deg2rad(30) / 2
+frames = np.array([[1., 0., 0., 0.],
+                   [np.cos(half_angle), 0., 0., np.sin(half_angle)]])
+fit = mp.compute.Cubatic(seed=7).compute(orientations=frames)
+print(round(fit.order, 6))          # 0.895833
+print(fit.particle_order.tolist())  # both scores are 11/16
+```
+
+For the three rotated unit axes $u_a$ of a frame $q$, its tensor is
+$H(q)=2\sum_a u_a^{\otimes 4}-D$, where
+$D_{ijkl}=\frac25(\delta_{ij}\delta_{kl}+\delta_{ik}\delta_{jl}+\delta_{il}\delta_{jk})$.
+The `global_tensor` is the mean $G$ of these tensors. The fit maximizes
+
+$$
+S(q)=1-\frac{\lVert G-H(q)\rVert_F^2}{\lVert H(q)\rVert_F^2}.
+$$
+
+The fitted quaternion `orientation` gives the columns of `director_basis`,
+the tensor `cubatic_tensor` and the score `order`. Cubic symmetries can
+give several equivalent orientations. Each entry of `particle_order`
+evaluates $S$ at that particle's own frame against the same $G$.
+
+Each of `n_chains` seeded searches tries at most `n_steps` rotations of up
+to 0.1 radians. The temperature starts at `initial_temp`, multiplies by
+`cooling_rate` after each accepted move and stops the search at or below
+`min_temp`. Each chain refines its best frame by maximizing over rotations
+in each of the three coordinate planes for up to 32 sweeps. The highest
+refined score wins.
 
 ### Two-dimensional systems
 
@@ -319,6 +426,17 @@ print(psi.dtype, round(float(np.abs(psi).mean()), 3))  # -> complex128 1.0
 orientation of the hexagons, which is what you correlate in space to tell a
 hexatic from a crystal.
 
+For planar bonds, `weights` averages the complex phases with the same
+per-particle normalization. Only nonzero in-plane displacements contribute.
+Without such bonds, both components of `psi` are NaN.
+The two perpendicular bonds above have opposite sixfold phases, so the
+central value is $(3-1)/(3+1)=0.5$.
+
+```python
+psi = mp.compute.Hexatic(6).compute(neighbors=pairs, weights=weights).psi
+print(round(float(psi[0].real), 2))  # -> 0.5
+```
+
 ## When it goes wrong
 
 **Your crystal does not reproduce the reference $q_\ell$.**
@@ -327,8 +445,7 @@ number of your lattice before anything else.
 
 **`TypeError: argument 'l': 'int' object is not an instance of 'Sequence'`.**
 Pass `l=[6]`, not `l=6`. `Steinhardt` evaluates several degrees at once, so its
-`l` is always a list. `SolidLiquid` and `ContinuousCoordination` take no `l` at
-all: they read the degree from the `qlm` table you give them.
+`l` is always a list. `SolidLiquid` reads the degree from the `qlm` table you give them.
 
 **`result.qlm(6)` is `None`.**
 You did not ask `Steinhardt` for $\ell = 6$. A table exists only for the

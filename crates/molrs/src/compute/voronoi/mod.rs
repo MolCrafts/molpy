@@ -25,7 +25,6 @@ mod polarizability;
 mod radical;
 mod void;
 
-pub use cell::{VORONOI_BOUNDARY, VoronoiCells, VoronoiFace};
 pub use domain::{VoronoiDomainAnalysis, VoronoiDomainInput, VoronoiDomainResult};
 pub use integrate::{LengthUnit, MolecularMoments, VoronoiIntegration, VoronoiIntegrationInput};
 pub use polarizability::{FiniteFieldPolarizability, FiniteFieldPolarizabilityInput};

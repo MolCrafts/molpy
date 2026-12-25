@@ -115,6 +115,27 @@ class TestShape:
 
 
 class TestFeatures:
+    def test_truncated_pca_preserves_total_variance(self) -> None:
+        x = np.array([[2.0, 0.0], [-2.0, 0.0], [0.0, 1.0], [0.0, -1.0]])
+        fit = mp.compute.Pca(1, standardize=False).compute(features=x)
+        np.testing.assert_allclose(fit.variance / fit.total_variance, [0.8])
+
+    def test_cartesian_pca_reuses_the_fitted_basis(self) -> None:
+        x = np.array([[1.0, 7.0], [5.0, 7.0]])
+        fit = mp.compute.Pca(1, standardize=False).compute(features=x)
+        np.testing.assert_array_equal(fit.variance, [8.0])
+        np.testing.assert_array_equal(fit.mean, [3.0, 7.0])
+        np.testing.assert_array_equal(fit.scale, [1.0, 1.0])
+        np.testing.assert_array_equal(fit.axes, [[1.0], [0.0]])
+        for field in (fit.axes, fit.mean, fit.scale):
+            field[:] = 0.0
+        np.testing.assert_array_equal(
+            fit.transform(features=np.array([[8.0, 9.0]])), [[5.0]]
+        )
+        for bad in (np.ones((1, 3)), np.array([[np.inf, 2.0]])):
+            with pytest.raises(ValueError):
+                fit.transform(features=bad)
+
     def test_array_to_pca_to_kmeans_to_partition(self) -> None:
         rng = np.random.default_rng(0)
         features = np.vstack(
@@ -147,6 +168,48 @@ class TestFeatures:
 
 
 class TestVoronoi:
+    def test_image_geometry_and_empty_power_cell(self) -> None:
+        box, _ = _lattice()
+        pts = np.array([[-1.0, 0.25, 0.0], [1.0, 0.25, 0.0]])
+        tessellation = mp.compute.RadicalVoronoi()
+        cells = tessellation.compute(positions=pts, simbox=box, radii=np.zeros(2))
+        assert cells.vertices is not None
+        corners = cells.vertices[0]
+        assert corners.shape == (8, 3)
+        assert corners.dtype == np.float64
+        assert set(map(tuple, corners)) == {
+            (x, y, z) for x in (-2.0, 0.0) for y in (-1.75, 2.25) for z in (-2.0, 2.0)
+        }
+        vectors = []
+        for face in cells.faces[0]:
+            assert face.vector is not None
+            if face.neighbor == 1:
+                vectors.append(face.vector)
+        assert all(v.dtype == np.float64 and v.shape == (3,) for v in vectors)
+        assert sorted(map(tuple, vectors)) == [(-2.0, 0.0, 0.0), (2.0, 0.0, 0.0)]
+        corners.fill(10)
+        vectors[0].fill(10)
+        assert cells.vertices[0].max() == 2.25
+        for face in cells.faces[0]:
+            assert face.vector is not None and face.vector.max() <= 4
+
+        # Opposing image planes leave width (4 - r²) / 2 just below r = 2.
+        r = 2.0 - 2.0**-42
+        thin = tessellation.compute(positions=pts, simbox=box, radii=np.array([r, 0.0]))
+        width = (4.0 - r * r) / 2.0
+        assert thin.vertices is not None
+        assert len(set(map(tuple, thin.vertices[1]))) == 8
+        assert len(thin.faces[1]) == 6
+        assert thin.volumes[1] == pytest.approx(16.0 * width, rel=1e-10, abs=0.0)
+
+        weighted = tessellation.compute(
+            positions=pts, simbox=box, radii=np.array([2.0, 0.0])
+        )
+        assert weighted.vertices is not None
+        assert weighted.vertices[1].shape == (0, 3)
+        assert weighted.faces[1] == []
+        assert weighted.volumes[1] == 0.0
+
     def test_cells_feed_the_domain_and_void_analyses(self) -> None:
         box, pts = _lattice()
         cells = RadicalVoronoi().compute(positions=pts, simbox=box, radii=np.ones(8))

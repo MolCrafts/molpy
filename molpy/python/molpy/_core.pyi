@@ -6876,8 +6876,8 @@ class BondOrientationalOrder:
 
 @final
 class BondOrientationalOrderResult:
-    """The bond-orientation histogram on the sphere
-    (``molrs::compute::BondOrientationalOrderResult``)."""
+    """Bond counts and density (``bond_order``, bonds per steradian) on a
+    ``(polar theta, azimuth phi)`` grid (``molrs::compute::BondOrientationalOrderResult``)."""
     @property
     def bond_order(self) -> ArrayF: ...
     @property
@@ -7016,6 +7016,43 @@ class CloseContactsResult:
     def n_contacts(self) -> int: ...
 
 @final
+class ResidueContacts:
+    """Minimum or soft minimum atom distance for each residue pair."""
+    def __new__(
+        cls,
+        *,
+        scheme: str | None = None,
+        ignore_nonprotein: bool | None = None,
+        soft_min_beta: float | None = None,
+    ) -> Self: ...
+    def compute(
+        self,
+        *,
+        topology: Frame,
+        positions: ArrayF,
+        residue_pairs: Sequence[Sequence[int]]
+        | npt.NDArray[np.integer[Any]]
+        | None = None,
+        boxes: Sequence[Box] | None = None,
+        protein: Sequence[bool] | ArrayBool | None = None,
+    ) -> ResidueContactsResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class ResidueContactsResult:
+    """Distances in Å, ordered pairs, candidate retention and atom selection."""
+    @property
+    def distances(self) -> ArrayF: ...
+    @property
+    def residue_pairs(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def retained(self) -> ArrayBool: ...
+    @property
+    def selected(self) -> ArrayBool: ...
+
+@final
 class CombinedDistribution:
     """Joint distribution of 2 or 3 internal coordinates over frames
     (``molrs::compute::CombinedDistribution``)."""
@@ -7095,11 +7132,15 @@ class ConductivitySumRule:
 
 @final
 class ContinuousCoordination:
-    """Continuous coordination number (``molrs::compute::ContinuousCoordination``)."""
-    def __new__(cls, power: float) -> Self: ...
-    def compute(
-        self, *, qlm: QlmTable, neighbors: Neighbors
-    ) -> ContinuousCoordinationResult: ...
+    """Continuous coordination from Voronoi facet pyramids."""
+    def __new__(
+        cls,
+        *,
+        powers: Sequence[float] | None = None,
+        compute_log: bool | None = None,
+        compute_exp: bool | None = None,
+    ) -> Self: ...
+    def compute(self, *, cells: VoronoiCells) -> ContinuousCoordinationResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
@@ -7110,8 +7151,6 @@ class ContinuousCoordinationResult:
     (``molrs::compute::ContinuousCoordinationResult``)."""
     @property
     def coord(self) -> ArrayF: ...
-    @property
-    def l(self) -> int: ...
 
 @final
 class CorrelationFunction:
@@ -7187,7 +7226,7 @@ class CorrelatorAccumulator:
 
 @final
 class Cubatic:
-    """Cubatic order of ``(N, 3)`` directors by simulated annealing
+    """Cubatic order of ``(N, 4)`` scalar-first quaternions by simulated annealing
     (``molrs::compute::Cubatic``)."""
     def __new__(
         cls,
@@ -7199,18 +7238,26 @@ class Cubatic:
         n_steps: int | None = None,
         n_chains: int | None = None,
     ) -> Self: ...
-    def compute(self, *, directors: ArrayF) -> CubaticResult: ...
+    def compute(self, *, orientations: ArrayF) -> CubaticResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
 
 @final
 class CubaticResult:
-    """The cubatic order and its director basis (``molrs::compute::CubaticResult``)."""
+    """Cubatic order, fitted frame, fourth-rank tensors and particle scores (``molrs::compute::CubaticResult``)."""
+    @property
+    def cubatic_tensor(self) -> ArrayF: ...
     @property
     def director_basis(self) -> ArrayF: ...
     @property
+    def global_tensor(self) -> ArrayF: ...
+    @property
     def order(self) -> float: ...
+    @property
+    def orientation(self) -> ArrayF: ...
+    @property
+    def particle_order(self) -> ArrayF: ...
 
 @final
 class CumulativeTrapezoid:
@@ -7482,6 +7529,59 @@ class EinsteinHelfandSpectrum:
     def tunables(self) -> list[tuple[str, Any]]: ...
 
 @final
+class ElapsedMsd:
+    """All-origin MSD grouped by exact differences of physical timestamps."""
+    def __new__(cls) -> Self: ...
+    def accumulator(self) -> ElapsedMsdAccumulator: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class ElapsedMsdAccumulator:
+    """Retains continuous positions at increasing finite times."""
+    def push(self, a: ArrayF, *, time: float, simbox: Box | None = None) -> None: ...
+    def finish(self) -> ElapsedMsdResult: ...
+
+@final
+class ElapsedMsdResult:
+    """One row per lag, counting every frame at zero lag."""
+    @property
+    def lag_times(self) -> ArrayF: ...
+    @property
+    def counts(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def mean(self) -> ArrayF: ...
+    @property
+    def per_item(self) -> ArrayF: ...
+
+@final
+class Rmsf:
+    """Stream per-atom fluctuations about the time mean."""
+    def __new__(cls) -> Self: ...
+    def accumulator(self) -> RmsfAccumulator: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class RmsfAccumulator:
+    """Accept a fixed alignment reference on the first frame only."""
+    def push(self, *, positions: ArrayF, reference: ArrayF | None = None) -> None: ...
+    def finish(self) -> RmsfResult: ...
+
+@final
+class RmsfResult:
+    """Population RMSF in selected atom order."""
+    @property
+    def rmsf(self) -> ArrayF: ...
+    @property
+    def n_frames(self) -> int: ...
+    def residues(
+        self, *, residue_indices: Sequence[int], masses: ArrayF, n_residues: int
+    ) -> ArrayF: ...
+
+@final
 class EnergyDrift:
     """Energy drift per atom (``molrs::compute::EnergyDrift``) — a stream
     only: push ``(time, energy)`` per sample into :meth:`accumulator`."""
@@ -7512,11 +7612,13 @@ class EnergyDriftResult:
 
 @final
 class EnvironmentMatch:
-    """Cluster particles whose neighbour environments match within
-    ``rmsd_threshold`` (``molrs::compute::EnvironmentMatch``)."""
+    """Pair all bond vectors one-to-one at distances strictly below threshold (Å).
+
+    Registration fits a proper origin-fixed rotation for each assignment.
+    """
     def __new__(
         cls,
-        rmsd_threshold: float,
+        threshold: float,
         *,
         registration: bool | None = None,
         max_neighbors_for_registration: int | None = None,
@@ -7546,6 +7648,36 @@ class FiniteFieldPolarizability:
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class Sasa:
+    """Nonperiodic Shrake–Rupley solvent-accessible surface area."""
+    def __new__(
+        cls, *, probe_radius: float | None = None, n_sphere_points: int | None = None
+    ) -> Self: ...
+    def compute(
+        self,
+        *,
+        positions: ArrayF,
+        radii: ArrayF,
+        residues: Sequence[int] | npt.NDArray[np.integer[Any]] | None = None,
+        selection: ArrayBool | None = None,
+    ) -> SasaResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class SasaResult:
+    """Atom or residue areas in Å² and atom-level sampling details."""
+    @property
+    def areas(self) -> ArrayF: ...
+    @property
+    def mapping(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def n_exposed(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def selection(self) -> ArrayBool: ...
 
 @final
 class FreeVolume:
@@ -7680,6 +7812,25 @@ class HBond:
 class HBonds:
     """Geometric hydrogen-bond detection, frame by frame
     (``molrs::compute::HBonds``)."""
+    @staticmethod
+    def guess_hydrogens(
+        masses: ArrayF,
+        charges: ArrayF,
+        *,
+        categories: npt.NDArray[np.uint64] | None = None,
+        min_mass: float = 0.9,
+        max_mass: float = 1.1,
+        min_charge: float = 0.3,
+    ) -> ArrayU32: ...
+    @staticmethod
+    def guess_acceptors(
+        charges: ArrayF,
+        *,
+        categories: npt.NDArray[np.uint64] | None = None,
+        max_charge: float = -0.5,
+    ) -> ArrayU32: ...
+    @staticmethod
+    def donor_hydrogen_pairs(topology: Topology, hydrogens: ArrayU32) -> ArrayU32: ...
     def __new__(
         cls,
         *,
@@ -7692,8 +7843,8 @@ class HBonds:
         self,
         *,
         positions: ArrayF,
-        donors: Sequence[Sequence[int]],
-        acceptors: Sequence[int],
+        donors: ArrayU32 | Sequence[Sequence[int]],
+        acceptors: ArrayU32 | Sequence[int],
         pairs: Sequence[Neighbors],
     ) -> HBondsResult: ...
     @staticmethod
@@ -7718,7 +7869,14 @@ class HBondsResult:
 class Hexatic:
     """The k-atic bond order ``ψ_k`` of a 2-D system (``molrs::compute::Hexatic``)."""
     def __new__(cls, k: int) -> Self: ...
-    def compute(self, *, neighbors: Neighbors) -> HexaticResult: ...
+    def compute(
+        self, *, neighbors: Neighbors, weights: ArrayF | None = None
+    ) -> HexaticResult:
+        """Average half-shell or directed bonds over one particle numbering.
+
+        Particles without usable outgoing bonds have undefined (NaN) order.
+        """
+        ...
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
@@ -7838,6 +7996,54 @@ class KmeansResult:
     def labels(self) -> npt.NDArray[Any]: ...
 
 @final
+class LinearDensity:
+    """Cartesian mass and signed charge profiles over frames."""
+    def __new__(cls, *, bin_size: float | None = None) -> Self: ...
+    def compute(
+        self,
+        *,
+        positions: Sequence[ArrayF],
+        simbox: Sequence[Box],
+        masses: Sequence[ArrayF],
+        charges: Sequence[ArrayF],
+        partition: Sequence[Partition] | None = None,
+    ) -> LinearDensityResult: ...
+    def accumulator(self) -> LinearDensityAccumulator: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class LinearDensityAccumulator:
+    def push(
+        self,
+        *,
+        positions: ArrayF,
+        simbox: Box,
+        masses: ArrayF,
+        charges: ArrayF,
+        partition: Partition | None = None,
+    ) -> None: ...
+    def finish(self) -> LinearDensityResult: ...
+
+@final
+class LinearDensityResult:
+    @property
+    def bin_edges(self) -> ArrayF: ...
+    @property
+    def slice_volumes(self) -> ArrayF: ...
+    @property
+    def mass_density(self) -> ArrayF: ...
+    @property
+    def mass_density_stddev(self) -> ArrayF: ...
+    @property
+    def charge_density(self) -> ArrayF: ...
+    @property
+    def charge_density_stddev(self) -> ArrayF: ...
+    @property
+    def n_frames(self) -> int: ...
+
+@final
 class KramersKronig:
     """Kramers–Kronig consistency check of a ε(ω) spectrum
     (``molrs::compute::KramersKronig``)."""
@@ -7901,8 +8107,10 @@ class LinearFitResult:
 
 @final
 class LocalBondProjection:
-    """Projections of each bond onto ``(M, 3)`` axes, in the particle frame when
-    ``(N, 4)`` orientations are given (``molrs::compute::LocalBondProjection``)."""
+    """Project directed bonds onto finite nonzero ``(M, 3)`` axes at their supplied scale.
+    Optional ``(n_points, 4)`` quaternions ``(w, x, y, z)`` express each bond
+    ``(i, j)`` in point ``j``'s frame. Omit them for lab coordinates.
+    """
     def __init__(self) -> None: ...
     def compute(
         self,
@@ -7917,10 +8125,44 @@ class LocalBondProjection:
 
 @final
 class LocalBondProjectionResult:
-    """Bond projections onto the given axes
-    (``molrs::compute::LocalBondProjectionResult``)."""
+    """Both arrays have shape ``(n_pairs, n_axes)`` in neighbor table order.
+    ``projections`` holds signed dot products. ``normed_projections`` divides
+    them by bond length and contains NaN for zero-length bonds.
+    """
+    @property
+    def normed_projections(self) -> ArrayF: ...
     @property
     def projections(self) -> ArrayF: ...
+
+@final
+class LabDensity:
+    """Unsmeared number density on a fixed nonperiodic Cartesian grid."""
+    def __new__(cls, grid: RegularGrid) -> Self: ...
+    def accumulator(self) -> LabDensityAccumulator: ...
+    def compute(self, *, positions: Sequence[ArrayF]) -> LabDensityResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class LabDensityAccumulator:
+    """Streaming histogram returned by LabDensity.accumulator()."""
+    def finish(self) -> LabDensityResult: ...
+    def push(self, positions: ArrayF) -> None: ...
+
+@final
+class LabDensityResult:
+    """Integer visits and mean density in Å⁻³, indexed by x, y, z."""
+    @property
+    def counts(self) -> npt.NDArray[np.uint64]: ...
+    @property
+    def density(self) -> ArrayF: ...
+    @property
+    def grid(self) -> RegularGrid: ...
+    @property
+    def n_frames(self) -> int: ...
+    @property
+    def voxel_volume(self) -> float: ...
 
 @final
 class LocalDensity:
@@ -7945,8 +8187,16 @@ class LocalDensityResult:
 class LocalDescriptors:
     """Spherical-harmonic descriptors of every bond up to ``l_max``
     (``molrs::compute::LocalDescriptors``)."""
-    def __new__(cls, l_max: int) -> Self: ...
-    def compute(self, *, neighbors: Neighbors) -> LocalDescriptorsResult: ...
+    def __new__(
+        cls,
+        l_max: int,
+        *,
+        mode: str | None = None,
+        max_num_neighbors: int | None = None,
+    ) -> Self: ...
+    def compute(
+        self, *, neighbors: Neighbors, orientations: ArrayF | None = None
+    ) -> LocalDescriptorsResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
@@ -8102,6 +8352,98 @@ class BinaryTransportResult:
     def t_plus(self) -> float: ...
 
 @final
+class Rmsd:
+    """Fit each frame once and measure ordered reporting groups."""
+    def __new__(cls) -> Self: ...
+    def compute(
+        self,
+        *,
+        positions: ArrayF,
+        reference: ArrayF,
+        fit: Sequence[int],
+        groups: Sequence[Sequence[int]],
+        weights: ArrayF | None = None,
+        group_weights: ArrayF | None = None,
+    ) -> RmsdResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class RmsdResult:
+    @property
+    def fitted(self) -> ArrayF: ...
+    @property
+    def groups(self) -> ArrayF: ...
+
+@final
+class HelixGeometry:
+    """Local and global geometry of ordered alpha-carbon segments."""
+    def __new__(cls, *, ref_axis: Sequence[float] | ArrayF | None = ...) -> Self: ...
+    def compute(
+        self,
+        *,
+        positions: ArrayF,
+        residue_indices: Sequence[int] | ArrayI64 | None = ...,
+    ) -> HelixGeometryResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class HelixGeometryResult:
+    @property
+    def segments(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def skipped(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def local_origins(self) -> ArrayF: ...
+    @property
+    def local_axes(self) -> ArrayF: ...
+    @property
+    def local_twists(self) -> ArrayF: ...
+    @property
+    def local_heights(self) -> ArrayF: ...
+    @property
+    def local_bends(self) -> ArrayF: ...
+    @property
+    def global_axes(self) -> ArrayF: ...
+    @property
+    def global_tilts(self) -> ArrayF: ...
+
+@final
+class PersistenceLength:
+    """Tangent correlation along ordered open polymer chains."""
+    def __new__(cls) -> Self: ...
+    def accumulator(self) -> PersistenceLengthAccumulator: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class PersistenceLengthAccumulator:
+    def push(
+        self,
+        *,
+        positions: npt.ArrayLike,
+        chains: Sequence[Sequence[int]] | None = None,
+        bonds: Sequence[Sequence[int]] | None = None,
+    ) -> None: ...
+    def finish(self) -> PersistenceLengthResult: ...
+
+@final
+class PersistenceLengthResult:
+    @property
+    def correlation(self) -> ArrayF: ...
+    @property
+    def counts(self) -> npt.NDArray[np.uint64]: ...
+    @property
+    def spacing(self) -> float: ...
+    @property
+    def distances(self) -> ArrayF: ...
+    def fit(self) -> tuple[float, ArrayF]: ...
+
+@final
 class RouseModes:
     """Cosine modes of contiguous equal-length linear chains."""
     def __new__(cls, beads: int, modes: int) -> Self: ...
@@ -8140,6 +8482,93 @@ class OriginMomentsResult:
     def fourth(self) -> ArrayF: ...
     @property
     def alpha2(self) -> ArrayF: ...
+
+@final
+class BatOrder:
+    """Order one molecule for bond-angle-torsion coordinates."""
+    def __new__(cls) -> Self: ...
+    def compute(
+        self,
+        *,
+        bonds: Sequence[Sequence[int]],
+        masses: ArrayF,
+        initial_atom: int | None = None,
+    ) -> BatOrderResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class BatOrderResult:
+    @property
+    def root(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def placements(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def primary(self) -> npt.NDArray[np.uintp]: ...
+
+@final
+class Bat:
+    """Encode Cartesian frames in Å and radians."""
+    def __new__(cls) -> Self: ...
+    def compute(
+        self,
+        *,
+        order: BatOrderResult,
+        positions: ArrayF,
+        boxes: Sequence[Box] | None = None,
+    ) -> BatResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class BatResult:
+    @property
+    def coordinates(self) -> ArrayF: ...
+
+@final
+class BatCartesian:
+    """Decode BAT rows into whole molecules."""
+    def __new__(cls) -> Self: ...
+    def compute(
+        self, *, order: BatOrderResult, coordinates: ArrayF
+    ) -> BatCartesianResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class BatCartesianResult:
+    @property
+    def positions(self) -> ArrayF: ...
+
+@final
+class ProteinTorsions:
+    """Resolve one backbone, side-chain or paired Janin torsion family."""
+    def __new__(cls, family: str) -> Self: ...
+    def compute(
+        self,
+        *,
+        atom_names: Sequence[str],
+        atom_residues: Sequence[int],
+        residue_names: Sequence[str],
+        residue_chains: Sequence[int],
+        positions: ArrayF,
+        boxes: Sequence[Box] | None = None,
+    ) -> ProteinTorsionsResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class ProteinTorsionsResult:
+    @property
+    def quartets(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def residues(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def angles(self) -> ArrayF: ...
 
 @final
 class TorsionStates:
@@ -8358,7 +8787,7 @@ class ParamSpec:
 class Pca:
     """Principal component analysis of the rows of a feature matrix
     (``molrs::compute::Pca``)."""
-    def __new__(cls, n_components: int) -> Self: ...
+    def __new__(cls, n_components: int, *, standardize: bool | None = None) -> Self: ...
     def compute(self, *, features: FeatureMatrix) -> PcaResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
@@ -8366,13 +8795,20 @@ class Pca:
 
 @final
 class PcaResult:
-    """Principal components (``molrs::compute::PcaResult``): the
-    ``(n_rows, n_components)`` projected ``coords`` and the ``variance``
-    of each component. A feature matrix."""
+    """Fitted PCA with training scores, variance, column axes, mean and scale."""
+    def transform(self, *, features: FeatureMatrix) -> ArrayF: ...
+    @property
+    def axes(self) -> ArrayF: ...
+    @property
+    def mean(self) -> ArrayF: ...
+    @property
+    def scale(self) -> ArrayF: ...
     @property
     def coords(self) -> ArrayF: ...
     @property
     def variance(self) -> ArrayF: ...
+    @property
+    def total_variance(self) -> float: ...
 
 @final
 class Plateau:
@@ -8408,7 +8844,11 @@ class PmftR12:
     """PMFT in ``(r, θ1, θ2)`` of 2-D pairs (``molrs::compute::Pmft<R12>``)."""
     def __new__(cls, r_max: float, n_r: int, n_t1: int, n_t2: int) -> Self: ...
     def compute(
-        self, *, pairs: Neighbors, orientations: ArrayF | None = None
+        self,
+        *,
+        pairs: Neighbors,
+        orientations: ArrayF,
+        query_orientations: ArrayF | None = None,
     ) -> PmftResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
@@ -8435,7 +8875,11 @@ class PmftXy:
     (``molrs::compute::Pmft<Xy>``)."""
     def __new__(cls, x_max: float, y_max: float, n_x: int, n_y: int) -> Self: ...
     def compute(
-        self, *, pairs: Neighbors, orientations: ArrayF | None = None
+        self,
+        *,
+        pairs: Neighbors,
+        orientations: ArrayF | None = None,
+        query_orientations: ArrayF | None = None,
     ) -> PmftResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
@@ -8448,7 +8892,11 @@ class PmftXyt:
         cls, x_max: float, y_max: float, n_x: int, n_y: int, n_t: int
     ) -> Self: ...
     def compute(
-        self, *, pairs: Neighbors, orientations: ArrayF | None = None
+        self,
+        *,
+        pairs: Neighbors,
+        orientations: ArrayF,
+        query_orientations: ArrayF | None = None,
     ) -> PmftResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
@@ -8462,7 +8910,11 @@ class PmftXyz:
         cls, x_max: float, y_max: float, z_max: float, n_x: int, n_y: int, n_z: int
     ) -> Self: ...
     def compute(
-        self, *, pairs: Neighbors, orientations: ArrayF | None = None
+        self,
+        *,
+        pairs: Neighbors,
+        orientations: ArrayF | None = None,
+        query_orientations: ArrayF | None = None,
     ) -> PmftResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
@@ -8599,6 +9051,41 @@ class RamanSpectrumResult:
     def perpendicular(self) -> ArrayF | None: ...
     @property
     def resolution(self) -> int: ...
+
+@final
+class SiteRdf:
+    """A 3-D radial distribution for every ordered pair of sites."""
+    def __new__(cls, n_bins: int, r_max: float, r_min: float) -> Self: ...
+    def accumulator(self) -> SiteRdfAccumulator: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class SiteRdfAccumulator:
+    """Push directed cross queries in stable selection order."""
+    def push(self, pairs: Neighbors) -> None: ...
+    def finish(self) -> SiteRdfResult: ...
+    @property
+    def n_frames(self) -> int: ...
+
+@final
+class SiteRdfResult:
+    """Counts, RDF and mean cumulative counts by query, reference and bin."""
+    @property
+    def bin_centers(self) -> ArrayF: ...
+    @property
+    def bin_edges(self) -> ArrayF: ...
+    @property
+    def n_frames(self) -> int: ...
+    @property
+    def n_r(self) -> ArrayF: ...
+    @property
+    def rdf(self) -> ArrayF: ...
+    @property
+    def cdf(self) -> ArrayF: ...
+    @property
+    def volume(self) -> float: ...
 
 @final
 class Rdf:
@@ -8880,7 +9367,9 @@ class StaticStructureFactorDebye:
     def __new__(
         cls, k_values: Sequence[float], *, sinc_tolerance: float | None = None
     ) -> Self: ...
-    def compute(self, *, positions: ArrayF) -> StaticStructureFactorDebyeResult: ...
+    def compute(
+        self, *, positions: ArrayF, simbox: Box | None = None
+    ) -> StaticStructureFactorDebyeResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
@@ -8935,7 +9424,14 @@ class Steinhardt:
         wl: bool | None = None,
         wl_normalize: bool | None = None,
     ) -> Self: ...
-    def compute(self, *, neighbors: Neighbors) -> SteinhardtResult: ...
+    def compute(
+        self, *, neighbors: Neighbors, weights: ArrayF | None = None
+    ) -> SteinhardtResult:
+        """Average half-shell or directed bonds over one particle numbering.
+
+        Particles without usable outgoing bonds have undefined (NaN) order.
+        """
+        ...
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
@@ -9087,11 +9583,24 @@ class VanHoveResult:
 @final
 class VoronoiCells:
     """A tessellation (``molrs::compute::VoronoiCells``): the ``volumes`` of
-    the cells and the ``faces`` of each."""
+    the cells, their ``faces`` and unordered ``vertices`` in the input image (Å)."""
+    @property
+    def dimension(self) -> int: ...
+    @staticmethod
+    def from_faces(
+        volumes: ArrayF,
+        offsets: npt.NDArray[np.uintp],
+        neighbors: npt.NDArray[np.uintp],
+        weights: ArrayF,
+        distances: ArrayF,
+        dimension: int,
+    ) -> VoronoiCells: ...
     @property
     def faces(self) -> list[list[VoronoiFace]]: ...
     def neighbors(self, i: int) -> list[int]: ...
     def total_volume(self) -> float: ...
+    @property
+    def vertices(self) -> list[ArrayF] | None: ...
     @property
     def volumes(self) -> ArrayF: ...
 
@@ -9124,11 +9633,15 @@ class VoronoiDomainResult:
 @final
 class VoronoiFace:
     """One face of a Voronoi cell (``molrs::compute::VoronoiFace``): its
-    ``area`` and the ``neighbor`` across it (negative for a boundary)."""
+    ``area`` (Å²), ``neighbor`` index and ``vector`` to that image (Å)."""
     @property
     def area(self) -> float: ...
     @property
     def neighbor(self) -> int: ...
+    @property
+    def pyramid_volume(self) -> float: ...
+    @property
+    def vector(self) -> ArrayF | None: ...
 
 @final
 class VoronoiIntegration:

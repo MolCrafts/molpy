@@ -2,8 +2,7 @@
 
 use molrs::op::F;
 
-use super::cell::VoronoiCells;
-use crate::compute::{Compute, ComputeError, Partition};
+use crate::compute::{Compute, ComputeError, Partition, VoronoiCells};
 use crate::core::Topology;
 
 /// Outcome of a [`VoronoiDomainAnalysis`].
@@ -181,11 +180,15 @@ mod tests {
     /// A ring of four cells, each face-adjacent to its two ring neighbours.
     fn ring() -> VoronoiCells {
         let face = |neighbor| VoronoiFace {
+            vector: None,
             area: 1.0,
+            pyramid_volume: 0.5,
             neighbor,
         };
         VoronoiCells {
+            dimension: 3,
             volumes: vec![1.0; 4],
+            vertices: None,
             faces: (0..4i64)
                 .map(|i| vec![face((i + 1) % 4), face((i + 3) % 4)])
                 .collect(),
@@ -276,7 +279,9 @@ mod tests {
             Err(ComputeError::DimensionMismatch { .. })
         ));
         let empty = VoronoiCells {
+            dimension: 3,
             volumes: vec![],
+            vertices: None,
             faces: vec![],
         };
         assert!(matches!(

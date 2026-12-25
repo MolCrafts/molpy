@@ -1,88 +1,53 @@
 //! Per-cell geometry for the radical (Laguerre) Voronoi tessellation.
 
+use crate::compute::{VORONOI_BOUNDARY, VoronoiFace};
 use crate::op::vec3::{cross, dot, norm, sub};
 use molrs::op::F;
 
-/// One bounding face of a cell: its area and the index of the neighbour cell
-/// across it. `neighbor < 0` ([`VORONOI_BOUNDARY`]) marks a residual
-/// initial-box face; a [`RadicalVoronoi`](crate::compute::RadicalVoronoi)
-/// tessellation never leaves one, because every periodic cell is bounded by
-/// real neighbours — its own images at the least.
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-pub struct VoronoiFace {
-    /// Face area (Å²).
-    pub area: F,
-    /// Index of the generator across this face (an atom/probe index), or a
-    /// negative sentinel for an unclipped initial-box face.
-    pub neighbor: i64,
-}
-
-/// Boundary sentinel for an initial-box face that was never clipped away.
-pub const VORONOI_BOUNDARY: i64 = -1;
-
-/// Result of a radical-Voronoi tessellation: one entry per generator.
-///
-/// A cell is built by *successive half-space clipping* of an initially
-/// box-sized convex polyhedron against the radical plane of each candidate
-/// neighbour — the same plane-cut semantics as voro++'s
-/// `voronoicell_base::nplane` (`src/v_cell.cpp`), with the radical (power)
-/// offset from `radius_poly` (`src/v_rad_option.h`). voro++ maintains an
-/// incremental vertex/edge structure for speed; molrs uses a direct
-/// convex-polyhedron clip (deliberate deviation, documented on
-/// [`RadicalVoronoi`](crate::compute::RadicalVoronoi)) — slower but numerically identical: the cut plane,
-/// the kept half-space, and the resulting face/area/neighbour relations match.
-///
-/// # References
-/// - Rycroft, *Chaos* **2009**, 19, 041111 (voro++ cell-by-cell algorithm).
-/// - Aurenhammer, *SIAM J. Comput.* **1987**, 16, 78 (power diagrams).
-#[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-pub struct VoronoiCells {
-    /// Cell volume per generator (Å³).
-    pub volumes: Vec<F>,
-    /// Bounding faces per generator.
-    pub faces: Vec<Vec<VoronoiFace>>,
-}
-
-impl VoronoiCells {
-    /// Sum of all cell volumes — equals the box volume for a correct periodic
-    /// tessellation (the headline invariant).
-    pub fn total_volume(&self) -> F {
-        self.volumes.iter().sum()
-    }
-
-    /// Number of generators (cells).
-    pub fn len(&self) -> usize {
-        self.volumes.len()
-    }
-
-    /// Whether the tessellation is empty.
-    pub fn is_empty(&self) -> bool {
-        self.volumes.is_empty()
-    }
-
-    /// Sorted, de-duplicated neighbour generator indices of cell `i`
-    /// (negative box sentinels dropped).
-    pub fn neighbors(&self, i: usize) -> Vec<i64> {
-        let mut v: Vec<i64> = self.faces[i]
-            .iter()
-            .map(|f| f.neighbor)
-            .filter(|&n| n >= 0)
-            .collect();
-        v.sort_unstable();
-        v.dedup();
-        v
-    }
+/// One finished cell in generator-local coordinates.
+pub(super) struct Cell {
+    pub volume: F,
+    pub faces: Vec<VoronoiFace>,
+    pub vertices: Vec<[F; 3]>,
 }
 
 /// A convex polyhedron as vertices + outward-oriented face loops (vertex
 /// indices). Built as a box, then clipped by [`Poly::clip`].
 pub(crate) struct Poly {
     verts: Vec<[F; 3]>,
-    /// `(neighbor_id, ordered vertex-index loop)` — loop is CCW seen from
+    /// `(neighbor_id, image displacement, ordered vertex-index loop)` — loop is CCW seen from
     /// outside (right-hand normal points outward).
-    faces: Vec<(i64, Vec<usize>)>,
+    faces: Vec<(i64, [F; 3], Vec<usize>)>,
+}
+
+/// Signed plane residual. Near cancellation, retain the product and sum
+/// roundoff in a short floating-point expansion so only true zeros snap.
+fn plane_residual(n: [F; 3], v: [F; 3], off: F) -> F {
+    let products = [n[0] * v[0], n[1] * v[1], n[2] * v[2]];
+    let [x, y, z] = products;
+    let d = x + y + z - off;
+    let scale = x.abs() + y.abs() + z.abs() + off.abs();
+    if d.abs() > 4.0 * F::EPSILON * scale {
+        return d;
+    }
+
+    // Grow-expansion with TwoSum, from least to most significant term.
+    let mut terms = [0.0; 7];
+    terms[0] = -off;
+    let mut len = 1;
+    for (i, p) in products.into_iter().enumerate() {
+        for mut q in [n[i].mul_add(v[i], -p), p] {
+            for t in &mut terms[..len] {
+                let sum = q + *t;
+                let b = sum - q;
+                *t = (q - (sum - b)) + (*t - b);
+                q = sum;
+            }
+            terms[len] = q;
+            len += 1;
+        }
+    }
+    terms.into_iter().sum()
 }
 
 impl Poly {
@@ -101,12 +66,12 @@ impl Poly {
         ];
         // Loops ordered so the right-hand normal points outward.
         let faces = vec![
-            (VORONOI_BOUNDARY, vec![0, 3, 2, 1]), // -z (normal -z)
-            (VORONOI_BOUNDARY, vec![4, 5, 6, 7]), // +z
-            (VORONOI_BOUNDARY, vec![0, 1, 5, 4]), // -y
-            (VORONOI_BOUNDARY, vec![2, 3, 7, 6]), // +y
-            (VORONOI_BOUNDARY, vec![0, 4, 7, 3]), // -x
-            (VORONOI_BOUNDARY, vec![1, 2, 6, 5]), // +x
+            (VORONOI_BOUNDARY, [0.0; 3], vec![0, 3, 2, 1]), // -z (normal -z)
+            (VORONOI_BOUNDARY, [0.0; 3], vec![4, 5, 6, 7]), // +z
+            (VORONOI_BOUNDARY, [0.0; 3], vec![0, 1, 5, 4]), // -y
+            (VORONOI_BOUNDARY, [0.0; 3], vec![2, 3, 7, 6]), // +y
+            (VORONOI_BOUNDARY, [0.0; 3], vec![0, 4, 7, 3]), // -x
+            (VORONOI_BOUNDARY, [0.0; 3], vec![1, 2, 6, 5]), // +x
         ];
         Poly { verts, faces }
     }
@@ -117,13 +82,20 @@ impl Poly {
     /// Ports the plane cut of `voronoicell_base::nplane` (`src/v_cell.cpp`):
     /// the kept half-space is the generator side of the radical plane.
     pub(crate) fn clip(&mut self, n: [F; 3], off: F, nid: i64) {
-        let scale = norm(n).max(1.0);
-        let eps = 1e-12 * scale;
-        let s: Vec<F> = self.verts.iter().map(|&v| dot(n, v) - off).collect();
-        let inside: Vec<bool> = s.iter().map(|&d| d <= eps).collect();
-
-        if inside.iter().all(|&b| b) {
+        let s: Vec<F> = self
+            .verts
+            .iter()
+            .map(|&v| plane_residual(n, v, off))
+            .collect();
+        if s.iter().all(|&d| d <= 0.0) {
             return; // plane does not cut the cell
+        }
+
+        // A power plane can leave only a point, edge or face.
+        if !s.iter().any(|&d| d < 0.0) {
+            self.verts.clear();
+            self.faces.clear();
+            return;
         }
 
         let mut new_verts: Vec<[F; 3]> = Vec::new();
@@ -156,19 +128,28 @@ impl Poly {
             ]
         };
 
-        let mut new_faces: Vec<(i64, Vec<usize>)> = Vec::new();
+        let new_faces = &mut self.faces;
         let mut cap_verts: Vec<usize> = Vec::new();
 
-        for (fid, lp) in &self.faces {
+        // Each surviving face lends its old loop buffer to the next face.
+        let mut out = Vec::new();
+        new_faces.retain_mut(|(_, _, lp)| {
+            out.clear();
             let m = lp.len();
-            let mut out: Vec<usize> = Vec::with_capacity(m + 2);
             for k in 0..m {
                 let a = lp[k];
                 let b = lp[(k + 1) % m];
-                if inside[a] {
+                let inside_a = s[a] <= 0.0;
+                if inside_a {
                     out.push(push_inside(&mut vmap, &mut new_verts, a));
                 }
-                if inside[a] != inside[b] {
+                if inside_a != (s[b] <= 0.0) {
+                    // Crossings at a shared endpoint must also share its index.
+                    let kept = if inside_a { a } else { b };
+                    if s[kept] == 0.0 {
+                        cap_verts.push(push_inside(&mut vmap, &mut new_verts, kept));
+                        continue;
+                    }
                     let key = if a < b { (a, b) } else { (b, a) };
                     let ci = *cutmap.entry(key).or_insert_with(|| {
                         let ni = new_verts.len();
@@ -184,10 +165,12 @@ impl Poly {
             if out.len() >= 2 && out.first() == out.last() {
                 out.pop();
             }
-            if out.len() >= 3 {
-                new_faces.push((*fid, out));
+            if out.len() < 3 {
+                return false;
             }
-        }
+            std::mem::swap(lp, &mut out);
+            true
+        });
 
         // Build the cap face on the cut plane from the collected intersection
         // vertices, ordered CCW about their centroid with outward normal +n.
@@ -195,11 +178,12 @@ impl Poly {
         cap_verts.dedup();
         if cap_verts.len() >= 3 {
             let cap = order_cap(&new_verts, &cap_verts, n);
-            new_faces.push((nid, cap));
+            if !cap.is_empty() {
+                new_faces.push((nid, n, cap));
+            }
         }
 
         self.verts = new_verts;
-        self.faces = new_faces;
     }
 
     /// Distance from the generator (the cell-local origin) to the farthest
@@ -215,10 +199,10 @@ impl Poly {
     }
 
     /// Cell volume via outward-face tetrahedra from the origin (the generator,
-    /// which is interior): `V = (1/6) Σ_face Σ_fan v0·(va×vb)`.
+    /// possibly outside a radical cell): `V = (1/6) Σ_face Σ_fan v0·(va×vb)`.
     pub(crate) fn volume(&self) -> F {
         let mut v6 = 0.0;
-        for (_, lp) in &self.faces {
+        for (_, _, lp) in &self.faces {
             let p0 = self.verts[lp[0]];
             for k in 1..lp.len() - 1 {
                 let pa = self.verts[lp[k]];
@@ -229,27 +213,47 @@ impl Poly {
         (v6 / 6.0).abs()
     }
 
-    /// Bounding faces with their areas and neighbour ids.
-    pub(crate) fn cell_faces(&self) -> Vec<VoronoiFace> {
-        self.faces
+    /// Keep only vertices referenced by a surviving face, in local coordinates.
+    pub(super) fn finish(mut self) -> Cell {
+        let volume = self.volume();
+        let mut used = vec![false; self.verts.len()];
+        let faces = self
+            .faces
             .iter()
-            .map(|(nid, lp)| {
+            .filter_map(|&(neighbor, vector, ref lp)| {
                 let mut an = [0.0; 3];
-                let m = lp.len();
-                for k in 0..m {
-                    let a = self.verts[lp[k]];
-                    let b = self.verts[lp[(k + 1) % m]];
+                // Translate to a face vertex to avoid cancellation on small caps.
+                let origin = self.verts[lp[0]];
+                for edge in lp[1..].windows(2) {
+                    let a = sub(self.verts[edge[0]], origin);
+                    let b = sub(self.verts[edge[1]], origin);
                     let c = cross(a, b);
                     an[0] += c[0];
                     an[1] += c[1];
                     an[2] += c[2];
                 }
-                VoronoiFace {
-                    area: 0.5 * norm(an),
-                    neighbor: *nid,
+                let area = 0.5 * norm(an);
+                if area == 0.0 {
+                    return None;
                 }
+                for &i in lp {
+                    used[i] = true;
+                }
+                Some(VoronoiFace {
+                    area,
+                    neighbor,
+                    vector: Some(vector),
+                    pyramid_volume: dot(origin, an) / 6.0,
+                })
             })
-            .collect()
+            .collect();
+        let mut indices = used.into_iter();
+        self.verts.retain(|_| indices.next().unwrap());
+        Cell {
+            volume,
+            faces,
+            vertices: self.verts,
+        }
     }
 }
 
@@ -269,6 +273,9 @@ fn order_cap(verts: &[[F; 3]], idx: &[usize], n: [F; 3]) -> Vec<usize> {
     // in-plane basis (u, w) with w = n × u
     let mut u = sub(verts[idx[0]], c);
     let ul = norm(u);
+    if ul == 0.0 {
+        return Vec::new();
+    }
     u = [u[0] / ul, u[1] / ul, u[2] / ul];
     let w = cross(nhat, u);
     let mut keyed: Vec<(F, usize)> = idx
@@ -293,13 +300,41 @@ mod tests {
     }
 
     #[test]
+    fn cuts_share_endpoints_but_preserve_short_edges() {
+        let mut p = Poly::box_cell(1.0, 1.0, 1.0);
+        p.clip([1.0; 3], 1.0, 4);
+        let cell = p.finish();
+        assert_eq!(cell.vertices.len(), 7);
+        assert_eq!(cell.faces.len(), 7);
+        assert_eq!(cell.faces.last().unwrap().vector, Some([1.0; 3]));
+
+        // One ulp from a corner is within the dot-product error bound.
+        for delta in [1e-8, F::EPSILON] {
+            let mut p = Poly::box_cell(1.0, 1.0, 1.0);
+            p.clip([1.0; 3], 1.0 + delta, 4);
+            assert_eq!(p.finish().vertices.len(), 10);
+        }
+    }
+
+    #[test]
+    fn a_plane_leaving_only_a_face_empties_the_cell() {
+        let mut p = Poly::box_cell(1.0, 1.0, 1.0);
+        p.clip([1.0, 0.0, 0.0], -1.0, 1);
+        let cell = p.finish();
+        assert_eq!(cell.volume, 0.0);
+        assert!(cell.faces.is_empty());
+        assert!(cell.vertices.is_empty());
+    }
+
+    #[test]
     fn single_plane_clip_halves_the_box() {
         // Clip a unit-half-extent cube by x <= 0 → volume halves, new cap area = 4.
         let mut p = Poly::box_cell(1.0, 1.0, 1.0);
         p.clip([1.0, 0.0, 0.0], 0.0, 7);
         assert!((p.volume() - 4.0).abs() < 1e-12, "vol {}", p.volume());
         let cap = p
-            .cell_faces()
+            .finish()
+            .faces
             .into_iter()
             .find(|f| f.neighbor == 7)
             .unwrap();

@@ -14,14 +14,9 @@ use wasm_bindgen::prelude::*;
 
 use super::config::RegularGrid;
 use super::handle::{described, output};
+use super::voronoi_cells::VoronoiCells;
 use super::wire::Fields;
 use crate::core::NDArray;
-
-output! {
-    /// One radical Voronoi cell per generator: `volumes`, `faces`. The input
-    /// of `VoronoiDomainAnalysis` and `VoronoiVoidAnalysis`.
-    VoronoiCells => mc::VoronoiCells
-}
 
 output! {
     /// Voronoi-integrated charges, dipoles and references per molecule. The

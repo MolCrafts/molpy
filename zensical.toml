@@ -99,6 +99,7 @@ nav = [
     ] },
     { "Distributions" = [
       { "Distribution" = "compute/distribution.md" },
+      { "Protein torsions" = "compute/protein-torsions.md" },
       { "Spatial" = "compute/spatial.md" },
     ] },
     { "Order" = [
@@ -112,10 +113,13 @@ nav = [
     ] },
     { "Bonds & Voronoi" = [
       { "HBond" = "compute/hbond.md" },
+      { "Helix geometry" = "compute/helix.md" },
       { "Voronoi" = "compute/voronoi.md" },
     ] },
     { "Transport" = [
+      { "RMSD" = "compute/rmsd.md" },
       { "MSD" = "compute/msd.md" },
+      { "RMSF" = "compute/rmsf.md" },
       { "PMSD" = "compute/pmsd.md" },
       { "JACF" = "compute/jacf.md" },
       { "Onsager" = "compute/onsager.md" },
