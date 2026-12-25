@@ -1,9 +1,11 @@
 //! Protein torsions resolved from ordered topology rows.
+use crate::compute::image::DiagonalImage;
 use crate::compute::named_enum::named_enum;
 use crate::compute::{Compute, ComputeError};
-use crate::core::{Cell, SimBox};
+use crate::core::{MolRsError, SimBox, position_frames};
 use crate::op::F;
-use ndarray::{Array2, ArrayView3, Ix2};
+use crate::op::vec3::{add, cross, dihedral, normalize, sub};
+use ndarray::{Array2, ArrayView3};
 
 named_enum! {
     /// Backbone, side-chain or paired side-chain measurement.
@@ -285,32 +287,47 @@ impl Compute for ProteinTorsions {
             expected: "defined protein dihedrals".into(),
             got,
         };
-        let space = boxes.and_then(|b| b.first()).cloned().unwrap_or_else(|| {
-            SimBox::new(Cell::Undefined, [0.; 3], [false; 3]).expect("valid free space")
-        });
-        let angles = if let Some(b) = boxes.filter(|b| b.iter().any(|x| !x.approx_eq(&space, 0.))) {
-            let mut a = Array2::zeros((frames, paths.len()));
-            for (i, ((frame, cell), mut row)) in
-                positions.outer_iter().zip(b).zip(a.rows_mut()).enumerate()
-            {
-                let angles = cell
+        let invalid = |message: String| error(MolRsError::validation(message).to_string());
+        let positions = position_frames(positions.into_dyn()).map_err(|e| error(e.to_string()))?;
+        let mut angles = Array2::zeros((frames, paths.len()));
+        for (i, (frame, mut row)) in positions.outer_iter().zip(angles.rows_mut()).enumerate() {
+            let cell = boxes.map(|b| &b[i]).filter(|b| !b.is_free());
+            let image = cell.and_then(DiagonalImage::new);
+            if let Some(cell) = cell.filter(|_| image.is_none()) {
+                let values = cell
                     .dihedral_angles(frame.into_dyn(), &paths)
                     .map_err(|e| {
-                        // The geometry kernel numbers a single frame from zero.
                         let message = e.to_string();
                         let detail = message.trim_end_matches(" in frame 0");
                         error(format!("{detail} in frame {i}"))
                     })?;
-                row.assign(&angles);
+                row.assign(&values);
+                continue;
             }
-            a
-        } else {
-            space
-                .dihedral_angles(positions.into_dyn(), &paths)
-                .map_err(|e| error(e.to_string()))?
-                .into_dimensionality::<Ix2>()
-                .expect("trajectory returns a matrix")
-        };
+            if !frame.iter().all(|v| v.is_finite()) {
+                return Err(invalid(format!("nonfinite positions in frame {i}")));
+            }
+            // Resolution guarantees distinct in-range rows. Use the same arm and
+            // plane checks as SimBox::dihedral_angles, without a lattice search.
+            let arm = |a, b| {
+                let dr = sub(a, b);
+                normalize(image.as_ref().map_or(dr, |m| m.apply(dr)))
+            };
+            let angle = |[a, b, c, d]: [[F; 3]; 4]| {
+                let u = arm(a, b)?;
+                let v = arm(c, b)?;
+                let w = arm(d, c)?;
+                normalize(cross(u, v))?;
+                normalize(cross(v, w))?;
+                Some(dihedral(u, [0.; 3], v, add(v, w)))
+            };
+            for (j, path) in paths.iter().enumerate() {
+                let points = path.map(|k| [frame[[k, 0]], frame[[k, 1]], frame[[k, 2]]]);
+                row[j] = angle(points)
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(|| invalid(format!("undefined dihedral {j} in frame {i}")))?;
+            }
+        }
         let quartets = Array2::from_shape_vec((paths.len(), 4), paths.into_flattened())
             .expect("four atoms per quartet");
         Ok(ProteinTorsionsResult {
@@ -337,6 +354,7 @@ crate::compute::spec::compute_spec! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::Cell;
     use ProteinTorsion::*;
     use ndarray::{Array3, array};
     use std::f64::consts::{FRAC_PI_2, PI};
@@ -489,5 +507,27 @@ mod tests {
                 .to_string()
                 .contains("undefined dihedral 0 in frame 1")
         );
+    }
+
+    #[test]
+    fn diagonal_images_respect_free_axes_and_half_cell_ties() {
+        let x = array![[[0., 9., 0.], [0., 0., 0.], [1., 0., 0.], [1., 0., 5.]]];
+        let cell = SimBox::new(Cell::Lengths([10.; 3]), [0.; 3], [false, false, true]).unwrap();
+        let input = ProteinTorsionsInput {
+            atom_names: &["N".into(), "CA".into(), "CB".into(), "CG".into()],
+            atom_residues: &[0; 4],
+            residue_names: &["ARG".into()],
+            residue_chains: &[0],
+            positions: x.view(),
+            boxes: Some(&[cell]),
+        };
+        let chi = ProteinTorsions::new(Chi1);
+        // The y arm stays positive and +5 wraps to -5 on the periodic z axis.
+        assert_eq!(chi.compute(input).unwrap().angles[[0, 0]], -FRAC_PI_2);
+        let free = ProteinTorsionsInput {
+            boxes: None,
+            ..input
+        };
+        assert_eq!(chi.compute(free).unwrap().angles[[0, 0]], FRAC_PI_2);
     }
 }

@@ -373,6 +373,7 @@ pub(crate) mod fixtures;
 mod grid;
 mod hbond;
 mod helix;
+mod image;
 mod kinetic;
 mod kmeans;
 mod named_enum;
