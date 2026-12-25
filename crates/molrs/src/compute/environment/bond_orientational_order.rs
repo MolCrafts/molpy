@@ -64,6 +64,7 @@ impl BondOrientationalOrder {
     }
 
     /// Count one bond direction in its (θ, φ) bin.
+    #[inline(always)] // Let the bond loop hoist both axes’ scales and rounding margins.
     fn push(&self, counts: &mut Array2<u64>, disp: [F; 3]) -> Result<(), ComputeError> {
         let Some((theta, phi)) = SphericalHarmonic::angles(disp) else {
             return Ok(());
