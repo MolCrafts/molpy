@@ -118,7 +118,8 @@ impl Cubatic {
         Ok(self)
     }
 
-    fn fit(&self, score: &impl Fn(Quat) -> F, rng: &mut StdRng) -> (F, Quat) {
+    fn fit(&self, score: &impl Fn(Quat) -> F, chain: usize) -> (F, Quat) {
+        let mut rng = StdRng::seed_from_u64(self.seed.wrapping_add(chain as u64));
         let mut q = rotation(unit_vector_from_uniform(rng.random()), rng.random());
         let mut value = score(q);
         let mut best = (value, q);
@@ -134,8 +135,7 @@ impl Cubatic {
             let trial = quat_mul(step, q);
             let next = score(trial);
             if next > value || rng.random::<F>() < ((next - value) / temp).exp() {
-                q = trial;
-                value = next;
+                (value, q) = (next, trial);
                 temp *= self.cooling_rate;
                 if value > best.0 {
                     best = (value, q);
@@ -145,10 +145,10 @@ impl Cubatic {
 
         // Right multiplication mixes two columns. Their quartic sum has
         // period π/2, hence only A + B cos(4θ) + C sin(4θ) can remain.
-        let (mut value, mut q) = best;
         for _ in 0..32 {
-            let before = value;
+            let before = best.0;
             for axis in [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]] {
+                let (value, q) = best;
                 let turn = |angle| quat_mul(q, rotation(axis, angle));
                 let opposite = score(turn(FRAC_PI_4));
                 let b = (value - opposite) * 0.5;
@@ -156,15 +156,14 @@ impl Cubatic {
                 let trial = turn(c.atan2(b) * 0.25);
                 let next = score(trial);
                 if next > value {
-                    q = trial;
-                    value = next;
+                    best = (next, trial);
                 }
             }
-            if value - before <= F::EPSILON {
+            if best.0 - before <= F::EPSILON {
                 break;
             }
         }
-        (value, q)
+        best
     }
 }
 
@@ -188,10 +187,7 @@ impl Compute for Cubatic {
         let global = Tensor::mean(&frames);
         let score = global.objective();
         let (_, q) = (0..self.n_chains)
-            .map(|chain| {
-                let mut rng = StdRng::seed_from_u64(self.seed.wrapping_add(chain as u64));
-                self.fit(&score, &mut rng)
-            })
+            .map(|chain| self.fit(&score, chain))
             .max_by(|a, b| a.0.total_cmp(&b.0))
             .expect("at least one chain");
         let orientation = direction(q).expect("product of unit rotations");
@@ -266,14 +262,12 @@ crate::compute::spec::compute_spec! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::Array2;
 
     const ID: Quat = [1., 0., 0., 0.];
 
     fn cubatic(q: &[Quat]) -> Result<CubaticResult, ComputeError> {
-        let orientations = Array2::from(q.to_vec());
         Cubatic::new().with_seed(7).compute(CubaticInput {
-            orientations: orientations.view(),
+            orientations: ArrayView2::from_shape((q.len(), 4), q.as_flattened()).unwrap(),
         })
     }
 
