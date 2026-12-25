@@ -138,9 +138,9 @@ impl HBonds {
             masses.into(),
             charges.into(),
             categories.as_deref().map(Into::into),
-            min_mass.unwrap_or(0.9),
-            max_mass.unwrap_or(1.1),
-            min_charge.unwrap_or(0.3),
+            min_mass.unwrap_or(mc::HBonds::DEFAULT_MIN_MASS),
+            max_mass.unwrap_or(mc::HBonds::DEFAULT_MAX_MASS),
+            min_charge.unwrap_or(mc::HBonds::DEFAULT_MIN_CHARGE),
         )?)
     }
 
@@ -155,7 +155,7 @@ impl HBonds {
         Ok(mc::HBonds::guess_acceptors(
             charges.into(),
             categories.as_deref().map(Into::into),
-            max_charge.unwrap_or(-0.5),
+            max_charge.unwrap_or(mc::HBonds::DEFAULT_MAX_CHARGE),
         )?)
     }
 

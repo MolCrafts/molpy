@@ -7652,8 +7652,8 @@ class HBonds:
         self,
         *,
         positions: ArrayF,
-        donors: Sequence[Sequence[int]],
-        acceptors: Sequence[int],
+        donors: ArrayU32 | Sequence[Sequence[int]],
+        acceptors: ArrayU32 | Sequence[int],
         pairs: Sequence[Neighbors],
     ) -> HBondsResult: ...
     @staticmethod

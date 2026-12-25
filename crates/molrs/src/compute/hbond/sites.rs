@@ -12,6 +12,15 @@ use super::HBonds;
 use crate::compute::ComputeError;
 
 impl HBonds {
+    /// Exclusive lower hydrogen mass bound in daltons.
+    pub const DEFAULT_MIN_MASS: F = 0.9;
+    /// Exclusive upper hydrogen mass bound in daltons.
+    pub const DEFAULT_MAX_MASS: F = 1.1;
+    /// Exclusive lower hydrogen charge bound in elementary charges.
+    pub const DEFAULT_MIN_CHARGE: F = 0.3;
+    /// Exclusive upper acceptor charge bound in elementary charges.
+    pub const DEFAULT_MAX_CHARGE: F = -0.5;
+
     /// Select atoms inside the open mass interval and above the charge threshold.
     /// With category IDs, include all members of each matching category in atom order.
     ///

@@ -87,7 +87,11 @@ impl PyHBonds {
     /// Returns:
     ///     Matching uint32 atom indices in ascending order.
     #[staticmethod]
-    #[pyo3(signature = (masses, charges, *, categories=None, min_mass=0.9, max_mass=1.1, min_charge=0.3))]
+    #[pyo3(
+        signature = (masses, charges, *, categories=None, min_mass=HBonds::DEFAULT_MIN_MASS,
+                     max_mass=HBonds::DEFAULT_MAX_MASS, min_charge=HBonds::DEFAULT_MIN_CHARGE),
+        text_signature = "(masses, charges, *, categories=None, min_mass=0.9, max_mass=1.1, min_charge=0.3)"
+    )]
     fn guess_hydrogens<'py>(
         py: Python<'py>,
         masses: ArrayArg1<'_, f64>,
@@ -119,7 +123,7 @@ impl PyHBonds {
     ///     Matching uint32 atom indices in ascending order.
     #[staticmethod]
     #[pyo3(
-        signature = (charges, *, categories=None, max_charge=-0.5),
+        signature = (charges, *, categories=None, max_charge=HBonds::DEFAULT_MAX_CHARGE),
         text_signature = "(charges, *, categories=None, max_charge=-0.5)"
     )]
     fn guess_acceptors<'py>(
