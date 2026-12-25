@@ -89,26 +89,25 @@ async def alternate(
             for role, proc in workers.items():
                 stage = f"{role} {phase} {index}"
                 request = dict(worker=role, phase=phase, index=index)
-                request["token"] = secrets.token_hex(16)
+                token = secrets.token_hex(16)
+                line = json.dumps(dict(request, token=token)) + "\n"
                 async with asyncio.timeout(timeout):
-                    proc.stdin.write((json.dumps(request) + "\n").encode())
+                    proc.stdin.write(line.encode())
                     await proc.stdin.drain()
                     sender, msg = await receive()
                 if sender != role or not isinstance(msg, dict):
                     raise ValueError(f"unexpected reply from {sender}: {msg!r}")
                 seconds = msg.pop("seconds", None)
                 if (
-                    type(msg.get("index")) is not int
+                    msg.pop("token", None) != token
+                    or type(msg.get("index")) is not int
                     or msg != request
                     or type(seconds) not in (int, float)
                     or not math.isfinite(seconds)
                     or seconds <= 0
                 ):
-                    msg.pop("token", None)
                     raise ValueError(f"invalid reply {msg!r} with seconds={seconds!r}")
-                del request["token"]
-                request["seconds"] = seconds
-                events.append(request)
+                events.append(dict(request, seconds=seconds))
 
         stage = "shutdown"
         for proc in workers.values():
@@ -118,9 +117,8 @@ async def alternate(
                 if await task:
                     raise ValueError(f"{role}: unexpected output after last trial")
             await asyncio.gather(*(proc.wait() for proc in workers.values()))
-    except (OSError, ValueError, OverflowError, RecursionError) as exc:
-        raise TimingError(f"{stage}: {exc!r}", result) from exc
-    finally:
+    except BaseException as exc:
+        # Also reap children on cancellation. Normal shutdown already awaited EOF.
         for task in reads:
             task.cancel()
         await asyncio.gather(*reads, return_exceptions=True)
@@ -137,10 +135,13 @@ async def alternate(
                     proc.kill()
             async with asyncio.timeout(timeout):
                 await drained
-        except TimeoutError as exc:
-            raise TimingError("worker cleanup timed out", result) from exc
-        finally:
-            result.statuses = {key: proc.returncode for key, proc in workers.items()}
+        except TimeoutError as cleanup_error:
+            raise TimingError("worker cleanup timed out", result) from cleanup_error
+        if isinstance(exc, (OSError, ValueError, OverflowError, RecursionError)):
+            raise TimingError(f"{stage}: {exc!r}", result) from exc
+        raise
+    finally:
+        result.statuses = {role: proc.returncode for role, proc in workers.items()}
 
     if any(result.statuses.values()):
         raise TimingError(f"worker failure: {result.statuses}", result)
