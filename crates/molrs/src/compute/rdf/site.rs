@@ -123,12 +123,11 @@ impl Accumulate for SiteRdfAccumulator {
             field: "SiteRdf::histogram size",
             value: format!("{shape:?}"),
         };
-        let len = n_query_points
-            .max(1)
-            .checked_mul(n_points.max(1))
-            .and_then(|n| n.checked_mul(bins))
-            .filter(|&n| n < isize::MAX as usize / size_of::<u64>())
-            .ok_or_else(size_error)?;
+        // ndarray also needs the product of nonzero dimensions to fit.
+        let sites = n_query_points.max(1).saturating_mul(n_points.max(1));
+        if sites.saturating_mul(bins) >= isize::MAX as usize / size_of::<u64>() {
+            return Err(size_error());
+        }
         if let Some(counts) = &self.counts
             && counts.dim() != shape
         {
@@ -147,22 +146,22 @@ impl Accumulate for SiteRdfAccumulator {
 
         // Stage only occupied offsets. No dense per-frame clear or rollback.
         self.offsets.clear();
-        let mut error = None;
+        let mut status = Ok(());
         let mut index = 0;
         source.visit_pairs(&mut |i, j, d2, _| {
-            if error.is_some() {
+            if status.is_err() {
                 return;
             }
             let (i, j) = (i as usize, j as usize);
             if i >= n_query_points || j >= n_points {
-                error = Some(ComputeError::OutOfRange {
+                status = Err(ComputeError::OutOfRange {
                     field: "SiteRdf::pair",
                     value: format!("({i}, {j}) outside ({n_query_points}, {n_points})"),
                 });
                 return;
             }
             let Some(d2) = d2 else {
-                error = Some(ComputeError::BadShape {
+                status = Err(ComputeError::BadShape {
                     expected: "dist_sq".into(),
                     got: format!("missing distance at pair {index}"),
                 });
@@ -172,7 +171,7 @@ impl Accumulate for SiteRdfAccumulator {
                 Ok(Some(k)) => self.offsets.push((i * n_points + j) * bins + k),
                 Ok(None) => {}
                 Err(_) => {
-                    error = Some(ComputeError::NonFinite {
+                    status = Err(ComputeError::NonFinite {
                         where_: "pair distance",
                         index,
                     })
@@ -180,18 +179,12 @@ impl Accumulate for SiteRdfAccumulator {
             }
             index += 1;
         });
-        if let Some(err) = error {
-            return Err(err);
-        }
+        status?;
         let counts = match &mut self.counts {
             Some(counts) => counts,
             None => {
                 let mut storage = Vec::new();
-                let len = if n_query_points == 0 || n_points == 0 {
-                    0
-                } else {
-                    len
-                };
+                let len = n_query_points * n_points * bins;
                 storage.try_reserve_exact(len).map_err(|_| size_error())?;
                 storage.resize(len, 0);
                 self.counts
