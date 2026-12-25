@@ -161,36 +161,41 @@ impl Compute for StaticStructureFactorDebye {
                     }
                 },
             };
-            // Each unordered pair contributes twice. Thread-local sums
-            // avoid locking, though reduction order can affect rounding.
-            let inv_n = 1.0 / n as F;
+            let mic = mic.as_ref();
+            let accumulate = |mut acc: Array1<F>, i: usize| {
+                for j in (i + 1)..n {
+                    let dr = std::array::from_fn(|d| positions[[i, d]] - positions[[j, d]]);
+                    let r = norm(mic.map_or(dr, |m| m.apply(dr)));
+                    for (v, &k) in acc.iter_mut().zip(&self.k_values) {
+                        let kr = k * r;
+                        let term = if kr == 0.0 || kr.abs() < self.sinc_tolerance {
+                            1.0
+                        } else {
+                            kr.sin() / kr
+                        };
+                        *v += 2.0 * term;
+                    }
+                }
+                acc
+            };
+
+            // Thread-local sums avoid locking. Reduction order can affect rounding.
             #[cfg(feature = "rayon")]
             {
                 use rayon::prelude::*;
+                let zeros = || Array1::zeros(n_k);
                 let off = (0..n)
                     .into_par_iter()
-                    .fold(
-                        || Array1::<F>::zeros(n_k),
-                        |mut acc, i| {
-                            self.accumulate_row(&mut acc, positions, i, mic.as_ref());
-                            acc
-                        },
-                    )
-                    .reduce(
-                        || Array1::<F>::zeros(n_k),
-                        |mut a, b| {
-                            a += &b;
-                            a
-                        },
-                    );
+                    .fold(zeros, accumulate)
+                    .reduce(zeros, |a, b| a + b);
                 sk += &off;
             }
             #[cfg(not(feature = "rayon"))]
-            for i in 0..n {
-                self.accumulate_row(&mut sk, positions, i, mic.as_ref());
+            {
+                sk = (0..n).fold(sk, accumulate);
             }
 
-            // Normalise by N: S(k) = (1/N) Σ_{i, j} sin(k r_ij) / (k r_ij)
+            let inv_n = 1.0 / n as F;
             for (v, &k) in sk.iter_mut().zip(&self.k_values) {
                 *v = if k == 0.0 { n as F } else { *v * inv_n };
             }
@@ -201,35 +206,6 @@ impl Compute for StaticStructureFactorDebye {
             sk,
             n_particles: n,
         })
-    }
-}
-
-impl StaticStructureFactorDebye {
-    /// Accumulate particle `i`'s off-diagonal Debye contributions (all pairs
-    /// `j > i`) into `acc`, one term per k value. Shared verbatim by the
-    /// serial and rayon-parallel paths so the pair math lives in exactly one
-    /// place.
-    fn accumulate_row(
-        &self,
-        acc: &mut Array1<F>,
-        positions: ArrayView2<'_, F>,
-        i: usize,
-        mic: Option<&DebyeImage<'_>>,
-    ) {
-        let n = positions.nrows();
-        for j in (i + 1)..n {
-            let dr = std::array::from_fn(|axis| positions[[i, axis]] - positions[[j, axis]]);
-            let r = norm(mic.map_or(dr, |m| m.apply(dr)));
-            for (v, &k) in acc.iter_mut().zip(&self.k_values) {
-                let kr = k * r;
-                let term = if kr == 0.0 || kr.abs() < self.sinc_tolerance {
-                    1.0
-                } else {
-                    kr.sin() / kr
-                };
-                *v += 2.0 * term;
-            }
-        }
     }
 }
 
