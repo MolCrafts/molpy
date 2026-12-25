@@ -31,7 +31,10 @@ and the kernel streams its pairs without materialising a table.
 For [weighted bond order](../compute/order.md#giving-bonds-different-weights),
 `Steinhardt.compute` and `Hexatic.compute` take `neighbors=` and optional
 `weights=`, a one-dimensional `float64` array aligned with the rows of the
-half-shell `Neighbors` table. The default is equal weighting.
+`Neighbors` table. A half-shell row contributes to both endpoints. A directed
+row contributes only to the query particle, and both indices must use the
+same particle numbering. Weights default to one. Particles without usable
+outgoing bonds have NaN order parameters.
 
 ## A raw curve, then a fit, then your prefactor
 
