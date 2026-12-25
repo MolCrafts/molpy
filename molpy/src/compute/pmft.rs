@@ -49,7 +49,7 @@ macro_rules! pmft_class {
         $(#[$meta:meta])*
         $py:ident($coord:ty) as $name:literal,
         ($($arg:ident: $ty:ty),+),
-        $orientations:ty
+        $orientations:ty $(= $default:ident)?
     ) => {
         $(#[$meta])*
         #[pyclass(module = "molpy.compute", name = $name, frozen)]
@@ -66,7 +66,7 @@ macro_rules! pmft_class {
                 })
             }
 
-            #[pyo3(signature = (*, pairs, orientations = None, query_orientations = None))]
+            #[pyo3(signature = (*, pairs, orientations $(= $default)?, query_orientations = None))]
             fn compute(
                 &self,
                 py: Python<'_>,
@@ -106,7 +106,7 @@ pmft_class! {
     /// ``orientations`` for a shared population. Omit both for the lab frame.
     PyPmftXy(Xy) as "PmftXy",
     (x_max: f64, y_max: f64, n_x: usize, n_y: usize),
-    ArrayArg1<'_, f64>
+    ArrayArg1<'_, f64> = None
 }
 
 pmft_class! {
@@ -127,7 +127,7 @@ pmft_class! {
     /// ``orientations`` for a shared population. Omit both for the lab frame.
     PyPmftXyz(Xyz) as "PmftXyz",
     (x_max: f64, y_max: f64, z_max: f64, n_x: usize, n_y: usize, n_z: usize),
-    ArrayArg2<'_, f64>
+    ArrayArg2<'_, f64> = None
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

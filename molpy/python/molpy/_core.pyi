@@ -8354,7 +8354,7 @@ class PmftR12:
         self,
         *,
         pairs: Neighbors,
-        orientations: ArrayF | None = None,
+        orientations: ArrayF,
         query_orientations: ArrayF | None = None,
     ) -> PmftResult: ...
     @staticmethod
@@ -8402,7 +8402,7 @@ class PmftXyt:
         self,
         *,
         pairs: Neighbors,
-        orientations: ArrayF | None = None,
+        orientations: ArrayF,
         query_orientations: ArrayF | None = None,
     ) -> PmftResult: ...
     @staticmethod
