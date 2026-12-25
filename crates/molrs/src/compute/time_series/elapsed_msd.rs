@@ -109,6 +109,11 @@ impl Accumulate for ElapsedMsdAccumulator {
         }
 
         let now = a.as_standard_layout().into_owned();
+        let components = now.ncols();
+        let current = now
+            .as_slice()
+            .expect("standard layout")
+            .chunks_exact(components);
         for (origin, before) in &self.frames {
             let lag = self
                 .lags
@@ -118,7 +123,11 @@ impl Accumulate for ElapsedMsdAccumulator {
                     sums: vec![0.; a.nrows()],
                 });
             lag.count += 1;
-            for ((x, y), sum) in before.outer_iter().zip(now.outer_iter()).zip(&mut lag.sums) {
+            let previous = before
+                .as_slice()
+                .expect("standard layout")
+                .chunks_exact(components);
+            for ((x, y), sum) in previous.zip(current.clone()).zip(&mut lag.sums) {
                 *sum += x
                     .iter()
                     .zip(y)
