@@ -5,7 +5,8 @@ import numpy as np
 import pytest
 
 
-def test_reporting_weights_order_and_input_ownership():
+@pytest.mark.parametrize("scale", [1.0, 2.0**700, 2.0**-900])
+def test_reporting_weights_order_and_input_ownership(scale):
     reference = np.vstack([np.eye(3), -np.eye(3), np.zeros((1, 3))])
     positions = np.stack([reference, reference * 2])
     positions[:, 6, 0] = [2, 4]
@@ -16,8 +17,8 @@ def test_reporting_weights_order_and_input_ownership():
         reference=reference,
         fit=[0, 1, 2, 3, 4, 5],
         groups=[[6], [0, 6]],
-        weights=np.array([1.0, 2, 3, 1, 2, 3]),
-        group_weights=np.array([1.0, 3, 1]),
+        weights=scale * np.array([1.0, 2, 3, 1, 2, 3]),
+        group_weights=scale * np.array([1.0, 3, 1]),
     )
     np.testing.assert_allclose(result.fitted, [1, 0])
     np.testing.assert_allclose(result.groups, [[4, np.sqrt(19 / 4)], [2, 1]])

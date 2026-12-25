@@ -81,6 +81,36 @@ fn weights(
     Ok(values.to_vec())
 }
 
+// Scale each selection independently before forming moments or squared residuals.
+fn normalize(weights: &mut [F], field: &'static str) -> Result<(), ComputeError> {
+    let total = weights.iter().sum::<F>();
+    if !total.is_finite() || total == 0. {
+        return Err(ComputeError::OutOfRange {
+            field,
+            value: format!("invalid weight total {total}"),
+        });
+    }
+    for w in weights {
+        *w /= total;
+    }
+    Ok(())
+}
+
+fn checked_point(
+    row: ArrayView1<'_, F>,
+    where_: &'static str,
+    i: usize,
+) -> Result<Vec3, ComputeError> {
+    let p = to_vec3(row);
+    require_finite(&p, where_).map_err(|mut error| {
+        if let ComputeError::NonFinite { index, .. } = &mut error {
+            *index += 3 * i;
+        }
+        error
+    })?;
+    Ok(p)
+}
+
 impl Compute for Rmsd {
     type Input<'a> = RmsdInput<'a>;
     type Output = RmsdResult;
@@ -100,52 +130,39 @@ impl Compute for Rmsd {
                 got: "empty selection".into(),
             });
         }
-        for &i in input.fit.iter().chain(input.groups.iter().flatten()) {
+        let reference = |&i: &usize| {
             if i >= n {
                 return Err(ComputeError::OutOfRange {
                     field: "atom index",
                     value: i.to_string(),
                 });
             }
-            require_finite(input.reference.row(i).iter(), "reference")?;
-        }
-        let fit_weights = weights(input.weights, input.fit.len(), "weights")?;
-        let n_members = input.groups.iter().map(Vec::len).sum();
-        let group_weights = weights(input.group_weights, n_members, "group_weights")?;
-        let mut start = 0;
-        let mut reports = Vec::with_capacity(input.groups.len());
-        for group in input.groups {
-            let end = start + group.len();
-            let w = &group_weights[start..end];
-            let total = w.iter().sum::<F>();
-            if !total.is_finite() || total == 0. {
-                return Err(ComputeError::OutOfRange {
-                    field: "group_weights",
-                    value: format!("invalid group total {total}"),
-                });
-            }
-            let reference: Vec<_> = group
-                .iter()
-                .map(|&i| to_vec3(input.reference.row(i)))
-                .collect();
-            reports.push((group, reference, w, total));
-            start = end;
-        }
-
-        let template: Vec<_> = input
+            checked_point(input.reference.row(i), "reference", i)
+        };
+        let template = input
             .fit
             .iter()
-            .map(|&i| to_vec3(input.reference.row(i)))
-            .collect();
+            .map(reference)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut fit_weights = weights(input.weights, input.fit.len(), "weights")?;
+        normalize(&mut fit_weights, "weights")?;
+        let n_members = input.groups.iter().map(Vec::len).sum();
+        let mut group_weights = weights(input.group_weights, n_members, "group_weights")?;
+        let mut remaining = group_weights.as_mut_slice();
+        let mut reports = Vec::with_capacity(input.groups.len());
+        for group in input.groups {
+            let (w, rest) = remaining.split_at_mut(group.len());
+            remaining = rest;
+            normalize(w, "group_weights")?;
+            let points = group.iter().map(reference).collect::<Result<Vec<_>, _>>()?;
+            reports.push((group, points, &*w));
+        }
+
         let mut mobile = vec![[0.; 3]; input.fit.len()];
         let mut fitted = Array1::zeros(frames);
         let mut groups = Array2::zeros((frames, reports.len()));
         for (t, frame) in input.positions.outer_iter().enumerate() {
-            let point = |i: usize| -> Result<Vec3, ComputeError> {
-                let p = to_vec3(frame.row(i));
-                require_finite(&p, "positions")?;
-                Ok(p)
-            };
+            let point = |i| checked_point(frame.row(i), "positions", t * n + i);
             for (p, &i) in mobile.iter_mut().zip(input.fit) {
                 *p = point(i)?;
             }
@@ -163,13 +180,13 @@ impl Compute for Rmsd {
                 });
             }
             fitted[t] = fit.rmsd;
-            for (g, (indices, reference, w, total)) in reports.iter().enumerate() {
+            for (g, (indices, reference, w)) in reports.iter().enumerate() {
                 let mut residual = 0.;
                 for ((&i, &r), &weight) in indices.iter().zip(reference).zip(*w) {
                     let delta = sub(transform_point(&fit.rigid, point(i)?), r);
                     residual += weight * dot(delta, delta);
                 }
-                groups[[t, g]] = (residual / total).sqrt();
+                groups[[t, g]] = residual.sqrt();
             }
         }
         require_finite(&fitted, "fitted")?;
@@ -215,23 +232,25 @@ mod tests {
                 positions[[t, 3 + j, 1]] += dx;
             }
         }
-        let out = Rmsd::new()
-            .compute(RmsdInput {
-                positions: positions.view(),
-                reference: reference.view(),
-                fit: &[2, 0, 1],
-                groups: &[vec![4, 3], vec![3], vec![0, 4]],
-                weights: Some(array![1., 2., 3.].view()),
-                group_weights: Some(array![3., 1., 2., 1., 1.].view()),
-            })
-            .unwrap();
-        assert!(out.fitted.iter().all(|&v| v < 1e-12));
         let expected = array![
             [2., 2., 2_f64.sqrt()],
             [0., 0., 0.],
             [7_f64.sqrt(), 1., 3. / 2_f64.sqrt()]
         ];
-        assert!((&out.groups - expected).iter().all(|v| v.abs() < 1e-12));
+        for scale in [1., 1e200, 1e-300] {
+            let out = Rmsd::new()
+                .compute(RmsdInput {
+                    positions: positions.view(),
+                    reference: reference.view(),
+                    fit: &[2, 0, 1],
+                    groups: &[vec![4, 3], vec![3], vec![0, 4]],
+                    weights: Some(array![scale, 2. * scale, 3. * scale].view()),
+                    group_weights: Some(array![3. * scale, scale, 1e308, 1., 1.].view()),
+                })
+                .unwrap();
+            assert!(out.fitted.iter().all(|&v| v < 1e-12));
+            assert!((&out.groups - &expected).iter().all(|v| v.abs() < 1e-12));
+        }
     }
 
     #[test]
@@ -246,6 +265,32 @@ mod tests {
             group_weights: None,
         };
         assert_eq!(Rmsd::new().compute(input).unwrap().fitted[0], 0.);
+        let selected = RmsdInput {
+            groups: &[vec![3]],
+            ..input
+        };
+        assert!(matches!(
+            Rmsd::new().compute(selected),
+            Err(ComputeError::NonFinite {
+                where_: "reference",
+                index: 9
+            })
+        ));
+        let mut reference = r.clone();
+        reference[[3, 0]] = 0.;
+        let mut positions = ndarray::stack![Axis(0), reference, reference];
+        positions[[1, 3, 2]] = F::INFINITY;
+        assert!(matches!(
+            Rmsd::new().compute(RmsdInput {
+                positions: positions.view(),
+                reference: reference.view(),
+                ..selected
+            }),
+            Err(ComputeError::NonFinite {
+                where_: "positions",
+                index: 23
+            })
+        ));
         for bad in [
             RmsdInput {
                 fit: &[0, 1],
@@ -262,10 +307,6 @@ mod tests {
             },
             RmsdInput {
                 groups: &[vec![]],
-                ..input
-            },
-            RmsdInput {
-                groups: &[vec![3]],
                 ..input
             },
             RmsdInput {
