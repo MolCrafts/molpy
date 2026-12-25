@@ -152,7 +152,14 @@ impl ResidueContacts {
         })
     }
 
-    fn reduce(&self, points: &Points<'_>, mic: Option<&Mic>, left: &[usize], right: &[usize]) -> F {
+    fn reduce(
+        &self,
+        points: &Points<'_>,
+        mic: Option<&Mic>,
+        left: &[usize],
+        right: &[usize],
+        scratch: &mut [F],
+    ) -> F {
         let squared = |i, j| {
             let d = sub(points.point(i), points.point(j));
             let d = mic.map_or(d, |m| m.apply(d));
@@ -170,25 +177,51 @@ impl ResidueContacts {
             }
             return best.sqrt();
         };
-        // Factor exp(peak) out of the running sum. If beta/d overflows,
-        // the correction log(sum) is negligible even for tied minima.
+        // Scale each batch by the largest beta/d seen so far. Only a new
+        // minimum between batches requires rescaling the previous sum.
         let (mut peak, mut sum) = (0., 0.);
+        let mut accumulate = |values: &[F], best: F| {
+            let next = beta / best;
+            if next.is_infinite() {
+                peak = next;
+                return;
+            }
+            if next > peak {
+                if sum != 0. {
+                    sum *= (peak - next).exp();
+                }
+                peak = next;
+            }
+            let (chunks, tail) = values.as_chunks::<4>();
+            let mut lanes = [0.; 4];
+            for chunk in chunks {
+                for k in 0..4 {
+                    lanes[k] += (chunk[k] - peak).exp();
+                }
+            }
+            sum += lanes.iter().sum::<F>();
+            for &x in tail {
+                sum += (x - peak).exp();
+            }
+        };
+        let mut used = 0;
         for &i in left {
             for &j in right {
+                if used == scratch.len() {
+                    accumulate(scratch, best);
+                    used = 0;
+                }
                 let d = squared(i, j).sqrt();
                 if d == 0. {
                     return 0.;
                 }
                 best = best.min(d);
-                let x = beta / d;
-                if x > peak {
-                    sum = sum * (peak - x).exp() + 1.;
-                    peak = x;
-                } else if peak.is_finite() {
-                    sum += (x - peak).exp();
-                }
+                scratch[used] = beta / d;
+                used += 1;
             }
         }
+        accumulate(&scratch[..used], best);
+        // If beta/d overflows, the logarithmic correction is negligible.
         if peak.is_infinite() {
             best
         } else {
@@ -340,6 +373,7 @@ impl Compute for ResidueContacts {
             });
         }
         let mut distances = Array2::zeros((t, pairs.len()));
+        let mut scratch = [0.; 256];
         for (k, frame) in input.positions.outer_iter().enumerate() {
             let points = Points::Rows(frame);
             let mic = input
@@ -348,7 +382,7 @@ impl Compute for ResidueContacts {
                 .filter(|b| !b.is_free())
                 .map(SimBox::mic);
             for (out, &[i, j]) in distances.row_mut(k).iter_mut().zip(&pairs) {
-                *out = self.reduce(&points, mic.as_ref(), group(i), group(j));
+                *out = self.reduce(&points, mic.as_ref(), group(i), group(j), &mut scratch);
             }
         }
         let residue_pairs = Array2::from_shape_fn((pairs.len(), 2), |(i, j)| pairs[i][j]);
