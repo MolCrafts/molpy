@@ -85,7 +85,7 @@ groups by, a `SteinhardtResult` the feature matrix `Pca` reads, a
 
 ### You read the columns; the compute reads arrays
 
-A compute never touches a `Frame`. Which columns feed an analysis — unwrapped
+`ResidueContacts` uses a `Frame` for topology. Which columns feed an analysis — unwrapped
 or wrapped coordinates, which charges, which molecules — is a decision only
 you can make, so you make it with the Frame/Block API (`frame.coords`,
 `frame["atoms"]["q"]`, `frame.box`) and hand the arrays over. A trajectory is

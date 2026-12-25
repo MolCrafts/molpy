@@ -53,6 +53,7 @@ mod pmft;
 mod polymer;
 mod porosity;
 mod rdf;
+mod residue_contacts;
 mod rmsd;
 mod rmsf;
 mod sasa;
@@ -93,6 +94,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     piercing::register(m)?;
     polymer::register(m)?;
     contacts::register(m)?;
+    residue_contacts::register(m)?;
     shape::register(m)?;
     decomposition::register(m)?;
     kmeans::register(m)?;

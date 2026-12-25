@@ -238,6 +238,7 @@ impl PyInputSpec {
         match self.inner.kind {
             InputKind::Positions => "positions",
             InputKind::Vectors => "vectors",
+            InputKind::Frame => "frame",
             InputKind::Trajectory => "trajectory",
             InputKind::Series => "series",
             InputKind::Scalars => "scalars",

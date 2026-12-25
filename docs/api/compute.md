@@ -29,10 +29,10 @@ integer origin `counts` and `mean` of shape `(K,)`, and `per_item` of shape
 `(K, N)`. Each exact time difference has its own row. Zero lag counts all
 frames. You can keep pushing after reading the result.
 
-A compute never reads a `Frame`. Pulling the columns an analysis needs out of
+`ResidueContacts` reads topology metadata from a `Frame`. Pulling coordinates out of
 a frame is your step, through the Frame/Block API (`frame.coords`,
 `frame["atoms"]["q"]`, `frame.box`), and stacking frames into a `(T, N, 3)`
-array is one `numpy.stack`. Pair-based analyses take neighbour tables built
+array is one `numpy.stack`. Cutoff-based analyses take neighbour tables built
 with the core `mp.core.NeighborList` (`nl.build(frame.coords, frame.box)`,
 then `nl.neighbors()`); a built `NeighborList` can also be handed over as is,
 and the kernel streams its pairs without materialising a table.
@@ -106,6 +106,7 @@ analysis family has its own page under [Compute](../compute/index.md).
 | environment | `BondOrientationalOrder`, `LocalDescriptors`, `EnvironmentMatch`, `AngularSeparationNeighbor`, `AngularSeparationGlobal`, `LocalBondProjection` | [Environment](../compute/environment.md) |
 | shape | `CenterOfMass`, `GyrationTensor`, `InertiaTensor`, `KineticEnergy` | [Shape](../compute/shape.md) |
 | cluster | `Cluster` | [Cluster](../compute/cluster.md) |
+| residue distances | `ResidueContacts` → `ResidueContactsResult` (minimum or soft minimum in Å for each frame and retained pair) | [Residue contacts](../compute/persist.md#residue-contact-distances) |
 | built-structure checks | `Percolation`, `RingPiercing`, `CloseContacts` (on bonded, periodic snapshots: does the network span the cell, does a bond thread a ring, which unbonded atoms overlap) | — |
 | decomposition | `Pca(n_components, *, standardize=None)` standardizes by default. Pass `False` for Cartesian covariance axes. `PcaResult.total_variance` includes discarded components. `PcaResult.transform(features=...)` reuses the fit. `Kmeans` clusters feature rows. | [Decomposition](../compute/decomposition.md) |
 | hbond | `HBonds` (including `guess_hydrogens`, `guess_acceptors`, `donor_hydrogen_pairs`) | [HBond](../compute/hbond.md) |
