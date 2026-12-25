@@ -157,7 +157,7 @@ impl NeighborQuery {
         };
 
         #[cfg(feature = "rayon")]
-        let mut nlist = {
+        {
             use rayon::prelude::*;
 
             // Keep small batches off the pool and amortize scheduling and
@@ -170,19 +170,17 @@ impl NeighborQuery {
             } else {
                 1
             };
-            if n_chunks == 1 {
-                search(0..n_query)
-            } else {
+            if n_chunks > 1 {
                 // Indexed collection preserves query order even when workers
                 // finish out of order. Each stencil retains its serial order.
                 let width = n_query.div_ceil(n_chunks);
-                let parts: Vec<_> = (0..n_query)
+                let mut parts = (0..n_query)
                     .into_par_iter()
                     .step_by(width)
                     .map(|start| search(start..(start + width).min(n_query)))
-                    .collect();
+                    .collect::<Vec<_>>()
+                    .into_iter();
                 // Keep the first populated buffers and grow each full column once.
-                let mut parts = parts.into_iter();
                 let mut out = parts
                     .find(|part| part.n_pairs() != 0)
                     .unwrap_or_else(|| Neighbors::empty(mode, NeighborColumns::FULL));
@@ -194,14 +192,11 @@ impl NeighborQuery {
                 for mut part in parts {
                     out.append(&mut part);
                 }
-                out
+                return out.with_simbox(self.simbox.clone());
             }
-        };
-        #[cfg(not(feature = "rayon"))]
-        let mut nlist = search(0..n_query);
+        }
 
-        nlist.simbox = Some(self.simbox.clone());
-        nlist
+        search(0..n_query).with_simbox(self.simbox.clone())
     }
 
     /// Self-query: find unique pairs `(i, j)` with `i < j` within the
