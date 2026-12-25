@@ -17,7 +17,7 @@ Every compute class has the same two steps:
   an entry per frame. Nothing here reads a ``Frame``.
 
 Five are **streams only**, as in the core (``molrs::compute::Stream``):
-``Msd``, ``Vacf``, ``Rdf``, ``ContactSurvival`` and ``EnergyDrift`` have no ``compute``.
+``Msd``, ``ElapsedMsd``, ``Vacf``, ``Rdf``, ``ContactSurvival`` and ``EnergyDrift`` have no ``compute``.
 ``x.accumulator()`` hands out an accumulator (:class:`CorrelatorAccumulator` /
 :class:`RdfAccumulator` / :class:`ContactSurvivalAccumulator` /
 :class:`EnergyDriftAccumulator`);
@@ -92,6 +92,9 @@ from molpy._core import (
     DistributionFunction,
     DistributionResult,
     EinsteinHelfandSpectrum,
+    ElapsedMsd,
+    ElapsedMsdAccumulator,
+    ElapsedMsdResult,
     EnergyDrift,
     EnergyDriftAccumulator,
     EnergyDriftResult,
@@ -262,6 +265,9 @@ __all__ = [
     "EinsteinHelfandSpectrum",
     "ContactSurvival",
     "ContactSurvivalAccumulator",
+    "ElapsedMsd",
+    "ElapsedMsdAccumulator",
+    "ElapsedMsdResult",
     "EnergyDrift",
     "EnergyDriftAccumulator",
     "EnergyDriftResult",

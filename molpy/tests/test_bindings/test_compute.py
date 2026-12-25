@@ -33,6 +33,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     # time series
     "Correlator": {"kernel": "product", "max_lag": 4},
     "Msd": {"max_lag": 4},
+    "ElapsedMsd": {},
     "Vacf": {"max_lag": 4},
     "BinaryTransport": {"charge": 1.0},
     "RouseModes": {"beads": 4, "modes": 2},
@@ -164,7 +165,7 @@ def _compute_classes() -> set[str]:
     }
 
 
-STREAMS = {"Msd", "Vacf", "Rdf", "EnergyDrift", "ContactSurvival"}
+STREAMS = {"Msd", "ElapsedMsd", "Vacf", "Rdf", "EnergyDrift", "ContactSurvival"}
 
 
 def _is_stream(name: str) -> bool:

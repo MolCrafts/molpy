@@ -43,7 +43,7 @@ class TestComputeProtocol:
 
     def test_every_compute_class_satisfies_its_protocol(self) -> None:
         computes, streams = _compute_classes(), _stream_classes()
-        stream_only = {"Msd", "Vacf", "Rdf", "EnergyDrift", "ContactSurvival"}
+        stream_only = {"Msd", "ElapsedMsd", "Vacf", "Rdf", "EnergyDrift", "ContactSurvival"}
         assert set(streams) == stream_only | {"Unwrap"}
         assert set(computes) == {spec.name for spec in ComputeSpec.all()} - stream_only
         assert not [

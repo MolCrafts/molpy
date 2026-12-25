@@ -2,6 +2,7 @@
 
 use std::sync::LazyLock;
 
+use crate::compute::ElapsedMsd;
 use crate::compute::{
     AngularSeparationGlobal, AngularSeparationNeighbor, BinaryTransport, BondOrientationalOrder,
     CenterOfMass, CloseContacts, Cluster, CombinedDistribution, ComputeSpec, ConductivitySumRule,
@@ -25,6 +26,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         // time series: the estimator, its surfaces, the series operations
         Correlator::spec(),
         Msd::spec(),
+        ElapsedMsd::spec(),
         Vacf::spec(),
         BinaryTransport::spec(),
         RouseModes::spec(),

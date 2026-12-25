@@ -19,6 +19,7 @@ use molrs::compute::{
     TimeCorrelation, TorsionStates, TorsionStatesInput, TorsionStatesResult, Ttcf, TtcfInput,
     Unwrap, UnwrapAccumulator, UnwrapInput, Vacf,
 };
+use molrs::compute::{ElapsedMsd, ElapsedMsdAccumulator, ElapsedMsdFrame, ElapsedMsdResult};
 use numpy::{IntoPyArray, PyArray2, PyArray3};
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
@@ -919,6 +920,73 @@ impl PySpectrum {
 described!(PySpectrum, Spectrum);
 
 py_result! {
+    /// Sorted ``lag_times``, origin ``counts``, particle ``mean`` and ``per_item``
+    /// MSDs (lags by particles). Zero lag counts one self-pair per frame.
+    PyElapsedMsdResult(ElapsedMsdResult) as "ElapsedMsdResult" { lag_times, counts, mean, per_item }
+}
+
+/// All-origin MSD at every exact elapsed time, retaining all frames.
+#[pyclass(module = "molpy.compute", name = "ElapsedMsd", frozen)]
+struct PyElapsedMsd {
+    inner: ElapsedMsd,
+}
+
+#[pymethods]
+impl PyElapsedMsd {
+    #[new]
+    fn new() -> Self {
+        Self { inner: ElapsedMsd }
+    }
+
+    /// Start an independent trajectory.
+    fn accumulator(&self) -> PyElapsedMsdAccumulator {
+        PyElapsedMsdAccumulator {
+            inner: self.inner.accumulator(),
+        }
+    }
+}
+
+/// Accumulates squared displacements by elapsed time.
+#[pyclass(module = "molpy.compute", name = "ElapsedMsdAccumulator")]
+struct PyElapsedMsdAccumulator {
+    inner: ElapsedMsdAccumulator,
+}
+
+#[pymethods]
+impl PyElapsedMsdAccumulator {
+    /// Add one observation.
+    ///
+    /// Args:
+    ///     a: Continuous positions of shape (N, D) in stable particle order.
+    ///     time: Finite, strictly increasing physical timestamp.
+    ///     simbox: Optional box for detecting wrapped steps in 3D.
+    ///
+    /// Raises:
+    ///     ValueError: Invalid positions, time, elapsed interval or wrapped step.
+    #[pyo3(signature = (a, *, time, simbox = None))]
+    fn push(
+        &mut self,
+        a: ArrayArg2<'_, f64>,
+        time: f64,
+        simbox: Option<PyRef<'_, PyBox>>,
+    ) -> Result<()> {
+        self.inner.push(ElapsedMsdFrame {
+            a: a.as_array(),
+            time,
+            simbox: simbox.as_ref().map(|b| &b.inner),
+        })?;
+        Ok(())
+    }
+
+    /// Read both curves without consuming the trajectory. Requires at least one frame.
+    fn finish(&self) -> Result<PyElapsedMsdResult> {
+        Ok(self.inner.finish()?.into())
+    }
+}
+
+described!(PyElapsedMsd, ElapsedMsd);
+
+py_result! {
     /// The drift of a conserved energy (``molrs::compute::EnergyDriftResult``):
     /// ``drift`` the least-squares slope per atom (energy per atom per time
     /// unit), ``rms`` the fluctuation per atom about that line.
@@ -1319,6 +1387,9 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyEnergyDriftAccumulator>()?;
     m.add_class::<PyOneSidedSpectrum>()?;
     m.add_class::<PyCorrelator>()?;
+    m.add_class::<PyElapsedMsd>()?;
+    m.add_class::<PyElapsedMsdAccumulator>()?;
+    m.add_class::<PyElapsedMsdResult>()?;
     m.add_class::<PyMsd>()?;
     m.add_class::<PyVacf>()?;
     m.add_class::<PyCorrelatorAccumulator>()?;

@@ -13,12 +13,20 @@ Every analysis is a class with one method. The constructor takes the
 configuration that defines the measurement — bins, cutoffs, `max_lag`, a
 window, a tolerance — and nothing else. `compute(...)` takes the data, always
 by keyword: arrays, the sample interval `dt`, neighbour tables, a partition,
-or the result of another compute. Three are streams instead: `Msd`, `Vacf`
+or the result of another compute. Streams such as `Msd`, `ElapsedMsd`, `Vacf`
 and `Rdf` have no `compute`; `x.accumulator()` hands out an accumulator that
 takes one frame per `push(...)`, and `finish()` reads the result. Every
 optional setting defaults to `None`,
 which means "the core default"; `X.spec()` lists a class's parameters with
 their defaults and `x.tunables()` reads an instance's.
+
+For [irregular sampling](../compute/msd.md#irregular-sampling), use
+`ElapsedMsd().accumulator()` and `push(a, time=t, simbox=None)` with continuous
+`(N, D)` positions and strictly increasing finite times. After at least one
+frame, `finish()` returns an `ElapsedMsdResult` with sorted `lag_times`,
+integer origin `counts` and `mean` of shape `(K,)`, and `per_item` of shape
+`(K, N)`. Each exact time difference has its own row. Zero lag counts all
+frames. You can keep pushing after reading the result.
 
 A compute never reads a `Frame`. Pulling the columns an analysis needs out of
 a frame is your step, through the Frame/Block API (`frame.coords`,

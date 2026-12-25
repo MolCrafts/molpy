@@ -2,7 +2,7 @@
 //! [`Correlator`], its named surfaces ([`Msd`], [`Vacf`], …), and the series
 //! operations ([`Derivative`], [`Unwrap`], [`Spectrum`]).
 //!
-//! The sample interval `dt` is data: it is a field of every `compute` call.
+//! Regular samples supply `dt`. ElapsedMsd takes each frame’s physical `time`.
 //! `Msd` and `Vacf` are frame-form, as their core types are accumulator-only:
 //! `compute` takes one record per frame and folds them, in order, through
 //! the core accumulator (`accumulator → push → finish`).
@@ -120,6 +120,42 @@ impl Msd {
                 a: a.view(),
                 b: None,
                 dt: data.scalar("dt")?,
+                simbox: simbox.as_ref(),
+            })?;
+        }
+        Ok(accumulator.finish()?.into())
+    }
+}
+
+output! {
+    /// Sorted lag_times, origin counts (all frames at zero), mean and per_item MSD.
+    ElapsedMsdResult => mc::ElapsedMsdResult
+}
+
+/// All-origin MSD grouped by exact elapsed time.
+#[derive(Default)]
+#[wasm_bindgen]
+pub struct ElapsedMsd {
+    inner: mc::ElapsedMsd,
+}
+
+#[wasm_bindgen]
+impl ElapsedMsd {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records with continuous positions `a`, strictly increasing `time` and optional `simbox`.
+    pub fn compute(&self, frames: &JsValue) -> Result<ElapsedMsdResult, JsError> {
+        let mut accumulator = self.inner.accumulator();
+        for frame in records(frames, "ElapsedMsd")? {
+            let data = Fields::new(&frame, "ElapsedMsd")?;
+            let a = data.matrix("a", Some(3))?;
+            let simbox = data.opt_simbox("simbox")?;
+            accumulator.push(mc::ElapsedMsdFrame {
+                a: a.view(),
+                time: data.scalar("time")?,
                 simbox: simbox.as_ref(),
             })?;
         }
@@ -846,6 +882,7 @@ impl DisplacementShells {
 
 described!(
     Correlator => mc::Correlator,
+    ElapsedMsd => mc::ElapsedMsd,
     Msd => mc::Msd,
     Vacf => mc::Vacf,
     BinaryTransport => mc::BinaryTransport,
