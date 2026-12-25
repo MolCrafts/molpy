@@ -314,6 +314,29 @@ class TestEnvironment:
         with pytest.raises(ValueError):
             mp.compute.LocalDescriptors(1, mode="unknown")
 
+    def test_descriptor_neighborhood_pole(self):
+        # The second bond is orthogonal to the other three and has the
+        # largest inertia eigenvalue (43). Only zonal harmonics survive.
+        nb = mp.core.Neighbors(
+            False,
+            4,
+            1,
+            [0] * 4,
+            [0, 1, 2, 3],
+            disp=[[1, 2, 1], [-1, 0, 1], [-3, 1, -3], [-1, -4, -1]],
+        )
+        result = mp.compute.LocalDescriptors(6, mode="neighborhood").compute(
+            neighbors=nb
+        )
+        expected = np.zeros(49, dtype=complex)
+        for degree in range(7):
+            expected[degree * (degree + 1)] = (-1) ** degree * np.sqrt(
+                (2 * degree + 1) / (4 * np.pi)
+            )
+        np.testing.assert_allclose(
+            result.features[1].view(complex), expected, atol=1e-14, rtol=0
+        )
+
     def test_descriptor_invalid_bonds(self):
         for i, j, x in ((1, 0, 1.0), (0, 1, 1.0), (0, 0, np.inf)):
             nb = mp.core.Neighbors(False, 1, 1, [i], [j], disp=[[x, 0.0, 0.0]])
