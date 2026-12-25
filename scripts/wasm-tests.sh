@@ -17,15 +17,13 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 for name in "$@"; do
     # wasm-bindgen accepts one substring filter and succeeds even on zero matches.
     wasm-pack test --node "$root/molwasm" -- "$name" 2>&1 |
-        awk -v name="$name" '
+        awk -v name="$name" -v identifier="$identifier" '
+            # Validated names contain no regex metacharacters.
+            BEGIN { record = "^test (" identifier "::)*" name " [.][.][.] " }
             { print; fflush() }
-            /^test [a-zA-Z_][a-zA-Z0-9_]*(::[a-zA-Z_][a-zA-Z0-9_]*)* \.\.\. / {
-                path = "::" $2
-                suffix = "::" name
-                if (substr(path, length(path) - length(suffix) + 1) == suffix) {
-                    records++
-                    if ($0 == "test " $2 " ... ok") passed++
-                }
+            $0 ~ record {
+                records++
+                if ($0 == "test " $2 " ... ok") passed++
             }
             END {
                 if (records != 1 || passed != 1) {

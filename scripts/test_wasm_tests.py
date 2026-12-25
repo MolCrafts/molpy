@@ -17,7 +17,6 @@ def launch(*names, child='echo "test compute::${5} ... ok"'):
         env={**os.environ, "BASH_FUNC_wasm-pack%%": f"() {{ {child}\n}}"},
         capture_output=True,
         text=True,
-        check=False,
     )
 
 
@@ -34,16 +33,13 @@ class WasmTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
-            result.stdout.splitlines(),
-            [
-                line
+            result.stdout,
+            "".join(
+                f"args 5 test --node {CRATE} -- {name}\n"
+                f"test compute::{name} ... ok\n"
+                "no tests to run!\n"
                 for name in names
-                for line in (
-                    f"args 5 test --node {CRATE} -- {name}",
-                    f"test compute::{name} ... ok",
-                    "no tests to run!",
-                )
-            ],
+            ),
         )
 
     def test_invalid_names_before_launch(self):
