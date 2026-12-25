@@ -96,6 +96,7 @@ fn normalize(weights: &mut [F], field: &'static str) -> Result<(), ComputeError>
     Ok(())
 }
 
+#[inline]
 fn checked_point(
     row: ArrayView1<'_, F>,
     where_: &'static str,
