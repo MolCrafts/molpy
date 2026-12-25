@@ -126,12 +126,17 @@ async def alternate(
         await asyncio.gather(*reads, return_exceptions=True)
         for proc in workers.values():
             proc.stdin.close()
-            if proc.returncode is None:
-                proc.kill()
-        # Drain any buffered bytes so a paused pipe cannot block wait().
+        # EOF can precede the child watcher callback. Give workers time to
+        # exit on stdin EOF before kill() can poll and steal the exit status.
+        # Drain buffered output concurrently so a paused pipe cannot block exit.
+        drained = asyncio.gather(*(proc.communicate() for proc in workers.values()))
         try:
+            await asyncio.wait([drained], timeout=min(timeout, 0.25))
+            for proc in workers.values():
+                if proc.returncode is None:
+                    proc.kill()
             async with asyncio.timeout(timeout):
-                await asyncio.gather(*(proc.communicate() for proc in workers.values()))
+                await drained
         except TimeoutError as exc:
             raise TimingError("worker cleanup timed out", result) from exc
         finally:

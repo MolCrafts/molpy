@@ -7,13 +7,17 @@ import unittest
 from scripts.alternating_timing import TimingError, alternate
 
 WORKER = """
-import json, sys, time
+import json, os, sys, time
 
 role, fault = sys.argv[1:]
 if fault == "startup":
     sys.exit(7)
 if fault == "stall startup":
     time.sleep(60)
+if fault == "stdout closed":
+    os.close(1)
+    sys.stdin.read()
+    sys.exit(7)
 ready = json.dumps(dict(worker=role, phase="ready"))
 print(ready, flush=True)
 if fault == "unsolicited":
@@ -86,6 +90,7 @@ class AlternatingTimingTest(unittest.TestCase):
     def test_rejected_runs_reap_both_workers(self):
         for fault in (
             "startup",
+            "stdout closed",
             "unsolicited",
             "eof",
             "malformed",
@@ -121,7 +126,7 @@ class AlternatingTimingTest(unittest.TestCase):
                     all(isinstance(s, int) for s in result.statuses.values())
                 )
                 self.assertEqual(result.minima, {})
-                if fault == "startup":
+                if fault in ("startup", "stdout closed"):
                     self.assertEqual(result.statuses["B"], 7)
                 if fault in ("late", "trailing", "stall shutdown"):
                     self.assertEqual(len(result.trials), 6)
