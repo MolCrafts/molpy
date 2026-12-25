@@ -860,3 +860,25 @@ fn errors_are_the_core_compute_error() {
     ])));
     assert!(err.contains("TimeCorrelation"), "{err}");
 }
+
+#[wasm_bindgen_test]
+fn hbond_topology_sites() {
+    let q = [-0.4, 0.2, 0.0];
+    let h = ok(HBonds::guess_hydrogens(
+        &[16., 2., 1.],
+        &q,
+        Some(vec![0, 1, 1]),
+        Some(1.5),
+        Some(2.5),
+        Some(0.1),
+    ));
+    assert_eq!(h, [1, 2]);
+    assert_eq!(
+        ok(HBonds::guess_acceptors(&q, Some(vec![0, 1, 0]), Some(-0.3))),
+        [0, 2]
+    );
+    let mut graph = crate::core::Topology::new(3);
+    assert!(HBonds::donor_hydrogen_pairs(&graph, &h).is_err());
+    graph.add_bonds(&[0, 1, 0, 2]).unwrap();
+    assert_eq!(ok(HBonds::donor_hydrogen_pairs(&graph, &h)), [0, 1, 0, 2]);
+}

@@ -26,7 +26,7 @@ use crate::core::frame::Frame;
 /// ```
 #[wasm_bindgen(js_name = Topology)]
 pub struct Topology {
-    inner: RsTopology,
+    pub(crate) inner: RsTopology,
 }
 
 #[wasm_bindgen(js_class = Topology)]

@@ -123,6 +123,51 @@ pub struct HBonds {
 
 #[wasm_bindgen]
 impl HBonds {
+    /// Hydrogen indices in atom order. Optional BigUint64Array categories
+    /// expand matches. Exclusive defaults are 0.9 < mass < 1.1 and charge > 0.3.
+    #[wasm_bindgen(js_name = guessHydrogens)]
+    pub fn guess_hydrogens(
+        masses: &[F],
+        charges: &[F],
+        categories: Option<Vec<u64>>,
+        min_mass: Option<F>,
+        max_mass: Option<F>,
+        min_charge: Option<F>,
+    ) -> Result<Vec<u32>, JsError> {
+        Ok(mc::HBonds::guess_hydrogens(
+            masses.into(),
+            charges.into(),
+            categories.as_deref().map(Into::into),
+            min_mass.unwrap_or(0.9),
+            max_mass.unwrap_or(1.1),
+            min_charge.unwrap_or(0.3),
+        )?)
+    }
+
+    /// Acceptor indices below maxCharge (default -0.5), optionally
+    /// expanded by BigUint64Array category IDs.
+    #[wasm_bindgen(js_name = guessAcceptors)]
+    pub fn guess_acceptors(
+        charges: &[F],
+        categories: Option<Vec<u64>>,
+        max_charge: Option<F>,
+    ) -> Result<Vec<u32>, JsError> {
+        Ok(mc::HBonds::guess_acceptors(
+            charges.into(),
+            categories.as_deref().map(Into::into),
+            max_charge.unwrap_or(-0.5),
+        )?)
+    }
+
+    /// Flat donor, hydrogen pairs in input order, using the lowest bonded index.
+    #[wasm_bindgen(js_name = donorHydrogenPairs)]
+    pub fn donor_hydrogen_pairs(
+        topology: &crate::core::Topology,
+        hydrogens: &[u32],
+    ) -> Result<Vec<u32>, JsError> {
+        Ok(mc::HBonds::donor_hydrogen_pairs(&topology.inner, hydrogens.into())?.into_flattened())
+    }
+
     /// The criterion; `distKind` is an
     /// [`HBondDistanceKind`](mc::HBondDistanceKind) name.
     #[wasm_bindgen(constructor)]
