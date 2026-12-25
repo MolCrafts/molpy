@@ -185,7 +185,6 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         Steinhardt,
         Hexatic,
         SolidLiquid,
-        ContinuousCoordination,
         Nematic,
         Cubatic,
         BondOrientationalOrder,
@@ -214,6 +213,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
     let specs = [
         specs,
         bound![
+            ContinuousCoordination,
             RadicalVoronoi,
             VoronoiIntegration,
             VoronoiDomainAnalysis,
@@ -414,7 +414,6 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     holds_spec_defaults(ok(Steinhardt::new(vec![6], None, None, None)), &[]);
     holds_spec_defaults(ok(Hexatic::new(6)), &[]);
     holds_spec_defaults(ok(SolidLiquid::new(None, None, None)), &[]);
-    holds_spec_defaults(ok(ContinuousCoordination::new(2.0)), &[]);
     holds_spec_defaults(Nematic::new(), &[]);
     holds_spec_defaults(ok(Cubatic::new(None, None, None, None, None, None)), &[]);
 
@@ -444,6 +443,7 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
 
     #[cfg(feature = "voronoi")]
     {
+        holds_spec_defaults(ok(ContinuousCoordination::new(None, None, None)), &[]);
         holds_spec_defaults(RadicalVoronoi::new(), &[]);
         holds_spec_defaults(ok(VoronoiIntegration::new("angstrom")), &[]);
         holds_spec_defaults(VoronoiDomainAnalysis::new(), &[]);
@@ -964,6 +964,55 @@ fn pmft_cross_orientations() {
     assert_eq!(xyt.inner.raw_counts[[2, 1, 2]], 1);
     let r12 = ok(ok(PmftR12::new(2., 2, 4, 4)).compute(&data));
     assert_eq!(r12.inner.raw_counts[[1, 0, 3]], 1);
+}
+
+#[cfg(feature = "voronoi")]
+#[wasm_bindgen_test]
+fn coordination_counts_periodic_images() {
+    let cells = ok(RadicalVoronoi::new().compute(&object(vec![
+        ("positions", reals(&[-0.5, 0., 0., 0.5, 0., 0.])),
+        ("simbox", js_box(4.0)),
+        ("radii", reals(&[0.; 2])),
+    ])));
+    let calc = ok(ContinuousCoordination::new(None, None, None));
+    let result = ok(calc.compute(&object(vec![("cells", cells.into())])));
+    assert_eq!(result.inner.coord.dim(), (2, 3));
+    assert!((result.inner.coord[[0, 0]] - 72. / 13.).abs() < 1e-12);
+
+    let square = object(vec![
+        ("volumes", reals(&[16.])),
+        ("offsets", naturals(&[0, 4])),
+        ("neighbors", naturals(&[0; 4])),
+        ("weights", reals(&[4.; 4])),
+        ("distances", reals(&[4.; 4])),
+        ("dimension", JsValue::from(2)),
+    ]);
+    let cells = ok(VoronoiCells::from_faces(&square));
+    assert_eq!(cells.inner.faces[0][0].pyramid_volume, 4.);
+    let input = object(vec![("cells", cells.into())]);
+    for log in [true, false] {
+        for exp in [true, false] {
+            let calc = ok(ContinuousCoordination::new(
+                Some(vec![-1., 0.5, -1.]),
+                Some(log),
+                Some(exp),
+            ));
+            let result = ok(calc.compute(&input));
+            assert_eq!(
+                result.inner.coord.dim(),
+                (1, 3 + usize::from(log) + usize::from(exp))
+            );
+            assert!(result.inner.coord.iter().all(|v| (v - 4.).abs() < 1e-12));
+        }
+    }
+    let none = ok(ContinuousCoordination::new(
+        Some(vec![]),
+        Some(false),
+        Some(false),
+    ));
+    assert_eq!(ok(none.compute(&input)).inner.coord.dim(), (1, 0));
+    Reflect::set(&square, &"dimension".into(), &1.into()).unwrap();
+    assert!(message(VoronoiCells::from_faces(&square)).contains("dimension"));
 }
 
 #[cfg(feature = "voronoi")]

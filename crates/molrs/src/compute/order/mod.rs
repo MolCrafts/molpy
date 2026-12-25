@@ -7,7 +7,7 @@
 //! | [`Nematic`] | nematic director + scalar order parameter from particle directors |
 //! | [`Cubatic`] | cubatic order parameter via simulated annealing |
 //! | [`SolidLiquid`] | Frenkel–ten Wolde solid/liquid bond classification from a [`QlmTable`] |
-//! | [`ContinuousCoordination`] | continuous coordination numbers from a [`QlmTable`] |
+//! | `ContinuousCoordination` | coordination from facet pyramids (feature `voronoi`) |
 //!
 //! Every bond-orientational parameter is one per-particle bond-harmonic
 //! average (`bond_average`): the spherical `Y_ℓm` for `q_ℓm`, the planar
@@ -16,6 +16,7 @@
 //! [`Batch`](crate::compute::Batch).
 
 mod bond_average;
+#[cfg(feature = "voronoi")]
 mod continuous_coordination;
 mod cubatic;
 mod hexatic;
@@ -25,6 +26,7 @@ mod steinhardt;
 
 pub use bond_average::QlmTable;
 pub(crate) use bond_average::{BondBasis, SphericalHarmonic};
+#[cfg(feature = "voronoi")]
 pub use continuous_coordination::{
     ContinuousCoordination, ContinuousCoordinationInput, ContinuousCoordinationResult,
 };

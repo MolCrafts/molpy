@@ -7036,11 +7036,14 @@ class ConductivitySumRule:
 
 @final
 class ContinuousCoordination:
-    """Continuous coordination number (``molrs::compute::ContinuousCoordination``)."""
-    def __new__(cls, power: float) -> Self: ...
-    def compute(
-        self, *, qlm: QlmTable, neighbors: Neighbors
-    ) -> ContinuousCoordinationResult: ...
+    """Continuous coordination from Voronoi facet pyramids."""
+    def __new__(
+        cls,
+        powers: Sequence[float] | None = None,
+        compute_log: bool | None = None,
+        compute_exp: bool | None = None,
+    ) -> Self: ...
+    def compute(self, *, cells: VoronoiCells) -> ContinuousCoordinationResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
@@ -7051,8 +7054,6 @@ class ContinuousCoordinationResult:
     (``molrs::compute::ContinuousCoordinationResult``)."""
     @property
     def coord(self) -> ArrayF: ...
-    @property
-    def l(self) -> int: ...
 
 @final
 class CorrelationFunction:
@@ -9186,6 +9187,15 @@ class VanHoveResult:
 class VoronoiCells:
     """A tessellation (``molrs::compute::VoronoiCells``): the ``volumes`` of
     the cells and the ``faces`` of each."""
+    @staticmethod
+    def from_faces(
+        volumes: ArrayF,
+        offsets: npt.NDArray[np.uintp],
+        neighbors: npt.NDArray[np.uintp],
+        weights: ArrayF,
+        distances: ArrayF,
+        dimension: int,
+    ) -> VoronoiCells: ...
     @property
     def faces(self) -> list[list[VoronoiFace]]: ...
     def neighbors(self, i: int) -> list[int]: ...
@@ -9227,6 +9237,8 @@ class VoronoiFace:
     def area(self) -> float: ...
     @property
     def neighbor(self) -> int: ...
+    @property
+    def pyramid_volume(self) -> float: ...
 
 @final
 class VoronoiIntegration:

@@ -21,8 +21,7 @@ output! {
 
 #[wasm_bindgen]
 impl SteinhardtResult {
-    /// The q_ℓm table of order `l` — `SolidLiquid`'s and
-    /// `ContinuousCoordination`'s `qlm`; `undefined` if `l` was not computed.
+    /// The q_ℓm table of order `l` — `SolidLiquid`'s `qlm`; `undefined` if `l` was not computed.
     pub fn qlm(&self, l: u32) -> Option<QlmTable> {
         self.inner.qlm(l).cloned().map(QlmTable::from)
     }
@@ -43,8 +42,9 @@ output! {
     SolidLiquidResult => mc::SolidLiquidResult
 }
 
+#[cfg(feature = "voronoi")]
 output! {
-    /// Continuous coordination number per particle.
+    /// Particle rows with requested powers, then enabled log and exp columns.
     ContinuousCoordinationResult => mc::ContinuousCoordinationResult
 }
 
@@ -157,33 +157,41 @@ impl SolidLiquid {
     }
 }
 
-/// Continuous coordination number from q_ℓm overlaps.
+/// Coordination from Voronoi facet pyramids, including periodic self-images.
+#[cfg(feature = "voronoi")]
 #[wasm_bindgen]
 pub struct ContinuousCoordination {
     inner: mc::ContinuousCoordination,
 }
 
+#[cfg(feature = "voronoi")]
 #[wasm_bindgen]
 impl ContinuousCoordination {
+    /// Powers default to [2], followed by log and exp unless disabled.
     #[wasm_bindgen(constructor)]
-    pub fn new(power: F) -> Result<ContinuousCoordination, JsError> {
+    pub fn new(
+        powers: Option<Vec<F>>,
+        compute_log: Option<bool>,
+        compute_exp: Option<bool>,
+    ) -> Result<ContinuousCoordination, JsError> {
         Ok(Self {
-            inner: mc::ContinuousCoordination::new(power)?,
+            inner: mc::ContinuousCoordination::new(powers, compute_log, compute_exp)?,
         })
     }
 
-    /// `{ qlm, neighbors }`: `qlm` from `SteinhardtResult.qlm(l)`.
+    /// `{ cells }` from RadicalVoronoi or VoronoiCells.from_faces.
     pub fn compute(&self, data: &JsValue) -> Result<ContinuousCoordinationResult, JsError> {
         let data = Fields::new(data, "ContinuousCoordination")?;
-        let qlm = data.handle::<QlmTable>("qlm", "QlmTable")?;
-        let neighbors = data.neighbors("neighbors")?;
+        let cells = data.handle::<super::voronoi::VoronoiCells>("cells", "VoronoiCells")?;
         let input = mc::ContinuousCoordinationInput {
-            qlm: &qlm.inner,
-            neighbors: &neighbors,
+            cells: &cells.inner,
         };
         Ok(self.inner.compute(input)?.into())
     }
 }
+
+#[cfg(feature = "voronoi")]
+described!(ContinuousCoordination => mc::ContinuousCoordination,);
 
 /// Nematic order tensor of per-particle directors.
 #[wasm_bindgen]
@@ -259,7 +267,6 @@ described!(
     Steinhardt => mc::Steinhardt,
     Hexatic => mc::Hexatic,
     SolidLiquid => mc::SolidLiquid,
-    ContinuousCoordination => mc::ContinuousCoordination,
     Nematic => mc::Nematic,
     Cubatic => mc::Cubatic,
 );

@@ -1,7 +1,9 @@
 //! Per-cell geometry for the radical (Laguerre) Voronoi tessellation.
 
+use crate::compute::ComputeError;
 use crate::op::vec3::{cross, dot, norm, sub};
 use molrs::op::F;
+use ndarray::ArrayView1;
 
 /// One bounding face of a cell: its area and the index of the neighbour cell
 /// across it. `neighbor < 0` ([`VORONOI_BOUNDARY`]) marks a residual
@@ -11,8 +13,10 @@ use molrs::op::F;
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct VoronoiFace {
-    /// Face area (Å²).
+    /// Face area (Å²), or edge length (Å) in 2D.
     pub area: F,
+    /// Signed volume from generator to face (Å³), or triangle area (Å²) in 2D.
+    pub pyramid_volume: F,
     /// Index of the generator across this face (an atom/probe index), or a
     /// negative sentinel for an unclipped initial-box face.
     pub neighbor: i64,
@@ -39,13 +43,100 @@ pub const VORONOI_BOUNDARY: i64 = -1;
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct VoronoiCells {
-    /// Cell volume per generator (Å³).
+    /// Cell volume (Å³), or area (Å²) in 2D.
     pub volumes: Vec<F>,
     /// Bounding faces per generator.
     pub faces: Vec<Vec<VoronoiFace>>,
 }
 
 impl VoronoiCells {
+    /// Import ordinary Voronoi faces grouped by generator. Offsets delimit
+    /// directed faces, including separate images of the same neighbor.
+    /// In dimension d, volumes have units Å^d, weights Å^(d−1), distances Å.
+    ///
+    /// # Errors
+    /// Refuses inconsistent offsets, lengths, indices or dimensions and
+    /// nonpositive or nonfinite geometry.
+    pub fn from_faces(
+        volumes: ArrayView1<'_, F>,
+        offsets: ArrayView1<'_, usize>,
+        neighbors: ArrayView1<'_, usize>,
+        weights: ArrayView1<'_, F>,
+        distances: ArrayView1<'_, F>,
+        dimension: usize,
+    ) -> Result<Self, ComputeError> {
+        if !matches!(dimension, 2 | 3) {
+            return Err(ComputeError::OutOfRange {
+                field: "dimension",
+                value: dimension.to_string(),
+            });
+        }
+        let n = volumes.len();
+        let m = neighbors.len();
+        for (what, expected, got) in [
+            ("offsets", n + 1, offsets.len()),
+            ("weights", m, weights.len()),
+            ("distances", m, distances.len()),
+        ] {
+            if got != expected {
+                return Err(ComputeError::DimensionMismatch {
+                    what,
+                    expected,
+                    got,
+                });
+            }
+        }
+        if offsets[0] != 0 || offsets[n] != m || !offsets.iter().is_sorted() {
+            return Err(ComputeError::BadShape {
+                expected: format!("nondecreasing offsets from 0 to {m}"),
+                got: offsets.to_string(),
+            });
+        }
+        let mut faces = Vec::with_capacity(n);
+        for (i, &volume) in volumes.iter().enumerate() {
+            if !volume.is_finite() || volume <= 0.0 {
+                return Err(ComputeError::OutOfRange {
+                    field: "volumes",
+                    value: volume.to_string(),
+                });
+            }
+            let range = offsets[i]..offsets[i + 1];
+            let mut row = Vec::with_capacity(range.len());
+            for j in range {
+                let neighbor = neighbors[j];
+                if neighbor >= n {
+                    return Err(ComputeError::OutOfRange {
+                        field: "neighbors",
+                        value: neighbor.to_string(),
+                    });
+                }
+                let area = weights[j];
+                let distance = distances[j];
+                let pyramid_volume = area * distance / (2 * dimension) as F;
+                if area <= 0.0
+                    || distance <= 0.0
+                    || !pyramid_volume.is_finite()
+                    || pyramid_volume <= 0.0
+                {
+                    return Err(ComputeError::OutOfRange {
+                        field: "face weights and distances",
+                        value: format!("face {j}: {area}, {distance}"),
+                    });
+                }
+                row.push(VoronoiFace {
+                    neighbor: neighbor as i64,
+                    area,
+                    pyramid_volume,
+                });
+            }
+            faces.push(row);
+        }
+        Ok(Self {
+            volumes: volumes.to_vec(),
+            faces,
+        })
+    }
+
     /// Sum of all cell volumes — equals the box volume for a correct periodic
     /// tessellation (the headline invariant).
     pub fn total_volume(&self) -> F {
@@ -215,7 +306,7 @@ impl Poly {
     }
 
     /// Cell volume via outward-face tetrahedra from the origin (the generator,
-    /// which is interior): `V = (1/6) Σ_face Σ_fan v0·(va×vb)`.
+    /// possibly outside a radical cell): `V = (1/6) Σ_face Σ_fan v0·(va×vb)`.
     pub(crate) fn volume(&self) -> F {
         let mut v6 = 0.0;
         for (_, lp) in &self.faces {
@@ -246,6 +337,8 @@ impl Poly {
                 }
                 VoronoiFace {
                     area: 0.5 * norm(an),
+                    // an = twice the oriented area. The generator is at the origin.
+                    pyramid_volume: dot(self.verts[lp[0]], an) / 6.0,
                     neighbor: *nid,
                 }
             })

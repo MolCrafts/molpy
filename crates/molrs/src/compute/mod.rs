@@ -241,7 +241,7 @@
 //! |---|---|---|
 //! | `disp` — bond *directions* | [`Steinhardt`], [`Hexatic`], [`Pmft`], [`BondOrientationalOrder`], [`LocalDescriptors`], [`LocalBondProjection`], [`EnvironmentMatch`] | `NeighborColumns::DISP` or `FULL` |
 //! | `dist_sq` — distances | [`Rdf`], [`CorrelationFunction`], [`LocalDensity`], [`PairPresence`] (each takes any `PairSource`); [`HBonds`] | `NeighborColumns::DIST_SQ` or `FULL` |
-//! | indices only — connectivity | [`Cluster`], [`AngularSeparationNeighbor`], and the pairs of a [`QlmTable`] in [`SolidLiquid`] and [`ContinuousCoordination`] | any policy, `INDICES_ONLY` included |
+//! | indices only — connectivity | [`Cluster`], [`AngularSeparationNeighbor`], and the pairs of a [`QlmTable`] in [`SolidLiquid`] | any policy, `INDICES_ONLY` included |
 //!
 //! `FULL` means *every column is present*. It never means a bidirectional pair
 //! list — pair direction is an independent property, recorded by the table's
@@ -344,7 +344,7 @@
 //! | `diffraction` | [`StaticStructureFactorDebye`], [`StaticStructureFactorDirect`], [`DiffractionPattern`] |
 //! | `dynamics` | [`VanHove`] G(r, t), [`PairPresence`] and its [`Presence`] series |
 //! | `hbond` | [`HBonds`]: detection, presence series and network components |
-//! | `order` | the one bond-harmonic average ([`QlmTable`]) behind [`Steinhardt`], [`Hexatic`], [`SolidLiquid`], [`ContinuousCoordination`]; [`Nematic`], [`Cubatic`] |
+//! | `order` | the one bond-harmonic average ([`QlmTable`]) behind [`Steinhardt`], [`Hexatic`], [`SolidLiquid`]; Voronoi-based `ContinuousCoordination` (feature `voronoi`); [`Nematic`], [`Cubatic`] |
 //! | `environment` | [`BondOrientationalOrder`], [`LocalDescriptors`], [`LocalBondProjection`], [`EnvironmentMatch`], angular separation |
 //! | `pmft` | one [`Pmft`] over a [`PairCoordinate`] ([`R12`], [`Xy`], [`Xyt`], [`Xyz`]) |
 //! | `cluster` | [`Cluster`]: connected components of a neighbour table, optionally merged by a partition |
@@ -441,11 +441,14 @@ pub use grid::{Gaussian, Indicator, RegularGrid, SpreadKernel, StencilReach};
 pub use hbond::{HBond, HBondCriterion, HBondDistanceKind, HBonds, HBondsInput, HBondsResult};
 pub use kinetic::{KineticEnergy, KineticEnergyInput, KineticEnergyResult};
 pub use kmeans::{Kmeans, KmeansInput, KmeansResult};
+#[cfg(feature = "voronoi")]
 pub use order::{
-    ContinuousCoordination, ContinuousCoordinationInput, ContinuousCoordinationResult, Cubatic,
-    CubaticInput, CubaticResult, Hexatic, HexaticInput, HexaticResult, Nematic, NematicInput,
-    NematicResult, QlmTable, SolidLiquid, SolidLiquidInput, SolidLiquidResult, Steinhardt,
-    SteinhardtInput, SteinhardtResult,
+    ContinuousCoordination, ContinuousCoordinationInput, ContinuousCoordinationResult,
+};
+pub use order::{
+    Cubatic, CubaticInput, CubaticResult, Hexatic, HexaticInput, HexaticResult, Nematic,
+    NematicInput, NematicResult, QlmTable, SolidLiquid, SolidLiquidInput, SolidLiquidResult,
+    Steinhardt, SteinhardtInput, SteinhardtResult,
 };
 pub use percolation::{Percolation, PercolationInput, PercolationResult};
 pub use piercing::{RingPiercing, RingPiercingInput, RingPiercingResult};

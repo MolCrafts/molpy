@@ -313,8 +313,7 @@ fn pair_index(i: u32, j: u32, n: usize, k: usize) -> Result<(usize, usize), Comp
 ///
 /// Produced by [`Steinhardt`](crate::compute::Steinhardt) (through
 /// [`SteinhardtResult::qlm`](crate::compute::SteinhardtResult::qlm)) and read
-/// by [`SolidLiquid`](crate::compute::SolidLiquid) and
-/// [`ContinuousCoordination`](crate::compute::ContinuousCoordination), so the
+/// by [`SolidLiquid`](crate::compute::SolidLiquid), so the
 /// harmonics are evaluated once. Values are dimensionless.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]

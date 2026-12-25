@@ -198,9 +198,7 @@ pub struct SteinhardtResult {
 
 impl SteinhardtResult {
     /// The `q_ℓm` table of degree `l`; `None` when `l` was not configured.
-    /// This is the table [`SolidLiquid`](crate::compute::SolidLiquid) and
-    /// [`ContinuousCoordination`](crate::compute::ContinuousCoordination)
-    /// read, so the harmonics are evaluated once.
+    /// This is the table [`SolidLiquid`](crate::compute::SolidLiquid) reads, so the harmonics are evaluated once.
     pub fn qlm(&self, l: u32) -> Option<&QlmTable> {
         self.l
             .iter()

@@ -182,6 +182,7 @@ mod tests {
     fn ring() -> VoronoiCells {
         let face = |neighbor| VoronoiFace {
             area: 1.0,
+            pyramid_volume: 0.5,
             neighbor,
         };
         VoronoiCells {

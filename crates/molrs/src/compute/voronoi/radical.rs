@@ -473,6 +473,40 @@ mod tests {
         assert!((cells.volumes[0] - 210.0).abs() < 1e-9);
         assert_eq!(cells.faces[0].len(), 6);
         assert!(cells.faces[0].iter().all(|f| f.neighbor == 0));
+        assert!(
+            cells.faces[0]
+                .iter()
+                .all(|f| (f.pyramid_volume - 35.).abs() < 1e-12)
+        );
+    }
+
+    #[test]
+    fn periodic_images_have_individual_pyramids() {
+        let cells = tessellate(
+            &array![[-0.5, 0., 0.], [0.5, 0., 0.]],
+            &[0.; 2],
+            &periodic([4.; 3]),
+        );
+        for (i, faces) in cells.faces.iter().enumerate() {
+            assert!((cells.volumes[i] - 32.).abs() < 1e-12);
+            let mut fractions: Vec<_> = faces
+                .iter()
+                .map(|face| {
+                    let area = if face.neighbor == i as i64 { 8. } else { 16. };
+                    assert!((face.area - area).abs() < 1e-12);
+                    face.pyramid_volume / cells.volumes[i]
+                })
+                .collect();
+            fractions.sort_by(F::total_cmp);
+            assert_eq!(fractions.len(), 6);
+            for (got, want) in
+                fractions
+                    .iter()
+                    .zip([1. / 12., 1. / 6., 1. / 6., 1. / 6., 1. / 6., 1. / 4.])
+            {
+                assert!((got - want).abs() < 1e-12);
+            }
+        }
     }
 
     /// A simple cubic lattice: every cell is the unit cube with six faces.

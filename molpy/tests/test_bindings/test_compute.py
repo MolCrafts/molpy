@@ -108,7 +108,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "Steinhardt": {"l": [6]},
     "Hexatic": {"k": 6},
     "SolidLiquid": {},
-    "ContinuousCoordination": {"power": 2.0},
+    "ContinuousCoordination": {},
     "Nematic": {},
     "Cubatic": {},
     "BondOrientationalOrder": {"n_theta": 4, "n_phi": 8},
