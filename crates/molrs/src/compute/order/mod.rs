@@ -24,7 +24,7 @@ mod solid_liquid;
 mod steinhardt;
 
 pub use bond_average::QlmTable;
-pub(crate) use bond_average::{BondBasis, SphericalHarmonic};
+pub(crate) use bond_average::SphericalHarmonic;
 pub use continuous_coordination::{
     ContinuousCoordination, ContinuousCoordinationInput, ContinuousCoordinationResult,
 };

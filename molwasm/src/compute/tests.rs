@@ -438,7 +438,7 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     holds_spec_defaults(ok(Cubatic::new(None, None, None, None, None, None)), &[]);
 
     holds_spec_defaults(ok(BondOrientationalOrder::new(8, 16)), &[]);
-    holds_spec_defaults(LocalDescriptors::new(4), &[]);
+    holds_spec_defaults(ok(LocalDescriptors::new(4, None, None)), &[]);
     holds_spec_defaults(LocalBondProjection::new(), &[]);
     holds_spec_defaults(ok(EnvironmentMatch::new(0.3, None, None)), &[]);
     holds_spec_defaults(ok(AngularSeparationGlobal::new(None)), &[]);
@@ -796,6 +796,49 @@ fn presence_round_trips_into_survival_through_to_json() {
 }
 
 #[wasm_bindgen_test]
+fn local_descriptor_frames() {
+    let sites = [[0.; 3], [1., 0., 0.], [1.5, 0., 0.]];
+    let data = object(vec![
+        ("neighbors", neighbors(&sites, 10., 2.).into()),
+        (
+            "orientations",
+            reals(&[1., 0., 0., 1., 1., 0., 0., 1., 1., 0., 0., 1.]),
+        ),
+    ]);
+    let calc = ok(LocalDescriptors::new(
+        1,
+        Some("particle_local".into()),
+        Some(1),
+    ));
+    let r = ok(calc.compute(&data));
+    let amplitude = (3. / (8. * std::f64::consts::PI)).sqrt();
+    assert!((r.inner.descriptor(0, 1, 1).unwrap().im - amplitude).abs() < 1e-12);
+    assert_eq!(
+        r.inner
+            .features()
+            .column(0)
+            .iter()
+            .filter(|&&x| x == 0.)
+            .count(),
+        1
+    );
+    let local = ok(LocalDescriptors::new(1, Some("neighborhood".into()), None));
+    assert!(local.compute(&data).is_err());
+    let input = object(vec![("neighbors", neighbors(&sites, 10., 2.).into())]);
+    assert!(calc.compute(&input).is_err());
+    assert!(
+        (ok(local.compute(&input))
+            .inner
+            .descriptor(0, 1, 1)
+            .unwrap()
+            .re
+            + amplitude)
+            .abs()
+            < 1e-12
+    );
+}
+
+#[wasm_bindgen_test]
 fn local_bond_projection_preserves_scale_and_undefined_directions() {
     let sites = [[0.0; 3], [2.0, 0.0, 0.0], [6.0; 3], [6.0; 3]];
     let data = object(vec![
@@ -1004,10 +1047,12 @@ fn scattering_respects_the_box_and_requires_particles() {
 #[wasm_bindgen_test]
 fn environment_and_pmft_read_neighbour_handles() {
     let sites = lattice(3);
-    let descriptors = ok(LocalDescriptors::new(2).compute(&object(vec![(
-        "neighbors",
-        neighbors(&sites, 3.0, 1.1).into(),
-    )])));
+    let descriptors = ok(
+        ok(LocalDescriptors::new(2, None, None)).compute(&object(vec![(
+            "neighbors",
+            neighbors(&sites, 3.0, 1.1).into(),
+        )])),
+    );
     assert_eq!(descriptors.inner.l_max, 2);
 
     let plane = [[1.0, 1.0, 0.0], [1.5, 1.0, 0.0], [1.0, 1.5, 0.0]];

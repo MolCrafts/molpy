@@ -104,7 +104,7 @@ analysis family has its own page under [Compute](../compute/index.md).
 | protein torsions | `ProteinTorsions`, `ProteinTorsionsResult` | [Protein torsions](../compute/protein-torsions.md) |
 | spatial | `SpatialDistribution`, `RegularGrid` | [Spatial](../compute/spatial.md) |
 | order | `Steinhardt`, `Hexatic`, `SolidLiquid`, `ContinuousCoordination`, `Nematic`, `Cubatic` | [Order](../compute/order.md) |
-| environment | `BondOrientationalOrder`, `LocalDescriptors`, `EnvironmentMatch`, `AngularSeparationNeighbor`, `AngularSeparationGlobal`, `LocalBondProjection` | [Environment](../compute/environment.md) |
+| environment | `BondOrientationalOrder`, [`LocalDescriptors`](../compute/environment.md#bond-descriptors), `EnvironmentMatch`, `AngularSeparationNeighbor`, `AngularSeparationGlobal`, `LocalBondProjection` | [Environment](../compute/environment.md) |
 | shape | `CenterOfMass`, `GyrationTensor`, `InertiaTensor`, `KineticEnergy` | [Shape](../compute/shape.md) |
 | cluster | `Cluster` | [Cluster](../compute/cluster.md) |
 | residue distances | `ResidueContacts` → `ResidueContactsResult` (minimum or soft minimum in Å for each frame and retained pair) | [Residue contacts](../compute/persist.md#residue-contact-distances) |

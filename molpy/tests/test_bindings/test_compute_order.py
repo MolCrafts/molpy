@@ -271,6 +271,77 @@ class TestEnvironment:
         z = result.descriptor(0, 0, 0)
         assert isinstance(z, complex)
         assert result.descriptor(0, 3, 0) is None
+        features = result.features
+        assert np.shares_memory(features, result.features)
+        del result
+        assert features[0, 0] == z.real
+        with pytest.raises(ValueError):
+            features.setflags(write=True)
+        with pytest.raises(ValueError):
+            features[0, 0] = 0.0
+
+    def test_descriptor_frames(self):
+        nb = mp.core.Neighbors(
+            False,
+            2,
+            3,
+            [1, 0, 1],
+            [0, 1, 1],
+            disp=[[2.0, 0.0, 0.0], [0.0] * 3, [0.0, 1.0, 0.0]],
+        )
+        q = np.array([[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 0.0]])
+        calc = mp.compute.LocalDescriptors(
+            1, mode="particle_local", max_num_neighbors=1
+        )
+        result = calc.compute(neighbors=nb, orientations=q)
+        assert result.descriptor(0, 1, 1) == pytest.approx(
+            1j * np.sqrt(3 / (8 * np.pi))
+        )
+        assert result.descriptor(1, 1, 0) == pytest.approx(-np.sqrt(3 / (4 * np.pi)))
+        np.testing.assert_array_equal(result.features[2], np.zeros(8))
+        np.testing.assert_array_equal(
+            result.features, calc.compute(neighbors=nb, orientations=-q).features
+        )
+        local = mp.compute.LocalDescriptors(0, mode="neighborhood").compute(
+            neighbors=nb
+        )
+        np.testing.assert_allclose(local.features[:, 0], 1 / np.sqrt(4 * np.pi))
+        for invalid in (None, q[:2], q[:, :3], q * 0, np.full_like(q, np.nan)):
+            with pytest.raises(ValueError):
+                calc.compute(neighbors=nb, orientations=invalid)
+        with pytest.raises(ValueError):
+            mp.compute.LocalDescriptors(1).compute(neighbors=nb, orientations=q)
+        with pytest.raises(ValueError):
+            mp.compute.LocalDescriptors(1, mode="unknown")
+
+    def test_descriptor_neighborhood_pole(self):
+        # The second bond is orthogonal to the other three and has the
+        # largest inertia eigenvalue (43). Only zonal harmonics survive.
+        nb = mp.core.Neighbors(
+            False,
+            4,
+            1,
+            [0] * 4,
+            [0, 1, 2, 3],
+            disp=[[1, 2, 1], [-1, 0, 1], [-3, 1, -3], [-1, -4, -1]],
+        )
+        result = mp.compute.LocalDescriptors(6, mode="neighborhood").compute(
+            neighbors=nb
+        )
+        expected = np.zeros(49, dtype=complex)
+        for degree in range(7):
+            expected[degree * (degree + 1)] = (-1) ** degree * np.sqrt(
+                (2 * degree + 1) / (4 * np.pi)
+            )
+        np.testing.assert_allclose(
+            result.features[1].view(complex), expected, atol=1e-14, rtol=0
+        )
+
+    def test_descriptor_invalid_bonds(self):
+        for i, j, x in ((1, 0, 1.0), (0, 1, 1.0), (0, 0, np.inf)):
+            nb = mp.core.Neighbors(False, 1, 1, [i], [j], disp=[[x, 0.0, 0.0]])
+            with pytest.raises(ValueError):
+                mp.compute.LocalDescriptors(1).compute(neighbors=nb)
 
     def test_local_bond_projection(self, fcc):
         points, nb = fcc
