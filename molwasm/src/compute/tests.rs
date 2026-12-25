@@ -732,6 +732,14 @@ fn order_tables_flow_from_steinhardt_to_solid_liquid() {
 }
 
 #[wasm_bindgen_test]
+fn truncated_pca_serializes_full_variance() {
+    let features = shaped(vec![2., 0., -2., 0., 0., 1., 0., -1.], &[4, 2]);
+    let fit = ok(ok(Pca::new(1, Some(false))).compute(&object(vec![("features", features)])));
+    let total = get(&ok(fit.to_json()), "total_variance").as_f64().unwrap();
+    assert!((total - 10. / 3.).abs() < 1e-12);
+}
+
+#[wasm_bindgen_test]
 fn cartesian_pca_projects_new_rows() {
     let features = shaped(vec![1.0, 7.0, 5.0, 7.0], &[2, 2]);
     let fit = ok(ok(Pca::new(1, Some(false))).compute(&object(vec![("features", features)])));

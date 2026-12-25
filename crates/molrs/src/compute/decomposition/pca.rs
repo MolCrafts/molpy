@@ -50,6 +50,8 @@ pub struct PcaResult {
     pub coords: Array2<F>,
     /// Explained variance of each component, descending.
     pub variance: Array1<F>,
+    /// Trace of the full sample covariance before component selection.
+    pub total_variance: F,
     /// Principal axes as columns, `n_features × n_components`.
     pub axes: Array2<F>,
     /// Training means, one per input feature.
@@ -206,6 +208,7 @@ impl Compute for Pca {
         }
 
         let cov = z.t().dot(&z) / n_minus_1;
+        let total_variance = cov.diag().sum();
         let (values, vectors) = eigh_sym(cov.as_slice().expect("contiguous Gram matrix"), n_cols);
         let k = self.n_components;
         let mut axes = Array2::from_shape_fn((n_cols, k), |(r, c)| vectors[r * n_cols + c]);
@@ -224,6 +227,7 @@ impl Compute for Pca {
             axes,
             mean,
             scale,
+            total_variance,
             variance: Array1::from_iter(values.into_iter().take(k)),
         })
     }
@@ -376,6 +380,18 @@ mod tests {
     }
 
     #[test]
+    fn truncated_fit_keeps_the_full_trace() {
+        let rows = array![[2., 0.], [-2., 0.], [0., 1.], [0., -1.]];
+        let fit = Pca::new(1)
+            .unwrap()
+            .with_standardize(false)
+            .compute(PcaInput { features: &rows })
+            .unwrap();
+        assert!((fit.total_variance - 10. / 3.).abs() < 1e-12);
+        assert!((fit.variance[0] / fit.total_variance - 0.8).abs() < 1e-12);
+    }
+
+    #[test]
     fn stationary_coordinates_and_two_frames_keep_the_null_space() {
         let pca = Pca::new(2).unwrap().with_standardize(false);
         let rows = array![[1., 7.], [5., 7.]];
@@ -393,6 +409,7 @@ mod tests {
         }
         let still = Array2::from_elem((3, 2), 0.1);
         let fixed = pca.compute(PcaInput { features: &still }).unwrap();
+        assert_eq!(fixed.total_variance, 0.);
         assert_eq!(fixed.variance, array![0., 0.]);
         assert_eq!(fixed.coords, Array2::<F>::zeros((3, 2)));
         assert_eq!(fixed.axes, Array2::<F>::eye(2));
@@ -417,6 +434,7 @@ mod tests {
     fn standardized_transform_uses_training_deviations() {
         let fit = pca(1, &array![[0., 1.], [1., 3.], [2., 5.]]).unwrap();
         assert_eq!(fit.scale, array![1., 2.]);
+        assert_eq!(fit.total_variance, 2.);
         let held = array![[3., 7.]];
         let scores = fit.transform(PcaInput { features: &held }).unwrap();
         assert!((scores[[0, 0]] - 2. * std::f64::consts::SQRT_2).abs() < 1e-12);

@@ -11,8 +11,8 @@ use super::output::py_result;
 use super::spec::described;
 
 py_result! {
-    /// Fitted PCA with training scores (coords), variance, column axes, mean and scale.
-    PyPcaResult(PcaResult) as "PcaResult" { coords, variance, axes, mean, scale }
+    /// Fitted PCA with training scores (coords), per-component and total variance, axes, mean and scale.
+    PyPcaResult(PcaResult) as "PcaResult" { coords, variance, total_variance, axes, mean, scale }
 }
 
 #[pymethods]

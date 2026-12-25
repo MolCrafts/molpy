@@ -42,11 +42,17 @@ fit = mp.compute.Pca(2, standardize=False).compute(features=frames)
 later = np.array([[6., 4., 7.]])
 scores = fit.transform(features=later)
 np.testing.assert_allclose(scores, [[3., 2.]])
+np.testing.assert_allclose(np.cumsum(fit.variance) / fit.total_variance, [0.8, 1.0])
 ```
 
 Each column of `fit.axes` gives one principal direction in feature order.
 For coordinates in Å, `fit.coords` contains training scores in Å and
 `fit.variance` gives the corresponding variances in Å², largest first.
+The total variance includes every direction, even when you keep only one.
+For positive `fit.total_variance`, divide the cumulative sum of retained
+variances by this total to get the fraction explained. A stationary
+trajectory has zero total variance, so these fractions are undefined.
+
 The fitted `mean` and `scale` let you compare later frames in the same basis.
 In either mode, `transform` computes
 `((later - fit.mean) / fit.scale) @ fit.axes`. In covariance mode all scales

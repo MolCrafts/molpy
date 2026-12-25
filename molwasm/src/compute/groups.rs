@@ -70,7 +70,7 @@ output! {
 }
 
 output! {
-    /// Training `coords`, `variance`, column `axes`, `mean` and `scale`.
+    /// Training `coords`, `variance`, `total_variance`, column `axes`, `mean` and `scale`.
     /// A `FeatureMatrix`.
     PcaResult => mc::PcaResult
 }
