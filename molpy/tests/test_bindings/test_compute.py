@@ -7,7 +7,7 @@ tests pin what the binding itself owns:
   ``{spec.name for spec in ComputeSpec.all()}``;
 * **signature parity** — ``__init__`` takes exactly the spec's parameters and
   ``compute`` exactly the spec's input fields, every optional one ``None``; a
-  stream only (``Msd``, ``Vacf``, ``Rdf``, ``ContactSurvival``, ``EnergyDrift``) has no ``compute`` and its
+  stream only (``Msd``, ``Vacf``, ``Rdf``, ``SiteRdf``, ``ContactSurvival``, ``EnergyDrift``) has no ``compute`` and its
   accumulator's ``push`` takes every spec input;
 * **defaults parity** — a class built from its required arguments alone holds
   the spec's defaults (``tunables()``), so no default is typed in a binding;
@@ -83,6 +83,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "RamanSpectrum": {},
     # binned and gridded structure
     "Rdf": {"n_bins": 10, "r_max": 2.0, "r_min": 0.0},
+    "SiteRdf": {"n_bins": 10, "r_max": 2.0, "r_min": 0.0},
     "CorrelationFunction": {"n_bins": 10, "r_max": 2.0, "r_min": 0.0},
     "MassDensity": {},
     "LocalDensity": {"r_max": 1.5},
@@ -164,7 +165,7 @@ def _compute_classes() -> set[str]:
     }
 
 
-STREAMS = {"Msd", "Vacf", "Rdf", "EnergyDrift", "ContactSurvival"}
+STREAMS = {"Msd", "Vacf", "Rdf", "SiteRdf", "EnergyDrift", "ContactSurvival"}
 
 
 def _is_stream(name: str) -> bool:

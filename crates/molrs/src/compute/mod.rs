@@ -453,7 +453,7 @@ pub use porosity::{
     FreeVolume, FreeVolumeInput, FreeVolumeResult, PoreSizeDistribution, PoreSizeDistributionInput,
     PoreSizeDistributionResult,
 };
-pub use rdf::{Rdf, RdfAccumulator, RdfResult};
+pub use rdf::{Rdf, RdfAccumulator, RdfResult, SiteRdf, SiteRdfAccumulator, SiteRdfResult};
 /// Crate-internal: the input guards every neighbor-consuming kernel calls
 /// before it reads `disp` (Å) or `dist_sq` (Å²), or before it updates both
 /// endpoints of a row and so depends on the table being half-shell.
