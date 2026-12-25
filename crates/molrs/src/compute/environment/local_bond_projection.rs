@@ -98,10 +98,27 @@ impl Compute for LocalBondProjection {
         let disp = require_disp(nlist)?;
         let mut projections = Array2::zeros((nlist.n_pairs(), refs.len()));
         let mut normed_projections = Array2::zeros(projections.dim());
-        for (b, row) in disp.outer_iter().enumerate() {
-            let bond = to_vec3(row);
+        // Neighbors stores packed triples and both outputs are row-major.
+        let bonds = disp
+            .as_slice()
+            .expect("packed displacements")
+            .as_chunks::<3>()
+            .0;
+        let raw_rows = projections
+            .as_slice_mut()
+            .expect("row-major projections")
+            .chunks_exact_mut(refs.len());
+        let normed_rows = normed_projections
+            .as_slice_mut()
+            .expect("row-major normalized projections")
+            .chunks_exact_mut(refs.len());
+        for ((&bond, &point), (raw, normed)) in bonds
+            .iter()
+            .zip(nlist.point_indices())
+            .zip(raw_rows.zip(normed_rows))
+        {
             let local = if let Some(q) = &orientations {
-                let j = nlist.point_indices()[b] as usize;
+                let j = point as usize;
                 let &rotation = q.get(j).ok_or_else(|| ComputeError::OutOfRange {
                     field: "point index",
                     value: j.to_string(),
@@ -110,7 +127,6 @@ impl Compute for LocalBondProjection {
             } else {
                 bond
             };
-            let mut normed = normed_projections.row_mut(b);
             if bond == [0.0; 3] {
                 normed.fill(F::NAN);
                 continue;
@@ -120,7 +136,6 @@ impl Compute for LocalBondProjection {
             if length < F::MIN_POSITIVE.sqrt() || !length.is_finite() {
                 length = bond[0].hypot(bond[1]).hypot(bond[2]);
             }
-            let mut raw = projections.row_mut(b);
             for (k, &axis) in refs.iter().enumerate() {
                 raw[k] = vec3::dot(local, axis);
                 normed[k] = raw[k] / length;
