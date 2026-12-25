@@ -2,6 +2,7 @@
 
 use std::sync::LazyLock;
 
+use crate::compute::Rmsf;
 use crate::compute::{
     AngularSeparationGlobal, AngularSeparationNeighbor, BinaryTransport, BondOrientationalOrder,
     CenterOfMass, CloseContacts, Cluster, CombinedDistribution, ComputeSpec, ConductivitySumRule,
@@ -43,6 +44,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         Survival::spec(),
         ContactSurvival::spec(),
         EnergyDrift::spec(),
+        Rmsf::spec(),
         Derivative::spec(),
         Unwrap::spec(),
         Spectrum::spec(),

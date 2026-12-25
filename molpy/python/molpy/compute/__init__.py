@@ -16,11 +16,11 @@ Every compute class has the same two steps:
   ``CombinedDistribution``, ``SpatialDistribution``) takes one list per field,
   an entry per frame. Nothing here reads a ``Frame``.
 
-Five are **streams only**, as in the core (``molrs::compute::Stream``):
-``Msd``, ``Vacf``, ``Rdf``, ``ContactSurvival`` and ``EnergyDrift`` have no ``compute``.
+Six are **streams only**, as in the core (``molrs::compute::Stream``):
+``Msd``, ``Rmsf``, ``Vacf``, ``Rdf``, ``ContactSurvival`` and ``EnergyDrift`` have no ``compute``.
 ``x.accumulator()`` hands out an accumulator (:class:`CorrelatorAccumulator` /
 :class:`RdfAccumulator` / :class:`ContactSurvivalAccumulator` /
-:class:`EnergyDriftAccumulator`);
+:class:`EnergyDriftAccumulator` / :class:`RmsfAccumulator`);
 ``push`` one frame at a time and ``finish()`` reads the result, which does not
 consume the accumulator — memory stays bounded whatever the trajectory
 length.
@@ -167,6 +167,9 @@ from molpy._core import (
     ReorientationAcf,
     RingPiercing,
     RingPiercingResult,
+    Rmsf,
+    RmsfAccumulator,
+    RmsfResult,
     RotationalAutocorrelation,
     RouseModes,
     RouseModesResult,
@@ -351,6 +354,9 @@ __all__ = [
     "RdfResult",
     "RegularGrid",
     "ReorientationAcf",
+    "Rmsf",
+    "RmsfAccumulator",
+    "RmsfResult",
     "RotationalAutocorrelation",
     "RouteAgreement",
     "RouteAgreementCheck",

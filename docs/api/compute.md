@@ -13,7 +13,8 @@ Every analysis is a class with one method. The constructor takes the
 configuration that defines the measurement — bins, cutoffs, `max_lag`, a
 window, a tolerance — and nothing else. `compute(...)` takes the data, always
 by keyword: arrays, the sample interval `dt`, neighbour tables, a partition,
-or the result of another compute. Three are streams instead: `Msd`, `Vacf`
+or the result of another compute. The streams `Msd`, [`Rmsf`](../compute/rmsf.md),
+`Vacf`, `ContactSurvival`, `EnergyDrift`
 and `Rdf` have no `compute`; `x.accumulator()` hands out an accumulator that
 takes one frame per `push(...)`, and `finish()` reads the result. Every
 optional setting defaults to `None`,
@@ -98,6 +99,7 @@ analysis family has its own page under [Compute](../compute/index.md).
 | hbond | `HBonds` | [HBond](../compute/hbond.md) |
 | voronoi | `RadicalVoronoi`, `VoronoiIntegration`, `VoronoiDomainAnalysis`, `VoronoiVoidAnalysis`, `MolecularMoments`, `FiniteFieldPolarizability` | [Voronoi](../compute/voronoi.md) |
 | msd | `Msd`, `Unwrap` → `LinearFit` | [MSD](../compute/msd.md) |
+| rmsf | `Rmsf` → `RmsfResult.residues` | [RMSF](../compute/rmsf.md) |
 | vacf | `Vacf` → `CumulativeTrapezoid` → `Plateau` | [VACF](../compute/vacf.md) |
 | pmsd | `DipoleMoment` → `Msd` → `LinearFit` | [PMSD](../compute/pmsd.md) |
 | jacf | `CurrentAcf` → `CumulativeTrapezoid` | [JACF](../compute/jacf.md) |

@@ -160,6 +160,7 @@ fn cases() -> Result<Vec<Case>, ComputeError> {
         case(Survival::new(SurvivalKind::Continuous, 8)),
         case(ContactSurvival::new(2.0, 4)?),
         case(EnergyDrift::new(4)?),
+        case(Rmsf),
         case(Derivative::new(Stencil::Central)),
         case(Unwrap::new()),
         case(Spectrum::new(Window::Hann, 2)?),

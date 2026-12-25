@@ -49,6 +49,7 @@ mod piercing;
 mod pmft;
 mod porosity;
 mod rdf;
+mod rmsf;
 mod shape;
 mod spectroscopy;
 mod time_series;
@@ -61,6 +62,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     spec::register(m)?;
     values::register(m)?;
     time_series::register(m)?;
+    rmsf::register(m)?;
     fitting::register(m)?;
     kinetic::register(m)?;
     dielectric::register(m)?;
