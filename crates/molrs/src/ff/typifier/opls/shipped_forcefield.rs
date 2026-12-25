@@ -6,6 +6,9 @@
 //! rules of [`crate::ff::params::oplsaa_typing`], joined to the atom rows by
 //! name.
 //!
+//! CL&P is a second set of the same rows laid over it
+//! ([`shipped_clp`](super::shipped_clp)).
+//!
 //! A caller's own OPLS / CL&P / CL&Pol file, layers and all, is read —
 //! by `molrs::io` — and handed to
 //! [`OplsAaTypifier::new`](super::OplsAaTypifier::new). molrs does not
@@ -18,9 +21,12 @@ use crate::ff::forcefield::{DefError, ForceField};
 use crate::ff::ir::{Params, SpecialBonds};
 use crate::ff::params::OPLSAA_TYPING;
 use crate::ff::params::{
-    OPLSAA_ANGLES, OPLSAA_ATOMS, OPLSAA_BONDS, OPLSAA_DIHEDRALS, OPLSAA_MIXING, OPLSAA_NAME,
+    OPLSAA_ANGLES, OPLSAA_ATOMS, OPLSAA_BONDS, OPLSAA_DIHEDRALS, OPLSAA_IMPROPERS, OPLSAA_MIXING,
+    OPLSAA_NAME,
 };
-use crate::ff::params::{OplsAtomRow, OplsRuleRow};
+use crate::ff::params::{
+    OplsAngleRow, OplsAtomRow, OplsBondRow, OplsDihedralRow, OplsImproperRow, OplsRuleRow,
+};
 use molrs::core::TypeName;
 use molrs::core::constants::COULOMB_REAL;
 
@@ -42,73 +48,21 @@ pub(super) fn force_field() -> ForceField {
 ///
 /// Style order is the source file's section order, and it is load-bearing:
 /// `ForceField` lookups scan and take the first match.
-fn try_force_field() -> Result<ForceField, DefError> {
+pub(super) fn try_force_field() -> Result<ForceField, DefError> {
     let mut ff = ForceField::new(OPLSAA_NAME);
     // The shipped OPLS-AA tables are converted to kcal/mol and Å.
     ff.set_units("real");
 
-    let bonds = ff.def_style("bond", "harmonic", Params::new())?;
-    for row in OPLSAA_BONDS {
-        let ends = [row.i, row.j];
-        bonds.def_type(
-            TypeName::join(&ends).map_err(DefError::Name)?.as_str(),
-            &ends,
-            Params::from_iter([("k", row.force_constant), ("r0", row.r0)]),
-        )?;
-    }
-
-    let angles = ff.def_style("angle", "harmonic", Params::new())?;
-    for row in OPLSAA_ANGLES {
-        let ends = [row.i, row.j, row.k];
-        angles.def_type(
-            TypeName::join(&ends).map_err(DefError::Name)?.as_str(),
-            &ends,
-            Params::from_iter([("k", row.force_constant), ("theta0", row.theta0)]),
-        )?;
-    }
-
-    let dihedrals = ff.def_style("dihedral", "opls", Params::new())?;
-    for row in OPLSAA_DIHEDRALS {
-        let ends = [row.i, row.j, row.k, row.l];
-        dihedrals.def_type(
-            TypeName::join(&ends).map_err(DefError::Name)?.as_str(),
-            &ends,
-            Params::from_iter([
-                ("k1", row.f1),
-                ("k2", row.f2),
-                ("k3", row.f3),
-                ("k4", row.f4),
-            ]),
-        )?;
-    }
-
-    // Atoms carry mass + charge; the LJ pair style carries ε / σ and declares
-    // the combining rule (geometric, GROMACS comb-rule 3). Charges are per-atom
-    // at evaluation time, so `coul/cut` has no rows at all.
-    //
-    // But its CONSTANTS are not the kernel's job. `coul/cut` is the buffered Coulomb
-    // `E = k·qᵢqⱼ/(D·(r + δ))`; OPLS is the unbuffered case (δ = 0, the semantic
-    // default) in vacuum (D = 1.0) with CODATA's k, and the style states them
-    // rather than leaning on a constant the kernel holds.
-    let atoms = ff.def_style("atom", "full", Params::new())?;
-    for row in OPLSAA_ATOMS {
-        atoms.def_type(
-            row.name,
-            &[],
-            Params::from_iter([("mass", row.mass), ("charge", row.charge)]),
-        )?;
-    }
-
-    let mut lj_params = Params::new();
-    lj_params.set("mixing", OPLSAA_MIXING);
-    let lj = ff.def_style("pair", "lj/cut", lj_params)?;
-    for row in OPLSAA_ATOMS {
-        lj.def_type(
-            row.name,
-            &[row.name],
-            Params::from_iter([("epsilon", row.epsilon), ("sigma", row.sigma)]),
-        )?;
-    }
+    define_rows(
+        &mut ff,
+        (
+            OPLSAA_BONDS,
+            OPLSAA_ANGLES,
+            OPLSAA_DIHEDRALS,
+            OPLSAA_IMPROPERS,
+        ),
+        OPLSAA_ATOMS,
+    )?;
     ff.def_style(
         "pair",
         "coul/cut",
@@ -122,6 +76,102 @@ fn try_force_field() -> Result<ForceField, DefError> {
         coul: [0.0, 0.0, OPLS_COULOMB_14],
     });
     Ok(ff)
+}
+
+/// The bonded rows of one table set.
+type BondedRows = (
+    &'static [OplsBondRow],
+    &'static [OplsAngleRow],
+    &'static [OplsDihedralRow],
+    &'static [OplsImproperRow],
+);
+
+/// Define one table set in `ff`, under the styles of OPLS-AA.
+///
+/// The styles are defined with the same parameters every time, so a second
+/// set (an overlay's) appends its rows to the first's.
+pub(super) fn define_rows(
+    ff: &mut ForceField,
+    (bonds, angles, dihedrals, impropers): BondedRows,
+    atoms: &[OplsAtomRow],
+) -> Result<(), DefError> {
+    let style = ff.def_style("bond", "harmonic", Params::new())?;
+    for row in bonds {
+        let ends = [row.i, row.j];
+        style.def_type(
+            TypeName::join(&ends).map_err(DefError::Name)?.as_str(),
+            &ends,
+            Params::from_iter([("k", row.force_constant), ("r0", row.r0)]),
+        )?;
+    }
+
+    let style = ff.def_style("angle", "harmonic", Params::new())?;
+    for row in angles {
+        let ends = [row.i, row.j, row.k];
+        style.def_type(
+            TypeName::join(&ends).map_err(DefError::Name)?.as_str(),
+            &ends,
+            Params::from_iter([("k", row.force_constant), ("theta0", row.theta0)]),
+        )?;
+    }
+
+    let style = ff.def_style("dihedral", "opls", Params::new())?;
+    for row in dihedrals {
+        let ends = [row.i, row.j, row.k, row.l];
+        style.def_type(
+            TypeName::join(&ends).map_err(DefError::Name)?.as_str(),
+            &ends,
+            Params::from_iter([
+                ("k1", row.f1),
+                ("k2", row.f2),
+                ("k3", row.f3),
+                ("k4", row.f4),
+            ]),
+        )?;
+    }
+
+    let style = ff.def_style("improper", "periodic", Params::new())?;
+    for row in impropers {
+        let ends = [row.i, row.j, row.k, row.l];
+        style.def_type(
+            TypeName::join(&ends).map_err(DefError::Name)?.as_str(),
+            &ends,
+            Params::from_iter([
+                ("k", row.barrier),
+                ("periodicity", row.periodicity),
+                ("phase", row.phase),
+            ]),
+        )?;
+    }
+
+    // Atoms carry mass + charge; the LJ pair style carries ε / σ and declares
+    // the combining rule (geometric, GROMACS comb-rule 3). Charges are per-atom
+    // at evaluation time, so `coul/cut` has no rows at all.
+    //
+    // But its CONSTANTS are not the kernel's job. `coul/cut` is the buffered Coulomb
+    // `E = k·qᵢqⱼ/(D·(r + δ))`; OPLS is the unbuffered case (δ = 0, the semantic
+    // default) in vacuum (D = 1.0) with CODATA's k, and the style states them
+    // rather than leaning on a constant the kernel holds.
+    let style = ff.def_style("atom", "full", Params::new())?;
+    for row in atoms {
+        style.def_type(
+            row.name,
+            &[],
+            Params::from_iter([("mass", row.mass), ("charge", row.charge)]),
+        )?;
+    }
+
+    let mut lj_params = Params::new();
+    lj_params.set("mixing", OPLSAA_MIXING);
+    let lj = ff.def_style("pair", "lj/cut", lj_params)?;
+    for row in atoms {
+        lj.def_type(
+            row.name,
+            &[row.name],
+            Params::from_iter([("epsilon", row.epsilon), ("sigma", row.sigma)]),
+        )?;
+    }
+    Ok(())
 }
 
 /// Build the shipped typing metadata (SMARTS `def`, `overrides`, `priority`,
@@ -139,18 +189,19 @@ pub(super) fn typing_meta() -> OplsTypingMetadata {
 
 /// The fallible body of [`typing_meta`]: the shipped rules joined to the
 /// shipped atom rows.
-fn try_typing_meta() -> Result<OplsTypingMetadata, String> {
-    try_typing_meta_from(OPLSAA_TYPING, OPLSAA_ATOMS)
+pub(super) fn try_typing_meta() -> Result<OplsTypingMetadata, String> {
+    try_typing_meta_from(OPLSAA_TYPING, OPLSAA_ATOMS, 0)
 }
 
 /// Join `rules` to `atoms` by name: one [`OplsTypeRow`] per rule, its class
-/// taken from the atom row of the same name, no explicit priority, layer 0.
+/// taken from the atom row of the same name, no explicit priority, on `layer`.
 ///
 /// `Err` when a rule names no atom row, when two rules name the same type, or
 /// when an override names a type that has no rule.
-fn try_typing_meta_from(
+pub(super) fn try_typing_meta_from(
     rules: &[OplsRuleRow],
     atoms: &[OplsAtomRow],
+    layer: u32,
 ) -> Result<OplsTypingMetadata, String> {
     let classes: HashMap<&str, &str> = atoms.iter().map(|row| (row.name, row.class)).collect();
     let ruled: HashSet<&str> = rules.iter().map(|rule| rule.name).collect();
@@ -175,7 +226,7 @@ fn try_typing_meta_from(
                 def: Some(rule.def.to_owned()),
                 overrides: rule.overrides.iter().map(|s| (*s).to_owned()).collect(),
                 priority: None,
-                layer: 0,
+                layer,
             },
         );
     }
@@ -210,7 +261,7 @@ mod tests {
     use crate::ff::params::OPLSAA_TYPING;
     use crate::ff::params::{OplsAtomRow, OplsRuleRow};
     use crate::ff::typifier::OplsAaTypifier;
-    use crate::ff::typifier::{Typifier, Typing};
+    use crate::ff::typifier::{MissingPolicy, Typifier, Typing};
     use molrs::core::{Atomistic, NodeId};
     use molrs::core::{BondNumber, BondOrder};
 
@@ -477,21 +528,21 @@ mod tests {
         // A consistent test-local table joins, class taken from the atom row.
         let atoms = [atom("t_a", "CA"), atom("t_b", "CB")];
         let rules = [rule("t_a", "[C]", &[]), rule("t_b", "[C]C", &["t_a"])];
-        let local = try_typing_meta_from(&rules, &atoms).expect("consistent tables join");
+        let local = try_typing_meta_from(&rules, &atoms, 0).expect("consistent tables join");
         assert_eq!(local.len(), 2);
         assert_eq!(local.get("t_b").map(|row| row.class.as_str()), Some("CB"));
 
         // A rule naming no atom row.
         let dangling_rule = [rule("t_a", "[C]", &[]), rule("t_missing", "[N]", &[])];
         assert!(
-            try_typing_meta_from(&dangling_rule, &atoms).is_err(),
+            try_typing_meta_from(&dangling_rule, &atoms, 0).is_err(),
             "a rule naming no atom row must be Err"
         );
 
         // An override naming no rule (t_b is an atom row, but has no rule).
         let dangling_override = [rule("t_a", "[C]", &["t_b"])];
         assert!(
-            try_typing_meta_from(&dangling_override, &atoms).is_err(),
+            try_typing_meta_from(&dangling_override, &atoms, 0).is_err(),
             "an override naming no rule must be Err"
         );
     }
@@ -499,7 +550,7 @@ mod tests {
     // -- Golden typing (opls-gromacs-03 Testing strategy) ----------------------
     //
     // Every molecule is hand-built with explicit hydrogens and typed by the
-    // shipped rules through `Typing<OplsAaTypifier::oplsaa().with_strict(false)>`.
+    // shipped rules through `OplsAaTypifier::oplsaa()` under `MissingPolicy::Skip`.
     // Every atom's expected type is the spec's golden table, checked against the
     // GROMACS v2026.3 `atomtypes.atp` description of that type; each molecule is
     // neutral, so the `OPLSAA_ATOMS` charges of its types sum to 0.
@@ -576,12 +627,16 @@ mod tests {
             }
         }
 
-        /// Type the molecule with the shipped rules (non-strict); assert every
+        /// Type the molecule with the shipped rules (a missing term skipped); assert every
         /// atom's type and that the charges of the assigned types sum to 0.
         fn assert_typed(&self) {
-            let typed = Typing::new(OplsAaTypifier::oplsaa().with_strict(false))
-                .typify(&self.graph)
-                .expect("non-strict OPLS-AA typing is Ok");
+            let typed = Typing::new(
+                OplsAaTypifier::oplsaa()
+                    .with_missing(MissingPolicy::Skip)
+                    .unwrap(),
+            )
+            .typify(&self.graph)
+            .expect("OPLS-AA typing that skips is Ok");
 
             let mut wrong = Vec::new();
             let mut net = 0.0;
@@ -870,11 +925,11 @@ mod tests {
             (
                 "CC(C)NCC(O)COc1ccc(CC(N)=O)cc1",
                 &[
-                    "opls_135", "-", "opls_135", "opls_901", "-", "opls_158", "opls_154",
+                    "opls_135", "-", "opls_135", "opls_901", "opls_907", "opls_158", "opls_154",
                     "opls_182", "opls_180", "opls_145", "opls_145", "opls_145", "opls_145",
                     "opls_149", "opls_235", "opls_237", "opls_236", "opls_145", "opls_145",
                     "opls_140", "opls_140", "opls_140", "opls_140", "opls_140", "opls_140",
-                    "opls_140", "opls_910", "opls_140", "opls_140", "opls_140", "opls_155",
+                    "opls_140", "opls_910", "opls_911", "opls_911", "opls_140", "opls_155",
                     "opls_185", "opls_185", "opls_146", "opls_146", "opls_140", "opls_140",
                     "opls_240", "opls_240", "opls_146", "opls_146",
                 ],
@@ -883,10 +938,10 @@ mod tests {
                 "COc1ccc2[nH]cc(CCN(C)C)c2c1",
                 &[
                     "opls_181", "opls_180", "-", "-", "-", "opls_543", "opls_542", "opls_543",
-                    "opls_544", "opls_136", "-", "-", "-", "-", "opls_544", "-", "opls_185",
-                    "opls_185", "opls_185", "-", "-", "opls_545", "opls_546", "opls_140",
-                    "opls_140", "opls_140", "opls_140", "opls_140", "opls_140", "opls_140",
-                    "opls_140", "opls_140", "opls_140", "-",
+                    "opls_544", "opls_136", "opls_908", "opls_902", "opls_905", "opls_905",
+                    "opls_544", "-", "opls_185", "opls_185", "opls_185", "-", "-", "opls_545",
+                    "opls_546", "opls_140", "opls_140", "opls_911", "opls_911", "opls_911",
+                    "opls_911", "opls_911", "opls_911", "opls_911", "opls_911", "-",
                 ],
             ),
             (
@@ -907,9 +962,13 @@ mod tests {
                 .to_atomistic()
                 .unwrap();
             let mol = crate::perceive::add_hydrogens(&mol).unwrap();
-            let typed = Typing::new(OplsAaTypifier::oplsaa().with_strict(false))
-                .typify(&mol)
-                .unwrap();
+            let typed = Typing::new(
+                OplsAaTypifier::oplsaa()
+                    .with_missing(MissingPolicy::Skip)
+                    .unwrap(),
+            )
+            .typify(&mol)
+            .unwrap();
             let got: Vec<String> = typed
                 .atoms()
                 .map(|(_, a)| a.get_str("type").unwrap_or("-").to_owned())
@@ -927,50 +986,60 @@ mod tests {
             (
                 "CC(C)NCC(O)COc1ccc(CC(N)=O)cc1",
                 concat!(
-                    "-,-,-,-,-,CT-OH,CT-CT,CT-OS,CA-OS,CA-CA,CA-CA,CA-CA,CA-CT,C-CT,C-N,",
-                    "C-O,CA-CA,CA-CA,CA-CA,CT-HC,CT-HC,CT-HC,-,CT-HC,CT-HC,CT-HC,H-NT,-,-,",
-                    "CT-HC,HO-OH,CT-HC,CT-HC,CA-HA,CA-HA,CT-HC,CT-HC,H-N,H-N,CA-HA,CA-HA",
+                    "-,-,-,CT-NT,CT-CT,CT-OH,CT-CT,CT-OS,CA-OS,CA-CA,CA-CA,CA-CA,CA-CT,C-CT,",
+                    "C-N,C-O,CA-CA,CA-CA,CA-CA,CT-HC,CT-HC,CT-HC,-,CT-HC,CT-HC,CT-HC,H-NT,",
+                    "CT-HC,CT-HC,CT-HC,HO-OH,CT-HC,CT-HC,CA-HA,CA-HA,CT-HC,CT-HC,H-N,H-N,CA-HA,",
+                    "CA-HA",
                 ),
                 concat!(
                     "-,-,-,HC-CT-HC,HC-CT-HC,HC-CT-HC,-,-,-,-,-,-,-,-,-,HC-CT-HC,HC-CT-HC,",
-                    "HC-CT-HC,-,-,-,-,-,-,-,-,-,-,-,-,CT-CT-OH,HC-CT-OH,CT-CT-HC,CT-OH-HO,",
-                    "CT-CT-OS,CT-CT-HC,CT-CT-HC,HC-CT-OS,HC-CT-OS,HC-CT-HC,CT-OS-CA,",
-                    "CA-CA-OS,CA-CA-OS,CA-CA-CA,CA-CA-CA,CA-CA-HA,CA-CA-HA,CA-CA-CA,",
-                    "CA-CA-HA,CA-CA-HA,CA-CA-CT,CA-CA-CA,CA-CA-CT,CA-CT-C,CA-CT-HC,",
-                    "CA-CT-HC,C-CT-HC,C-CT-HC,HC-CT-HC,CT-C-N,CT-C-O,N-C-O,C-N-H,C-N-H,",
-                    "H-N-H,CA-CA-CA,CA-CA-HA,CA-CA-HA,CA-CA-CA,CA-CA-HA,CA-CA-HA",
+                    "HC-CT-HC,-,-,CT-NT-H,CT-CT-NT,HC-CT-NT,HC-CT-NT,CT-CT-HC,CT-CT-HC,",
+                    "HC-CT-HC,CT-CT-OH,CT-CT-CT,CT-CT-HC,CT-CT-OH,HC-CT-OH,CT-CT-HC,CT-OH-HO,",
+                    "CT-CT-OS,CT-CT-HC,CT-CT-HC,HC-CT-OS,HC-CT-OS,HC-CT-HC,CT-OS-CA,CA-CA-OS,",
+                    "CA-CA-OS,CA-CA-CA,CA-CA-CA,CA-CA-HA,CA-CA-HA,CA-CA-CA,CA-CA-HA,CA-CA-HA,",
+                    "CA-CA-CT,CA-CA-CA,CA-CA-CT,CA-CT-C,CA-CT-HC,CA-CT-HC,C-CT-HC,C-CT-HC,",
+                    "HC-CT-HC,CT-C-N,CT-C-O,N-C-O,C-N-H,C-N-H,H-N-H,CA-CA-CA,CA-CA-HA,CA-CA-HA,",
+                    "CA-CA-CA,CA-CA-HA,CA-CA-HA",
                 ),
                 concat!(
-                    "-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,",
-                    "-,-,-,-,-,CT-CT-OH-HO,HC-CT-OH-HO,-,-,-,OH-CT-CT-OS,HC-CT-CT-OH,",
-                    "HC-CT-CT-OH,HC-CT-CT-OS,HC-CT-CT-HC,HC-CT-CT-HC,CA-OS-CT-CT,",
-                    "CA-OS-CT-HC,CA-OS-CT-HC,CA-CA-OS-CT,CA-CA-OS-CT,-CA-CA-,-CA-CA-,",
-                    "-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,",
-                    "-CA-CA-,-CA-CA-,CA-CA-CT-,CA-CA-CT-HC,CA-CA-CT-HC,CA-CA-CT-,",
-                    "CA-CA-CT-HC,CA-CA-CT-HC,-,CA-CT-C-O,HC-CT-C-N,HC-CT-C-O,HC-CT-C-N,",
-                    "HC-CT-C-O,CT-C-N-H,CT-C-N-H,H-N-C-O,H-N-C-O,-CA-CA-,-CA-CA-,-CA-CA-,",
-                    "-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,",
-                    "-CA-CA-",
+                    "-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,CT-CT-NT-H,",
+                    "H-NT-CT-HC,H-NT-CT-HC,NT-CT-CT-OH,CT-CT-CT-NT,HC-CT-CT-NT,HC-CT-CT-OH,",
+                    "CT-CT-CT-HC,HC-CT-CT-HC,HC-CT-CT-OH,CT-CT-CT-HC,HC-CT-CT-HC,CT-CT-OH-HO,",
+                    "CT-CT-OH-HO,HC-CT-OH-HO,CT-CT-CT-OS,CT-CT-CT-HC,CT-CT-CT-HC,OH-CT-CT-OS,",
+                    "HC-CT-CT-OH,HC-CT-CT-OH,HC-CT-CT-OS,HC-CT-CT-HC,HC-CT-CT-HC,CA-OS-CT-CT,",
+                    "CA-OS-CT-HC,CA-OS-CT-HC,CA-CA-OS-CT,CA-CA-OS-CT,-CA-CA-,-CA-CA-,-CA-CA-,",
+                    "-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,",
+                    "CA-CA-CT-,CA-CA-CT-HC,CA-CA-CT-HC,CA-CA-CT-,CA-CA-CT-HC,CA-CA-CT-HC,-,",
+                    "CA-CT-C-O,HC-CT-C-N,HC-CT-C-O,HC-CT-C-N,HC-CT-C-O,CT-C-N-H,CT-C-N-H,",
+                    "H-N-C-O,H-N-C-O,-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,",
+                    "-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-,-CA-CA-",
                 ),
             ),
             (
                 "COc1ccc2[nH]cc(CCN(C)C)c2c1",
                 concat!(
-                    "CT-OS,-,-,-,-,CW-NA,CW-NA,CS-CW,CS-CT,-,-,-,-,CS-CS,CS-CW,-,-,CT-HC,",
-                    "CT-HC,CT-HC,-,-,H-NA,CW-HA,CT-HC,CT-HC,-,-,-,-,-,-,-,-,-",
+                    "CT-OS,-,-,-,-,CW-NA,CW-NA,CS-CW,CS-CT,CT-CT,CT-NT,CT-NT,CT-NT,CS-CS,CS-CW,",
+                    "-,-,CT-HC,CT-HC,CT-HC,-,-,H-NA,CW-HA,CT-HC,CT-HC,CT-HC,CT-HC,CT-HC,CT-HC,",
+                    "CT-HC,CT-HC,CT-HC,CT-HC,-",
                 ),
                 concat!(
-                    "HC-CT-OS,HC-CT-OS,HC-CT-OS,HC-CT-HC,HC-CT-HC,HC-CT-HC,-,-,-,-,-,-,-,-,",
-                    "-,-,-,-,NA-CW-CS,CW-NA-CW,CW-NA-H,CW-NA-H,NA-CW-CS,HA-CW-NA,CS-CW-HA,",
-                    "CT-CS-CW,CW-CS-CS,-,-,CS-CT-HC,CS-CT-HC,-,-,HC-CT-HC,-,-,-,-,-,-,-,-,",
-                    "-,-,-,-,-,-,-,-,-,-,-,-,-,CW-CS-CS,-,-,-,-,-",
+                    "HC-CT-OS,HC-CT-OS,HC-CT-OS,HC-CT-HC,HC-CT-HC,HC-CT-HC,-,-,-,-,-,-,-,-,-,-,",
+                    "-,-,NA-CW-CS,CW-NA-CW,CW-NA-H,CW-NA-H,NA-CW-CS,HA-CW-NA,CS-CW-HA,CT-CS-CW,",
+                    "CW-CS-CS,-,CS-CT-CT,CS-CT-HC,CS-CT-HC,CT-CT-HC,CT-CT-HC,HC-CT-HC,CT-CT-NT,",
+                    "CT-CT-HC,CT-CT-HC,HC-CT-NT,HC-CT-NT,HC-CT-HC,CT-NT-CT,CT-NT-CT,CT-NT-CT,",
+                    "HC-CT-NT,HC-CT-NT,HC-CT-NT,HC-CT-HC,HC-CT-HC,HC-CT-HC,HC-CT-NT,HC-CT-NT,",
+                    "HC-CT-NT,HC-CT-HC,HC-CT-HC,HC-CT-HC,CW-CS-CS,-,-,-,-,-",
                 ),
                 concat!(
-                    "-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,CS-CW-NA-CW,H-NA-CW-,",
-                    "CS-CW-NA-CW,CW-NA-CW-HA,H-NA-CW-,H-NA-CW-HA,-CS-CW-,-CS-CW-,-CS-CW-,",
-                    "-CS-CW-,-,CW-CS-CT-HC,CW-CS-CT-HC,-,HC-CT-CS-,HC-CT-CS-,-,-,-,-,-,-,-,",
-                    "-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-CS-CS-,-,-CS-CS-,-,-,-,",
-                    "-CS-CW-,-,-,-,-,-,-,-,-,-",
+                    "-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-,CS-CW-NA-CW,H-NA-CW-,CS-CW-NA-CW,",
+                    "CW-NA-CW-HA,H-NA-CW-,H-NA-CW-HA,-CS-CW-,-CS-CW-,-CS-CW-,-CS-CW-,",
+                    "CT-CT-CS-CW,CW-CS-CT-HC,CW-CS-CT-HC,CT-CT-CS-,HC-CT-CS-,HC-CT-CS-,",
+                    "CS-CT-CT-NT,CS-CT-CT-HC,CS-CT-CT-HC,HC-CT-CT-NT,HC-CT-CT-HC,HC-CT-CT-HC,",
+                    "HC-CT-CT-NT,HC-CT-CT-HC,HC-CT-CT-HC,CT-CT-NT-CT,CT-CT-NT-CT,CT-NT-CT-HC,",
+                    "CT-NT-CT-HC,CT-NT-CT-HC,CT-NT-CT-HC,CT-NT-CT-HC,CT-NT-CT-HC,CT-NT-CT-HC,",
+                    "CT-NT-CT-HC,CT-NT-CT-HC,CT-NT-CT-HC,CT-NT-CT-HC,CT-NT-CT-HC,CT-NT-CT-HC,",
+                    "CT-NT-CT-HC,CT-NT-CT-HC,CT-NT-CT-HC,-CS-CS-,-,-CS-CS-,-,-,-,-CS-CW-,-,-,-,",
+                    "-,-,-,-,-,-",
                 ),
             ),
             (
@@ -1014,9 +1083,13 @@ mod tests {
                 .to_atomistic()
                 .unwrap();
             let mol = crate::perceive::add_hydrogens(&mol).unwrap();
-            let typed = Typing::new(OplsAaTypifier::oplsaa().with_strict(false))
-                .typify(&mol)
-                .unwrap();
+            let typed = Typing::new(
+                OplsAaTypifier::oplsaa()
+                    .with_missing(MissingPolicy::Skip)
+                    .unwrap(),
+            )
+            .typify(&mol)
+            .unwrap();
             let names = |terms: Vec<Option<String>>| {
                 terms
                     .into_iter()

@@ -1,7 +1,8 @@
 //! Python bindings for `molrs::ff::typifier` (`molpy.ff.typifier`): the
 //! subclassable [`PyTypifier`] base and the [`PyTypeAssignment`] its ``assign`` hook
 //! returns, the native typifiers — MMFF94 / MMFF94s, OPLS-AA, element, and
-//! the antechamber-derived [`atd`] and [`gaff`]. A molecule's CMAP crossterms
+//! the antechamber-derived [`atd`] and [`gaff`] — and what the table typifiers
+//! do with a term their table lacks ([`missing`]). A molecule's CMAP crossterms
 //! are its force field's (`ForceField.assign_cmaps`).
 //!
 //! A typifier's contract is `typify`: compiling potentials from what it
@@ -16,6 +17,7 @@
 
 pub mod atd;
 pub mod gaff;
+mod missing;
 
 use std::sync::Arc;
 
@@ -37,6 +39,7 @@ use crate::core::graph_views::RelationClass;
 use crate::core::molgraph::{PyAtomistic, py_to_prop};
 use crate::ff::forcefield::{PyForceField, params_from_dict};
 use crate::io::PySource;
+use missing::PyMissing;
 
 /// Type monatomic ions for the specified water model using the
 /// Joung–Cheatham parameters. Supply a graph of free ions with formal
@@ -211,6 +214,7 @@ impl PyTypifier {
             || cls.is_subclass_of::<PySmartsTypifier>()?
             || cls.is_subclass_of::<atd::PyAtdTypifier>()?
             || cls.is_subclass_of::<gaff::PyGaffTypifier>()?
+            || cls.is_subclass_of::<gaff::PyGaff2Typifier>()?
             || cls.is_subclass_of::<PyJoungCheathamTypifier>()?;
         if native {
             for hook in ["assign", "source_forcefield"] {
@@ -642,9 +646,20 @@ embedded_typifier! {
 ///     An OPLS-AA XML file (a path), or its whole content (``bytes`` /
 ///     :class:`molpy.io.Text`); a plain ``str`` is refused as ambiguous.
 ///     ``None`` uses the embedded canonical OPLS-AA table.
-/// strict : bool, default True
-///     When True, a bonded term with no force-field match is an error. When
-///     False, such terms are skipped (left unparametrized).
+/// missing : {"error", "skip"} or Analogy, default "error"
+///     What is done with a bond, angle or dihedral no row covers: refuse the
+///     molecule, naming every such term; leave the term without a type (and
+///     leave an atom no rule matches untyped); or borrow a row you name
+///     (:class:`Analogy`). :class:`Parmchk` is refused: its table knows GAFF
+///     atom types only.
+///
+/// Notes
+/// -----
+/// A trigonal centre gets one improper torsion, its centre third, where the
+/// table has a row for it: carbonyl, guanidinium, alkene and aromatic carbons,
+/// amide and pyrrole nitrogens, the nitro nitrogen. A centre without a row (an
+/// amine nitrogen) gets none, which is not a missing term. Impropers already on
+/// the molecule are replaced.
 ///
 /// Examples
 /// --------
@@ -658,16 +673,64 @@ pub struct PyOplsAaTypifier;
 impl PyOplsAaTypifier {
     /// Create an OPLS-AA typifier from embedded data, XML text, or an XML path.
     #[new]
-    #[pyo3(signature = (source = None, *, strict = true))]
-    fn new(source: Option<PySource<'_>>, strict: bool) -> PyResult<(Self, PyTypifier)> {
+    #[pyo3(
+        signature = (source = None, *, missing = PyMissing::default()),
+        text_signature = "(source=None, *, missing='error')"
+    )]
+    fn new(source: Option<PySource<'_>>, missing: PyMissing) -> PyResult<(Self, PyTypifier)> {
         let typifier = match source {
             Some(source) => molrs::io::openmm_xml::OpenmmXmlReader::new()
                 .read_opls_typifier(source.source())
                 .map_err(|e| PyValueError::new_err(format!("OPLS-AA XML source: {e}")))?,
             None => OplsAaTypifier::oplsaa(),
         }
-        .with_strict(strict);
+        .with_missing(missing.0)
+        .map_err(typing_err)?;
         Ok((Self, PyTypifier::native(typifier)))
+    }
+
+    /// The typifier for ionic systems: CL&P's ions laid over OPLS-AA.
+    ///
+    /// CL&P (Canongia Lopes and Padua) parametrizes ions and takes everything
+    /// else from OPLS-AA, so an ion, or the ionic group of a larger molecule,
+    /// gets CL&P types and the rest gets OPLS-AA types. Ions are recognised
+    /// by their bonds; formal charges are not read.
+    ///
+    /// Covered: Li+ and Na+; 1,3-dialkylimidazolium; tetraalkylammonium,
+    /// pyrrolidinium, trialkylammonium and ethylammonium;
+    /// bis(trifluoromethyl-, pentafluoroethyl- and fluorosulfonyl)imide;
+    /// triflate; alkylsulfonate and alkylsulfate; dicyanamide;
+    /// tetrafluoroborate. An ion outside the tables (hexafluorophosphate,
+    /// cholinium) raises ``ValueError``.
+    ///
+    /// A molecule with terms CL&P does not publish (an alkyl group on a
+    /// sulfonylimide sulfur, an ester oxygen two carbons from a nitrogen) is
+    /// refused unless ``missing=Analogy.clp()`` lends them published ones; the
+    /// type of a borrowed term carries ``estimated``, ``estimate_method`` and
+    /// ``estimate_analog``. The charges of those two carbons are derived, not
+    /// published.
+    ///
+    /// Parameters
+    /// ----------
+    /// missing : {"error", "skip"} or Analogy, default "error"
+    ///     As for the constructor.
+    ///
+    /// Examples
+    /// --------
+    /// >>> typifier = OplsAaTypifier.clp()
+    /// >>> typed = typifier.typify(tfsi)
+    /// >>> round(sum(atom["charge"] for atom in typed.atoms), 6)
+    /// -1.0
+    #[staticmethod]
+    #[pyo3(
+        signature = (*, missing = PyMissing::default()),
+        text_signature = "(*, missing='error')"
+    )]
+    fn clp(py: Python<'_>, missing: PyMissing) -> PyResult<Py<Self>> {
+        let typifier = OplsAaTypifier::clp()
+            .with_missing(missing.0)
+            .map_err(typing_err)?;
+        Py::new(py, (Self, PyTypifier::native(typifier)))
     }
 
     fn __repr__(slf: PyRef<'_, Self>) -> String {
@@ -746,6 +809,9 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyOplsAaTypifier>()?;
     m.add_class::<atd::PyAtdTypifier>()?;
     m.add_class::<gaff::PyGaffTypifier>()?;
+    m.add_class::<gaff::PyGaff2Typifier>()?;
+    m.add_class::<missing::PyParmchk>()?;
+    m.add_class::<missing::PyAnalogy>()?;
     m.add_class::<PyJoungCheathamTypifier>()?;
     m.add_class::<PyElementTypifier>()?;
     m.add_class::<PySmartsTypifier>()?;

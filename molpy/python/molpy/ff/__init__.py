@@ -31,7 +31,7 @@ the Rust path are the same words:
   ``WeightedTerms``, ``PairLjCut``, and the ``Potential`` protocol
 * :mod:`~molpy.ff.typifier` — the subclassable ``Typifier`` base and its
   ``TypeAssignment``, the built-in typifiers (GAFF natively:
-  ``AtdTypifier`` + ``GaffTypifier``), and the AmberTools
+  ``AtdTypifier`` + ``GaffTypifier`` / ``Gaff2Typifier``), and the AmberTools
   typifiers ``AntechamberTypifier`` / ``TleapTypifier``
 * :mod:`~molpy.ff.charge` — partial-charge models (AM1-BCC / ABCG2,
   Mulliken, Gasteiger), and :class:`~molpy.ff.charge.Am1BccModel`, sqm's

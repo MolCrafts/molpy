@@ -31,6 +31,7 @@ tables that hold them.
 | File | Origin | License |
 |---|---|---|
 | `crates/molrs/src/ff/params/oplsaa.rs` | OPLS-AA atom types & typing definitions from **foyer** | `MIT` (foyer) |
+| `crates/molrs/src/ff/params/clp.rs` | CL&P parameters from **paduagroup/clandp** `il.ff`, version 2026/12/02 (Canongia Lopes and Pádua); the typing rules are molrs's | `MIT` (clandp) |
 | `crates/molrs/src/ff/params/mmff.rs` | ported from **RDKit** `Code/ForceField/MMFF/Params.cpp` (MMFF94/94s tables) | `BSD-3-Clause` (RDKit); MMFF94 parameters © Merck / T. A. Halgren, *J. Comput. Chem.* **17**, 490 (1996) |
 
 ## Formula / method references (papers, no code copied)

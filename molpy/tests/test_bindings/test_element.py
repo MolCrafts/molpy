@@ -32,9 +32,27 @@ def test_all_real_elements_round_trip_through_rust_table():
         assert element.covalent > 0.0
 
 
-def test_element_is_not_constructed_directly():
+@pytest.mark.parametrize(("key", "number"), [("C", 6), ("fe", 26), (6, 6), (118, 118)])
+def test_element_is_constructed_from_a_symbol_or_an_atomic_number(key, number):
+    assert Element(key) == Element.by_number(number)
+
+
+@pytest.mark.parametrize("key", ["X", "*", "", "6", "carbon"])
+def test_constructor_refuses_an_unknown_symbol(key):
+    with pytest.raises(ValueError, match="not an element symbol"):
+        Element(key)
+
+
+@pytest.mark.parametrize("key", [-1, 0, 119])
+def test_constructor_refuses_an_unknown_number(key):
+    with pytest.raises(ValueError, match="not an atomic number"):
+        Element(key)
+
+
+@pytest.mark.parametrize("key", [True, None, 6.0])
+def test_constructor_refuses_a_key_that_is_neither_str_nor_int(key):
     with pytest.raises(TypeError):
-        Element("C")  # type: ignore[call-arg]
+        Element(key)
 
 
 @pytest.mark.parametrize("symbol", ["X", "*", "", "carbon", "not-an-element"])

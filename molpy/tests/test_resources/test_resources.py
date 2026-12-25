@@ -67,4 +67,4 @@ class TestResourceAccess:
     def test_the_bundled_forcefields(self):
         """The force-field files molpy ships, found through ``list_files``."""
         names = {Path(f).name for f in mp.resources.list_files("forcefield")}
-        assert names == {"clp.xml", "tip3p.xml"}
+        assert names == {"tip3p.xml"}

@@ -40,7 +40,7 @@ module they belong to (`mp.core`, `mp.io`, `mp.ff`, …).
 | Pack molecules into a simulation box | `molpack.GencanPack`, `Target`, `mp.core` regions as restraints | [Pack](pack.md) |
 | Generate 3D conformers from a molecular graph | `Conformer` | [Conformer](conformer.md) |
 | Lay a molecular graph out in 2D for drawing | `Depictor` | [Depict](depict.md) |
-| Assign force field types (OPLS-AA, MMFF94, GAFF / GAFF2; AM1-BCC charges with `mp.ff.charge.Am1BccModel`, sqm via AmberTools) | `mp.ff.typifier.OplsAaTypifier`, `Mmff94Typifier`, `AtdTypifier`, `GaffTypifier`, `AntechamberTypifier`, `TleapTypifier` | [Typifier](typifier.md) |
+| Assign force field types (OPLS-AA, MMFF94, GAFF / GAFF2; AM1-BCC charges with `mp.ff.charge.Am1BccModel`, sqm via AmberTools) | `mp.ff.typifier.OplsAaTypifier`, `Mmff94Typifier`, `AtdTypifier`, `GaffTypifier`, `Gaff2Typifier`, `AntechamberTypifier`, `TleapTypifier` | [Typifier](typifier.md) |
 | Evaluate bond, angle, and pair potentials | `mp.ff.PotentialCompiler`, `ExplicitTerms`, `mp.ff.potential.Potentials` | [Potential](potential.md) |
 | Register a force-field style or category from Python | `mp.ff.style_registry.GlobalRegistry`: `register_style`, `register_category` | [Potential](potential.md) |
 | Read and write molecular files (PDB, LAMMPS, GRO, …) | `mp.io.read_pdb`, `mp.io.write_lammps_data`, `mp.io.openmm_xml.OpenmmXmlReader` | [I/O](io.md) |

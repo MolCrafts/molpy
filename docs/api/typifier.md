@@ -30,20 +30,24 @@ creation — and it is the only writer of `forcefield()`.
 | `Typifier` | The contract: implement `assign` (and optionally `source_forcefield`) | Writing your own |
 | `TypeAssignment` | What `assign` returns: node and link annotations, styles, pair rows | Writing your own |
 | `OplsAaTypifier` | Full OPLS-AA typing pipeline (native) | OPLS-AA all-atom force fields |
+| `OplsAaTypifier.clp()` | The same pipeline with CL&P's ions over OPLS-AA; `missing=Analogy.clp()` lends published rows to the terms CL&P lacks | Ionic liquids, Li and Na salts, polymers with ionic groups |
 | `UffTypifier` | Native UFF typing for main-group molecules | Geometry relaxation with UFF |
 | `Mmff94Typifier` / `Mmff94sTypifier` | Full MMFF94 / MMFF94s typing pipeline (native) | MMFF all-atom force fields |
 | `ElementTypifier` | `type` labels from element symbols; defines no force field | Writers that need labels on an untyped molecule |
 | `SmartsTypifier` | First matching SMARTS rule for each atom | Assigning custom atom types without parameters |
 | `AtdTypifier` | `AtdTypifier(parameter_set="gaff2")`: antechamber's atom-type tables (`gaff`, `gaff2`, `amber`, `bcc`, …) evaluated natively — atom types only, no charges or parameters | GAFF / GAFF2 or BCC atom types without running antechamber |
 | `JoungCheathamTypifier` | Monovalent ion parameters for TIP3P, SPC/E or TIP4P-Ew | Explicit alkali-metal and halide ions |
-| `GaffTypifier` | `GaffTypifier(parameter_set="gaff2")`: GAFF / GAFF2 bonded terms and parameters, natively, for atoms `AtdTypifier` already typed (exact `gaff.dat` rows, wildcards, or `parmchk2`-style estimates marked `estimated`) | GAFF / GAFF2 parameters without AmberTools |
+| `GaffTypifier` / `Gaff2Typifier` | GAFF (`gaff.dat`) / GAFF2 (`gaff2.dat`) bonded terms and parameters, natively, for atoms `AtdTypifier` already typed: exact and wildcard rows, and what `missing` says for the rest | GAFF / GAFF2 parameters without AmberTools |
+| `Parmchk` | `Parmchk(max_penalty=None)`: a value of `missing`; estimates the terms GAFF lacks as parmchk2 does | GAFF / GAFF2 on molecules the table does not cover |
+| `Analogy` | `Analogy({"missing": "borrowed"})`: a value of `missing`; a missing term takes the parameters of the row you name | Terms whose closest published row you chose yourself |
 | `AntechamberTypifier` | `AntechamberTypifier(parameter_set="gaff2")`: antechamber → parmchk2 → tleap for one complete molecule; needs AmberTools | An antechamber charge method other than AM1-BCC / ABCG2 |
 | `TleapTypifier` | `TleapTypifier(parameter_set="gaff2")`: tleap alone over a finished graph that already carries AMBER types and charges (a graph with ports is refused); needs AmberTools | Extra frcmod parameters on top of the leaprc |
 
 Every name is on `mp.ff.typifier`: the native typifiers and the two
 AmberTools typifiers. GAFF / GAFF2 is typed natively by `AtdTypifier` then
-`GaffTypifier`; that is the default route, and it assigns the types and
-parameter values tleap does for the same set. Its AM1-BCC charges come from
+`GaffTypifier` or `Gaff2Typifier`; that is the default route, and with
+`missing=Parmchk()` it assigns the types and parameter values antechamber,
+parmchk2 and tleap do. Its AM1-BCC charges come from
 `mp.ff.charge.Am1BccModel`: sqm's AM1 charges (through antechamber `-c mul`),
 corrected by the native `BccModel` exactly as antechamber `-c bcc` corrects
 them. A native GAFF force field merges with one read from tleap's prmtop, an
@@ -52,10 +56,10 @@ chain is typed natively too. The AmberTools typifiers read tleap's prmtop
 back; they are for what only that pipeline does: parameters of your own on
 top of the leaprc (`TleapTypifier`) and antechamber's other charge methods
 (`AntechamberTypifier`). The engine writers pass over the `estimated`
-provenance `GaffTypifier` puts on a term it estimated, so a natively typed
-molecule exports as is. Every GAFF entry
-point takes the same required `parameter_set` (`"gaff"` or `"gaff2"`, no
-default). The AmberTools typifiers shell out through [`mp.tool`](tool.md); see
+provenance on an estimated term, so a natively typed
+molecule exports as is. `AtdTypifier` and the AmberTools typifiers take a
+required `parameter_set` (`"gaff"` or `"gaff2"`); it must be the generation of
+the GAFF class. The AmberTools typifiers shell out through [`mp.tool`](tool.md); see
 [Optional external tools](../getting-started/external-tools.md#ambertools-gaff-parameters).
 A GAFF polymer is not typed by joining typed monomers (each join folds the
 leaving group's charge onto its anchor): build it with
@@ -63,6 +67,41 @@ leaving group's charge onto its anchor): build it with
 oligomer with prepgen and joins the residues with tleap — see
 [Builder](builder.md) and the
 [AmberTools guide](../user-guide/13_ambertools_integration.md).
+
+## Terms the force field lacks
+
+`OplsAaTypifier`, `GaffTypifier` and `Gaff2Typifier` take `missing`, for a
+bonded term that no exact or wildcard row covers:
+
+| `missing` | Behaviour | Accepted by |
+|---|---|---|
+| `"error"` (default) | `ValueError` that names every missing term | all |
+| `"skip"` | The term gets no `type` | all |
+| `Parmchk(max_penalty=None)` | parmchk2's estimate; refused above `max_penalty`, accepted when equal to it | GAFF, GAFF2 |
+| `Analogy(borrow)` | The parameters of the named row; nothing is searched or scored | all |
+
+`OplsAaTypifier` types an improper at each trigonal centre OPLS-AA (or CL&P)
+has a row for, and none elsewhere: a centre without a row, such as an amine N,
+is not a missing term.
+
+A value the typifier cannot serve raises when the typifier is built. An atom
+without a type is an error under every value except `"skip"` on
+`OplsAaTypifier`, which leaves it untyped.
+
+An estimated term's type carries these keys; a term taken from a row, exact or
+wildcard, carries none of them.
+
+| Key | Value |
+|---|---|
+| `estimated` | `1` |
+| `estimate_method` | How the numbers were found |
+| `estimate_analog` | The row they came from; empty for an empirical or default value |
+| `estimate_penalty` | parmchk2's penalty; absent for an `Analogy` |
+
+`Parmchk()` reproduces antechamber, parmchk2 and tleap in sequence. parmchk2
+sometimes prefers a similar row to the wildcard row that covers a term (the
+ester improper `c3-o-c-os` takes `c3-o-c-oh`), so a few terms that
+`missing="error"` takes from a wildcard row are estimates under `Parmchk()`.
 
 ## Ordered SMARTS atom types
 
@@ -144,7 +183,7 @@ mol, _ = mp.conformer.Conformer(add_hydrogens=True, seed=42).generate(
     mp.io.smiles.read_smiles("CCO").to_atomistic()
 )
 
-typifier = OplsAaTypifier(strict=True)
+typifier = OplsAaTypifier()
 typed_mol = typifier.typify(mol)  # returns a new Atomistic
 ff = typifier.forcefield()  # the parameters of the types just assigned
 frame = typed_mol.to_frame()
@@ -155,7 +194,7 @@ frame = typed_mol.to_frame()
 - `typify()` returns a **new** graph — the original is not modified
 - `forcefield()` is the union of what every `typify` call assigned, as an
   independent copy; a definition that contradicts one already held raises
-- A term the force field does not parameterise is left **undecided**, never
+- A term left without parameters (`missing="skip"`) has no `type`; it is never
   stamped with `None`
 - SMARTS matching is native; MolPy carries no matcher of its own
 

@@ -23,23 +23,27 @@ mod joung_cheatham;
 pub mod mmff;
 mod opls;
 mod smarts;
+pub(crate) mod specificity;
 pub(crate) mod uff;
 
 pub use atd::{AtdParameterSet, AtdTypifier};
 pub use element::ElementTypifier;
-pub use estimate::{BondedTerm, EmpiricalSet, Estimate, EstimateMethod, PenaltyTier, Provenance};
-pub use gaff::{GaffParameterSet, GaffTypifier};
+pub use estimate::{
+    Analogy, BondedTerm, EmpiricalSet, EstimateMethod, Estimator, MissingPolicy, Parmchk,
+    PenaltyTier, Provenance,
+};
+pub use gaff::{Gaff2Typifier, GaffTypifier};
 pub use joung_cheatham::{JoungCheathamTypifier, JoungCheathamWater};
 pub use opls::{OplsAaTypifier, OplsTypeRow, OplsTypingMetadata};
 pub use smarts::SmartsTypifier;
 pub use uff::UffTypifier;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use indexmap::IndexMap;
 use molrs::core::Atomistic;
-use molrs::core::{MolRsError, NodeId, PropValue, Relation, RelationId};
+use molrs::core::{MolRsError, NodeId, PropValue, Props, Relation, RelationId, keys};
 
 use crate::ff::forcefield::{DefError, ForceField, Style};
 use crate::ff::ir::{Arity, EndpointOrder, Params, SpecialBonds};
@@ -203,6 +207,34 @@ fn type_value(label: &str) -> Annotations {
         "type".to_owned(),
         Annotation::Value(PropValue::Str(label.to_owned())),
     )]
+}
+
+/// Replace the impropers of `graph` by `terms`, each with its atoms and its
+/// `type`, and return their annotations in the graph's order.
+///
+/// Rebuilt from scratch: a pre-existing improper would survive with a label the
+/// output force field never defines.
+fn set_impropers(
+    graph: &mut Atomistic,
+    terms: impl IntoIterator<Item = ([NodeId; 4], Annotation)>,
+) -> Result<Vec<Annotations>, MolRsError> {
+    let existing: Vec<RelationId> = graph.improper_ids().collect();
+    graph.del_impropers(&existing)?;
+    let mut by_id = HashMap::new();
+    for ([i, j, k, l], annotation) in terms {
+        let id = graph.add_improper(i, j, k, l, Props::new())?;
+        by_id.insert(id, annotation);
+    }
+    Ok(graph
+        .improper_ids()
+        .map(|id| {
+            by_id
+                .remove(&id)
+                .map(|annotation| (keys::TYPE.to_owned(), annotation))
+                .into_iter()
+                .collect()
+        })
+        .collect())
 }
 
 /// What a [`Typifier`] assigns to one graph.

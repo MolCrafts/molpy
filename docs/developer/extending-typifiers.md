@@ -102,7 +102,7 @@ MolPy-side layered matcher classes; OPLS-AA and MMFF matching live in the Rust c
 ## Where a Typifier Lives
 
 Force-field typifiers that decide types by rules (OPLS-AA, MMFF94, and GAFF
-through `AtdTypifier` + `GaffTypifier`) are native: they live in the Rust core and
+through `AtdTypifier` + `GaffTypifier` / `Gaff2Typifier`) are native: they live in the Rust core and
 `mp.ff.typifier` re-exports them one by one. A new
 rule-based force field belongs there too.
 
@@ -121,7 +121,7 @@ AmberTools caller uses it rather than a copy. Keep the rules explicit:
 - Never read an earlier run's output: delete each step's output before the
   step runs, and key the work directory by the input and every setting that
   reaches a tool.
-- Name the GAFF generation `parameter_set`, required, as the native typifiers do.
+- Name the GAFF generation `parameter_set`, required, as `AtdTypifier` does.
 - Declare units and scaling in `source_forcefield()`, not by patching the output.
 
 ## Tests
