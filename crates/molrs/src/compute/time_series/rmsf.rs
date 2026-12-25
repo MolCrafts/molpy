@@ -151,6 +151,13 @@ impl Accumulate for RmsfAccumulator {
                         got: format!("{} × {}", x.nrows(), x.ncols()),
                     });
                 }
+                // A non-short-circuit reduction lets LLVM check several coordinates
+                // at once. Locate the first error in logical order only on failure.
+                if x.as_slice_memory_order()
+                    .is_some_and(|values| values.iter().fold(true, |ok, v| ok & v.is_finite()))
+                {
+                    continue;
+                }
                 require_finite(x, name)?;
             }
         }
