@@ -166,6 +166,14 @@ class TestVoronoi:
         assert cells.vertices[0].max() == 2.25
         assert all(f.vector.max() <= 4 for f in cells.faces[0])
 
+        # Opposing image planes leave width (4 - r²) / 2 just below r = 2.
+        r = 2.0 - 2.0**-42
+        thin = tessellation.compute(positions=pts, simbox=box, radii=np.array([r, 0.0]))
+        width = (4.0 - r * r) / 2.0
+        assert len(set(map(tuple, thin.vertices[1]))) == 8
+        assert len(thin.faces[1]) == 6
+        assert thin.volumes[1] == pytest.approx(16.0 * width, rel=1e-10, abs=0.0)
+
         weighted = tessellation.compute(
             positions=pts, simbox=box, radii=np.array([2.0, 0.0])
         )

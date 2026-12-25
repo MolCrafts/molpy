@@ -96,6 +96,36 @@ pub(crate) struct Poly {
     faces: Vec<(i64, [F; 3], Vec<usize>)>,
 }
 
+/// Signed plane residual. Near cancellation, retain the product and sum
+/// roundoff in a short floating-point expansion so only true zeros snap.
+fn plane_residual(n: [F; 3], v: [F; 3], off: F) -> F {
+    let products = [n[0] * v[0], n[1] * v[1], n[2] * v[2]];
+    let [x, y, z] = products;
+    let d = x + y + z - off;
+    let scale = x.abs() + y.abs() + z.abs() + off.abs();
+    if d.abs() > 4.0 * F::EPSILON * scale {
+        return d;
+    }
+
+    // Grow-expansion with TwoSum, from least to most significant term.
+    let mut terms = [0.0; 7];
+    terms[0] = -off;
+    let mut len = 1;
+    for (i, p) in products.into_iter().enumerate() {
+        for mut q in [n[i].mul_add(v[i], -p), p] {
+            for t in &mut terms[..len] {
+                let sum = q + *t;
+                let b = sum - q;
+                *t = (q - (sum - b)) + (*t - b);
+                q = sum;
+            }
+            terms[len] = q;
+            len += 1;
+        }
+    }
+    terms.into_iter().sum()
+}
+
 impl Poly {
     /// Axis-aligned box `[-hx,hx]×[-hy,hy]×[-hz,hz]` in cell-local coordinates
     /// (origin at the generator). All six faces carry the [`VORONOI_BOUNDARY`] id.
@@ -128,17 +158,13 @@ impl Poly {
     /// Ports the plane cut of `voronoicell_base::nplane` (`src/v_cell.cpp`):
     /// the kept half-space is the generator side of the radical plane.
     pub(crate) fn clip(&mut self, n: [F; 3], off: F, nid: i64) {
-        let scale = norm(n).max(1.0);
-        let eps = 1e-12 * scale;
-        let s: Vec<F> = self.verts.iter().map(|&v| dot(n, v) - off).collect();
-        let inside: Vec<bool> = s.iter().map(|&d| d <= eps).collect();
-
-        if inside.iter().all(|&b| b) {
+        let s: Vec<F> = self.verts.iter().map(|&v| plane_residual(n, v, off)).collect();
+        if s.iter().all(|&d| d <= 0.0) {
             return; // plane does not cut the cell
         }
 
         // A power plane can leave only a point, edge or face.
-        if !s.iter().any(|&d| d < -eps) {
+        if !s.iter().any(|&d| d < 0.0) {
             self.verts.clear();
             self.faces.clear();
             return;
@@ -185,13 +211,14 @@ impl Poly {
             for k in 0..m {
                 let a = lp[k];
                 let b = lp[(k + 1) % m];
-                if inside[a] {
+                let inside_a = s[a] <= 0.0;
+                if inside_a {
                     out.push(push_inside(&mut vmap, &mut new_verts, a));
                 }
-                if inside[a] != inside[b] {
+                if inside_a != (s[b] <= 0.0) {
                     // Crossings at a shared endpoint must also share its index.
-                    let kept = if inside[a] { a } else { b };
-                    if s[kept].abs() <= eps {
+                    let kept = if inside_a { a } else { b };
+                    if s[kept] == 0.0 {
                         cap_verts.push(push_inside(&mut vmap, &mut new_verts, kept));
                         continue;
                     }
@@ -351,9 +378,12 @@ mod tests {
         assert_eq!(cell.faces.len(), 7);
         assert_eq!(cell.faces.last().unwrap().vector, [1.0; 3]);
 
-        let mut p = Poly::box_cell(1.0, 1.0, 1.0);
-        p.clip([1.0; 3], 1.0 + 1e-8, 4);
-        assert_eq!(p.finish().vertices.len(), 10);
+        // One ulp from a corner is within the dot-product error bound.
+        for delta in [1e-8, F::EPSILON] {
+            let mut p = Poly::box_cell(1.0, 1.0, 1.0);
+            p.clip([1.0; 3], 1.0 + delta, 4);
+            assert_eq!(p.finish().vertices.len(), 10);
+        }
     }
 
     #[test]
