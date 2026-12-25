@@ -1,7 +1,7 @@
 //! Closed-form Debye static structure factor.
 
-use crate::compute::image::DiagonalImage;
-use crate::core::{Mic, SimBox};
+use crate::compute::image::Image;
+use crate::core::SimBox;
 use crate::op::F;
 use crate::op::vec3::norm;
 use ndarray::{Array1, ArrayView2};
@@ -107,20 +107,6 @@ impl StaticStructureFactorDebye {
     }
 }
 
-enum DebyeImage<'a> {
-    Diagonal(DiagonalImage),
-    General(&'a Mic),
-}
-
-impl DebyeImage<'_> {
-    fn apply(&self, dr: [F; 3]) -> [F; 3] {
-        match self {
-            Self::Diagonal(image) => image.apply(dr),
-            Self::General(mic) => mic.apply(dr),
-        }
-    }
-}
-
 impl Compute for StaticStructureFactorDebye {
     type Input<'a> = StaticStructureFactorDebyeInput<'a>;
     type Output = StaticStructureFactorDebyeResult;
@@ -140,22 +126,11 @@ impl Compute for StaticStructureFactorDebye {
         // result is already N, regardless of the pair distances.
         let mut sk = Array1::from_elem(n_k, n as F);
         if self.k_values.iter().any(|&k| k != 0.0) {
-            let general;
-            let mic = match input.simbox.filter(|b| !b.is_free()) {
-                None => None,
-                Some(b) => match DiagonalImage::new(b) {
-                    Some(image) => Some(DebyeImage::Diagonal(image)),
-                    None => {
-                        general = b.mic();
-                        Some(DebyeImage::General(&general))
-                    }
-                },
-            };
-            let mic = mic.as_ref();
+            let image = Image::new(input.simbox);
             let accumulate = |mut acc: Array1<F>, i: usize| {
                 for j in (i + 1)..n {
                     let dr = std::array::from_fn(|d| positions[[i, d]] - positions[[j, d]]);
-                    let r = norm(mic.map_or(dr, |m| m.apply(dr)));
+                    let r = norm(image.apply(dr));
                     for (v, &k) in acc.iter_mut().zip(&self.k_values) {
                         let kr = k * r;
                         let term = if kr == 0.0 || kr.abs() < self.sinc_tolerance {

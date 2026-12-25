@@ -1,5 +1,5 @@
 //! Protein torsions resolved from ordered topology rows.
-use crate::compute::image::DiagonalImage;
+use crate::compute::image::Image;
 use crate::compute::named_enum::named_enum;
 use crate::compute::{Compute, ComputeError};
 use crate::core::{MolRsError, SimBox, position_frames};
@@ -291,28 +291,11 @@ impl Compute for ProteinTorsions {
         let positions = position_frames(positions.into_dyn()).map_err(|e| error(e.to_string()))?;
         let mut angles = Array2::zeros((frames, paths.len()));
         for (i, (frame, mut row)) in positions.outer_iter().zip(angles.rows_mut()).enumerate() {
-            let cell = boxes.map(|b| &b[i]).filter(|b| !b.is_free());
-            let image = cell.and_then(DiagonalImage::new);
-            if let Some(cell) = cell.filter(|_| image.is_none()) {
-                let values = cell
-                    .dihedral_angles(frame.into_dyn(), &paths)
-                    .map_err(|e| {
-                        let message = e.to_string();
-                        let detail = message.trim_end_matches(" in frame 0");
-                        error(format!("{detail} in frame {i}"))
-                    })?;
-                row.assign(&values);
-                continue;
-            }
             if !frame.iter().all(|v| v.is_finite()) {
                 return Err(invalid(format!("nonfinite positions in frame {i}")));
             }
-            // Resolution guarantees distinct in-range rows. Use the same arm and
-            // plane checks as SimBox::dihedral_angles, without a lattice search.
-            let arm = |a, b| {
-                let dr = sub(a, b);
-                normalize(image.as_ref().map_or(dr, |m| m.apply(dr)))
-            };
+            let image = Image::new(boxes.map(|b| &b[i]));
+            let arm = |a, b| normalize(image.apply(sub(a, b)));
             let angle = |[a, b, c, d]: [[F; 3]; 4]| {
                 let u = arm(a, b)?;
                 let v = arm(c, b)?;
