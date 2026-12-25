@@ -7866,6 +7866,54 @@ class LocalBondProjectionResult:
     def projections(self) -> ArrayF: ...
 
 @final
+class LinearDensity:
+    """Cartesian mass and signed charge profiles over frames."""
+    def __new__(cls, bin_size: float = 0.25) -> Self: ...
+    def compute(
+        self,
+        *,
+        positions: Sequence[ArrayF],
+        simbox: Sequence[Box],
+        masses: Sequence[ArrayF],
+        charges: Sequence[ArrayF],
+        partition: Sequence[Partition] | None = None,
+    ) -> LinearDensityResult: ...
+    def accumulator(self) -> LinearDensityAccumulator: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class LinearDensityAccumulator:
+    def push(
+        self,
+        *,
+        positions: ArrayF,
+        simbox: Box,
+        masses: ArrayF,
+        charges: ArrayF,
+        partition: Partition | None = None,
+    ) -> None: ...
+    def finish(self) -> LinearDensityResult: ...
+
+@final
+class LinearDensityResult:
+    @property
+    def bin_edges(self) -> ArrayF: ...
+    @property
+    def slice_volumes(self) -> ArrayF: ...
+    @property
+    def mass_density(self) -> ArrayF: ...
+    @property
+    def mass_density_stddev(self) -> ArrayF: ...
+    @property
+    def charge_density(self) -> ArrayF: ...
+    @property
+    def charge_density_stddev(self) -> ArrayF: ...
+    @property
+    def n_frames(self) -> int: ...
+
+@final
 class LocalDensity:
     """Local number density within ``r_max`` of each point
     (``molrs::compute::LocalDensity``)."""

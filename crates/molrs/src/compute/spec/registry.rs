@@ -2,6 +2,7 @@
 
 use std::sync::LazyLock;
 
+use crate::compute::LinearDensity;
 use crate::compute::SiteRdf;
 use crate::compute::{
     AngularSeparationGlobal, AngularSeparationNeighbor, BinaryTransport, BondOrientationalOrder,
@@ -70,6 +71,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         SiteRdf::spec(),
         CorrelationFunction::spec(),
         MassDensity::spec(),
+        LinearDensity::spec(),
         LocalDensity::spec(),
         GaussianDensity::spec(),
         SphereVoxelization::spec(),

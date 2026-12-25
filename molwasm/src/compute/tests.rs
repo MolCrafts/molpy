@@ -168,6 +168,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         SiteRdf,
         CorrelationFunction,
         MassDensity,
+        LinearDensity,
         LocalDensity,
         GaussianDensity,
         SphereVoxelization,
@@ -352,6 +353,7 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     holds_spec_defaults(ok(SiteRdf::new(10, 3.0, 0.0)), &[]);
     holds_spec_defaults(ok(Rdf::new(10, 3.0, 0.0, None)), &[]);
     holds_spec_defaults(ok(CorrelationFunction::new(10, 3.0, 0.0)), &[]);
+    holds_spec_defaults(ok(LinearDensity::new(None)), &[]);
     holds_spec_defaults(ok(LocalDensity::new(3.0, None)), &[]);
     holds_spec_defaults(
         ok(GaussianDensity::new(vec![4, 4, 4], 0.5, None, None)),
@@ -886,4 +888,28 @@ fn errors_are_the_core_compute_error() {
         ("channel", JsValue::from(0)),
     ])));
     assert!(err.contains("TimeCorrelation"), "{err}");
+}
+
+#[wasm_bindgen_test]
+fn linear_density_uses_compound_weights() {
+    let method = ok(LinearDensity::new(Some(2.0)));
+    let frames = |labels: &[u32], masses: &[F], periodic| {
+        let simbox = JsBox {
+            inner: cube_box(8., periodic),
+        };
+        list(vec![object(vec![
+            ("positions", reals(&[1., 0., 0., 5., 0., 0.])),
+            ("charges", reals(&[1., -2.])),
+            ("masses", reals(masses)),
+            ("simbox", simbox.into()),
+            ("partition", naturals(labels)),
+        ])])
+    };
+    let result = ok(method.compute(&frames(&[4, 4], &[1., 3.], true)));
+    assert_eq!(result.inner.mass_density.dim(), (3, 4));
+    assert!(result.inner.charge_density[[0, 2]] < 0.);
+    assert!(result.to_json().is_ok());
+    assert!(method.compute(&frames(&[4], &[1., 3.], true)).is_err());
+    assert!(method.compute(&frames(&[4, 4], &[0., 0.], true)).is_err());
+    assert!(method.compute(&frames(&[4, 4], &[1., 3.], false)).is_err());
 }

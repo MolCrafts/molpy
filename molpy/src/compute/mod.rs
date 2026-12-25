@@ -43,6 +43,7 @@ mod fitting;
 mod hbond;
 mod kinetic;
 mod kmeans;
+mod linear_density;
 mod order;
 mod percolation;
 mod piercing;
@@ -69,6 +70,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     rdf::register(m)?;
     site_rdf::register(m)?;
     density::register(m)?;
+    linear_density::register(m)?;
     distribution::register(m)?;
     diffraction::register(m)?;
     dynamics::register(m)?;
