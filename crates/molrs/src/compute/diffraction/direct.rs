@@ -1,5 +1,6 @@
 //! Direct k-grid evaluation of the static structure factor.
 
+use crate::op::vec3::{dot, norm};
 use molrs::core::{BoxKind, SimBox};
 use molrs::op::F;
 use ndarray::{Array1, ArrayView2};
@@ -18,8 +19,8 @@ enum KMode {
 
 /// Direct k-grid static-structure-factor calculator.
 ///
-/// Mirrors `freud.diffraction.StaticStructureFactorDirect`
-/// ([source](https://github.com/glotzerlab/freud/blob/main/freud/diffraction/StaticStructureFactorDirect.cc)).
+/// Uses the Fourier intensity of `freud.diffraction.StaticStructureFactorDirect`
+/// ([source](https://github.com/glotzerlab/freud/blob/v3.6.1/freud/diffraction/StaticStructureFactorDirect.cc)).
 ///
 /// Evaluates
 ///
@@ -36,10 +37,10 @@ enum KMode {
 ///   builds a 3-D reciprocal-lattice grid with k ≤ k_max and spherically
 ///   averages into uniformly spaced k-magnitude bins.
 ///
-/// Unlike [`StaticStructureFactorDebye`](crate::compute::StaticStructureFactorDebye),
-/// the isotropic form reads the box given to `compute`: the reciprocal-lattice
-/// spacing comes from `2π / L_d` along each axis. Explicit k-vectors need no
-/// box.
+/// Explicit vectors need no box. The isotropic form samples signed integer
+/// multiples of `2π / L_d` along each axis, including the origin once and
+/// closing the last bin at `k_max`. The origin contributes N to its bin.
+/// Both forms require N > 0.
 ///
 /// For many snapshots, wrap in [`Batch`](crate::compute::Batch).
 #[derive(Debug, Clone, PartialEq)]
@@ -90,27 +91,30 @@ impl StaticStructureFactorDirect {
         })
     }
 
+    fn intensity(positions: ArrayView2<'_, F>, k: [F; 3]) -> F {
+        let n = positions.nrows() as F;
+        if k == [0.0; 3] {
+            return n;
+        }
+        let (mut re, mut im) = (0.0, 0.0);
+        for r in positions.outer_iter() {
+            let (sin, cos) = dot(k, [r[0], r[1], r[2]]).sin_cos();
+            re += cos;
+            im += sin;
+        }
+        (re * re + im * im) / n
+    }
+
     fn evaluate_explicit(
         positions: ArrayView2<'_, F>,
         k_vecs: &[[F; 3]],
     ) -> StaticStructureFactorDirectResult {
         let n = positions.nrows();
-        let inv_n = if n > 0 { 1.0 / n as F } else { 0.0 };
-
         let mut sk = Array1::<F>::zeros(k_vecs.len());
         let mut kmags = Array1::<F>::zeros(k_vecs.len());
         for (idx, k) in k_vecs.iter().enumerate() {
-            kmags[idx] = (k[0] * k[0] + k[1] * k[1] + k[2] * k[2]).sqrt();
-            // Direct summation Σ_j exp(i k·r_j) for every k: O(N × N_k) by
-            // definition of the estimator. The FFT route is `diffraction_pattern`.
-            let mut re: F = 0.0;
-            let mut im: F = 0.0;
-            for r in positions.outer_iter() {
-                let phase = k[0] * r[0] + k[1] * r[1] + k[2] * r[2];
-                re += phase.cos();
-                im += phase.sin();
-            }
-            sk[idx] = inv_n * (re * re + im * im);
+            kmags[idx] = norm(*k);
+            sk[idx] = Self::intensity(positions, *k);
         }
         StaticStructureFactorDirectResult {
             k_magnitudes: kmags,
@@ -147,34 +151,24 @@ impl StaticStructureFactorDirect {
         let nz = (k_max / dkz).ceil() as i32;
 
         let n_atoms = positions.nrows();
-        let inv_n = if n_atoms > 0 { 1.0 / n_atoms as F } else { 0.0 };
-
         let mut sk_sum = vec![0.0_f64; n_bins];
         let mut counts = vec![0_u64; n_bins];
 
-        for ix in -nx..=nx {
+        // F(-k) = conj(F(k)). Visit the half with first nonzero index
+        // positive, counting both signs in the mean and the origin once.
+        for ix in 0..=nx {
             for iy in -ny..=ny {
                 for iz in -nz..=nz {
-                    if ix == 0 && iy == 0 && iz == 0 {
+                    if ix == 0 && (iy < 0 || (iy == 0 && iz < 0)) {
                         continue;
                     }
-                    let kx = ix as F * dkx;
-                    let ky = iy as F * dky;
-                    let kz = iz as F * dkz;
-                    let kmag = (kx * kx + ky * ky + kz * kz).sqrt();
-                    let Some(bin) = axis.index_closed(kmag)? else {
+                    let k = [ix as F * dkx, iy as F * dky, iz as F * dkz];
+                    let Some(bin) = axis.index_closed(norm(k))? else {
                         continue;
                     };
-                    // Same direct sum over the reciprocal lattice: O(N × N_k).
-                    let mut re: F = 0.0;
-                    let mut im: F = 0.0;
-                    for r in positions.outer_iter() {
-                        let phase = kx * r[0] + ky * r[1] + kz * r[2];
-                        re += phase.cos();
-                        im += phase.sin();
-                    }
-                    sk_sum[bin] += inv_n * (re * re + im * im);
-                    counts[bin] += 1;
+                    let weight = if [ix, iy, iz] == [0; 3] { 1 } else { 2 };
+                    sk_sum[bin] += weight as F * Self::intensity(positions, k);
+                    counts[bin] += weight;
                 }
             }
         }
@@ -200,17 +194,12 @@ impl Compute for StaticStructureFactorDirect {
     /// # Errors
     /// [`ComputeError::BadShape`] for positions without 3 columns, or the
     /// isotropic form without a box; [`ComputeError::OutOfRange`] for a
-    /// triclinic box (isotropic form).
+    /// triclinic box (isotropic form). Zero particles give [`ComputeError::EmptyInput`].
     fn compute(
         &self,
         input: StaticStructureFactorDirectInput<'_>,
     ) -> Result<StaticStructureFactorDirectResult, ComputeError> {
-        if input.positions.ncols() != 3 {
-            return Err(ComputeError::BadShape {
-                expected: "positions N × 3".into(),
-                got: format!("N × {}", input.positions.ncols()),
-            });
-        }
+        super::validate_scatterers(input.positions)?;
         match &self.mode {
             KMode::Explicit { k_vecs } => Ok(Self::evaluate_explicit(input.positions, k_vecs)),
             KMode::Isotropic { axis } => {
@@ -366,14 +355,28 @@ mod tests {
     }
 
     #[test]
-    fn empty_frame_returns_zero_sk() {
+    fn empty_frame_is_undefined() {
         let frame = frame_with(&[], 10.0, [false; 3]);
-        let r = StaticStructureFactorDirect::new(&[[1.0, 0.0, 0.0]])
+        for s in [
+            StaticStructureFactorDirect::new(&[[0.0; 3]]).unwrap(),
+            StaticStructureFactorDirect::isotropic(1.0, 1).unwrap(),
+        ] {
+            assert!(matches!(
+                s.compute(frame.input()),
+                Err(ComputeError::EmptyInput)
+            ));
+        }
+    }
+
+    #[test]
+    fn first_bin_counts_origin_once_among_six_neighbors() {
+        let frame = frame_with(&[[-3.5, 0.0, 0.0], [3.5, 0.0, 0.0]], 8.0, [true; 3]);
+        let r = StaticStructureFactorDirect::isotropic(1.0, 1)
             .unwrap()
             .compute(frame.input())
             .unwrap();
-        assert_eq!(r.n_particles, 0);
-        assert_eq!(r.sk[0], 0.0);
+        let expected = (2.0 + 4.0 * 2.0 + 2.0 * (1.0 + (7.0 * TAU / 8.0).cos())) / 7.0;
+        assert!((r.sk[0] - expected).abs() < TOL);
     }
 
     /// Many snapshots go through `Batch`, in order.
@@ -424,6 +427,6 @@ mod tests {
             .compute(frame.input())
             .unwrap();
         assert!(r.sk[1] > 0.0);
-        assert_eq!(r.sk[0], 0.0);
+        assert_eq!(r.sk[0], 2.0);
     }
 }

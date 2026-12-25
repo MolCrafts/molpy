@@ -229,12 +229,14 @@ impl StaticStructureFactorDebye {
         Ok(Self { inner })
     }
 
-    /// `{ positions }`.
+    /// `{ positions, simbox? }`. A box enables minimum images along periodic axes.
     pub fn compute(&self, data: &JsValue) -> Result<StaticStructureFactorDebyeResult, JsError> {
         let data = Fields::new(data, "StaticStructureFactorDebye")?;
         let positions = data.matrix("positions", Some(3))?;
+        let simbox = data.opt_simbox("simbox")?;
         let input = mc::StaticStructureFactorDebyeInput {
             positions: positions.view(),
+            simbox: simbox.as_ref(),
         };
         Ok(self.inner.compute(input)?.into())
     }

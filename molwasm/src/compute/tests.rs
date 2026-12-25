@@ -770,6 +770,32 @@ fn groups_take_any_partition_and_feature_matrix() {
 }
 
 #[wasm_bindgen_test]
+fn scattering_respects_the_box_and_requires_particles() {
+    let debye = ok(StaticStructureFactorDebye::new(vec![0.0, 1.0], Some(0.0)));
+    let pair = reals(&[-3.5, 0.0, 0.0, 3.5, 0.0, 0.0]);
+    let raw = ok(debye.compute(&object(vec![("positions", pair.clone())])));
+    assert_eq!(raw.inner.sk[0], 2.0);
+    assert!((raw.inner.sk[1] - (1.0 + 7.0_f64.sin() / 7.0)).abs() < 1e-10);
+    let free = JsBox {
+        inner: cube_box(8.0, false),
+    };
+    let open = object(vec![("positions", pair.clone()), ("simbox", free.into())]);
+    assert_eq!(ok(debye.compute(&open)).inner.sk, raw.inner.sk);
+    let periodic = object(vec![("positions", pair.clone()), ("simbox", js_box(8.0))]);
+    let wrapped = ok(debye.compute(&periodic));
+    assert!((wrapped.inner.sk[1] - (1.0 + 1.0_f64.sin())).abs() < 1e-10);
+    let iso = ok(StaticStructureFactorDirect::isotropic(0.5, 1));
+    assert_eq!(ok(iso.compute(&periodic)).inner.sk[0], 2.0);
+    let malformed = object(vec![("positions", pair), ("simbox", reals(&[8.0]))]);
+    assert!(debye.compute(&malformed).is_err());
+    let empty = object(vec![("positions", reals(&[])), ("simbox", js_box(8.0))]);
+    assert!(debye.compute(&empty).is_err());
+    assert!(iso.compute(&empty).is_err());
+    let explicit = ok(StaticStructureFactorDirect::new(vec![0.0; 3]));
+    assert!(explicit.compute(&empty).is_err());
+}
+
+#[wasm_bindgen_test]
 fn environment_and_pmft_read_neighbour_handles() {
     let sites = lattice(3);
     let descriptors = ok(LocalDescriptors::new(2).compute(&object(vec![(
