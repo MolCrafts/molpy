@@ -109,6 +109,10 @@ in Å³, Å² and Å. In two dimensions use cell areas and edge lengths
 instead. Keep every image's own distance. The supplied cell measures
 normalize the pyramids directly.
 
+Rust and WebAssembly builds with the `compute` feature can import faces
+and evaluate all three indices. Enable `voronoi` to construct cells from
+positions with `RadicalVoronoi`.
+
 `cells.neighbors(i)` lists the cells face-adjacent to cell `i`, `cells.faces[i]`
 the faces themselves with their areas, and `cells.total_volume()` the sum. For
 a mixture, pass real radii — that is the point of the radical construction:

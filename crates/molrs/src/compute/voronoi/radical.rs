@@ -5,8 +5,8 @@ use molrs::core::{BoxKind, GhostSet, ImageRange, LinkCell, Points, SimBox};
 use molrs::op::F;
 use ndarray::{Array2, ArrayView1, ArrayView2};
 
-use super::cell::{Poly, VoronoiCells, VoronoiFace};
-use crate::compute::{Compute, ComputeError};
+use super::cell::Poly;
+use crate::compute::{Compute, ComputeError, VoronoiCells, VoronoiFace};
 
 /// The periodic radical-Voronoi tessellation of one snapshot. Orthorhombic,
 /// fully periodic boxes only.

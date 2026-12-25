@@ -185,6 +185,7 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
         Steinhardt,
         Hexatic,
         SolidLiquid,
+        ContinuousCoordination,
         Nematic,
         Cubatic,
         BondOrientationalOrder,
@@ -213,7 +214,6 @@ fn bound_specs() -> Vec<(&'static str, molrs::compute::ComputeSpec)> {
     let specs = [
         specs,
         bound![
-            ContinuousCoordination,
             RadicalVoronoi,
             VoronoiIntegration,
             VoronoiDomainAnalysis,
@@ -414,6 +414,7 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
     holds_spec_defaults(ok(Steinhardt::new(vec![6], None, None, None)), &[]);
     holds_spec_defaults(ok(Hexatic::new(6)), &[]);
     holds_spec_defaults(ok(SolidLiquid::new(None, None, None)), &[]);
+    holds_spec_defaults(ok(ContinuousCoordination::new(None, None, None)), &[]);
     holds_spec_defaults(Nematic::new(), &[]);
     holds_spec_defaults(ok(Cubatic::new(None, None, None, None, None, None)), &[]);
 
@@ -443,7 +444,6 @@ fn every_class_built_from_required_arguments_holds_the_core_defaults() {
 
     #[cfg(feature = "voronoi")]
     {
-        holds_spec_defaults(ok(ContinuousCoordination::new(None, None, None)), &[]);
         holds_spec_defaults(RadicalVoronoi::new(), &[]);
         holds_spec_defaults(ok(VoronoiIntegration::new("angstrom")), &[]);
         holds_spec_defaults(VoronoiDomainAnalysis::new(), &[]);
@@ -978,7 +978,10 @@ fn coordination_counts_periodic_images() {
     let result = ok(calc.compute(&object(vec![("cells", cells.into())])));
     assert_eq!(result.inner.coord.dim(), (2, 3));
     assert!((result.inner.coord[[0, 0]] - 72. / 13.).abs() < 1e-12);
+}
 
+#[wasm_bindgen_test]
+fn coordination_imported_faces() {
     let square = object(vec![
         ("volumes", reals(&[16.])),
         ("offsets", naturals(&[0, 4])),

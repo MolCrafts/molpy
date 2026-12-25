@@ -181,6 +181,57 @@ mod tests {
     use ndarray::array;
 
     #[test]
+    fn isolated_generator_counts_its_own_periodic_images() {
+        let cells = VoronoiCells::from_faces(
+            array![1.].view(),
+            array![0, 4].view(),
+            array![0, 0, 0, 0].view(),
+            array![1., 1., 1., 1.].view(),
+            array![1., 1., 1., 1.].view(),
+            2,
+        )
+        .unwrap();
+        let result = ContinuousCoordination::new(None, None, None)
+            .unwrap()
+            .compute(ContinuousCoordinationInput { cells: &cells })
+            .unwrap();
+        assert_eq!(result.coord, array![[4., 4., 4.]]);
+    }
+
+    #[test]
+    fn equivalent_cells_count_each_directed_face_at_power_zero() {
+        // Two unit squares in a periodic 2 × 1 rectangle. Each sees two
+        // images of the other generator and two of itself.
+        let cells = VoronoiCells::from_faces(
+            array![1., 1.].view(),
+            array![0, 4, 8].view(),
+            array![1, 1, 0, 0, 0, 0, 1, 1].view(),
+            (&[1.; 8][..]).into(),
+            (&[1.; 8][..]).into(),
+            2,
+        )
+        .unwrap();
+        let result = ContinuousCoordination::new(Some(vec![0., -1.]), None, None)
+            .unwrap()
+            .compute(ContinuousCoordinationInput { cells: &cells })
+            .unwrap();
+        assert_eq!(result.coord, array![[4., 4., 4., 4.], [4., 4., 4., 4.]]);
+    }
+
+    #[test]
+    fn nonfinite_powers_are_rejected_at_their_index() {
+        for power in [F::NEG_INFINITY, F::INFINITY, F::NAN] {
+            assert!(matches!(
+                ContinuousCoordination::new(Some(vec![-1., power]), None, None),
+                Err(ComputeError::NonFinite {
+                    where_: "powers",
+                    index: 1
+                })
+            ));
+        }
+    }
+
+    #[test]
     fn image_pyramids_give_distinct_indices() {
         let cells = VoronoiCells::from_faces(
             array![32.].view(),

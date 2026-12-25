@@ -206,10 +206,7 @@ fn cases() -> Result<Vec<Case>, ComputeError> {
         case(Steinhardt::new(&[4, 6])?),
         case(Hexatic::new(6)?),
         case(SolidLiquid::new()),
-        #[cfg(feature = "voronoi")]
-        case(crate::compute::ContinuousCoordination::new(
-            None, None, None,
-        )?),
+        case(ContinuousCoordination::new(None, None, None)?),
         case(Nematic::new()),
         case(Cubatic::new()),
         case(BondOrientationalOrder::new(4, 8)?),

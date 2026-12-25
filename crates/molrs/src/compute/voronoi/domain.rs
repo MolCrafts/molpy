@@ -2,8 +2,7 @@
 
 use molrs::op::F;
 
-use super::cell::VoronoiCells;
-use crate::compute::{Compute, ComputeError, Partition};
+use crate::compute::{Compute, ComputeError, Partition, VoronoiCells};
 use crate::core::Topology;
 
 /// Outcome of a [`VoronoiDomainAnalysis`].

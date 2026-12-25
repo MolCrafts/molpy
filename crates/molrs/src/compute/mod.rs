@@ -344,7 +344,7 @@
 //! | `diffraction` | [`StaticStructureFactorDebye`], [`StaticStructureFactorDirect`], [`DiffractionPattern`] |
 //! | `dynamics` | [`VanHove`] G(r, t), [`PairPresence`] and its [`Presence`] series |
 //! | `hbond` | [`HBonds`]: detection, presence series and network components |
-//! | `order` | the one bond-harmonic average ([`QlmTable`]) behind [`Steinhardt`], [`Hexatic`], [`SolidLiquid`]; Voronoi-based `ContinuousCoordination` (feature `voronoi`); [`Nematic`], [`Cubatic`] |
+//! | `order` | the one bond-harmonic average ([`QlmTable`]) behind [`Steinhardt`], [`Hexatic`], [`SolidLiquid`]; Voronoi-based [`ContinuousCoordination`]; [`Nematic`], [`Cubatic`] |
 //! | `environment` | [`BondOrientationalOrder`], [`LocalDescriptors`], [`LocalBondProjection`], [`EnvironmentMatch`], angular separation |
 //! | `pmft` | one [`Pmft`] over a [`PairCoordinate`] ([`R12`], [`Xy`], [`Xyt`], [`Xyz`]) |
 //! | `cluster` | [`Cluster`]: connected components of a neighbour table, optionally merged by a partition |
@@ -387,6 +387,7 @@ mod spectroscopy;
 mod time_series;
 #[cfg(feature = "voronoi")]
 mod voronoi;
+mod voronoi_cells;
 
 // Re-exports
 pub use binning::{Axis, Histogram, UpperEdge};
@@ -441,7 +442,6 @@ pub use grid::{Gaussian, Indicator, RegularGrid, SpreadKernel, StencilReach};
 pub use hbond::{HBond, HBondCriterion, HBondDistanceKind, HBonds, HBondsInput, HBondsResult};
 pub use kinetic::{KineticEnergy, KineticEnergyInput, KineticEnergyResult};
 pub use kmeans::{Kmeans, KmeansInput, KmeansResult};
-#[cfg(feature = "voronoi")]
 pub use order::{
     ContinuousCoordination, ContinuousCoordinationInput, ContinuousCoordinationResult,
 };
@@ -507,10 +507,11 @@ pub use time_series::{ElapsedMsd, ElapsedMsdAccumulator, ElapsedMsdFrame, Elapse
 #[cfg(feature = "voronoi")]
 pub use voronoi::{
     FiniteFieldPolarizability, FiniteFieldPolarizabilityInput, LengthUnit, MolecularMoments,
-    RadicalVoronoi, RadicalVoronoiInput, VORONOI_BOUNDARY, VoronoiCells, VoronoiDomainAnalysis,
-    VoronoiDomainInput, VoronoiDomainResult, VoronoiFace, VoronoiIntegration,
-    VoronoiIntegrationInput, VoronoiVoidAnalysis, VoronoiVoidInput, VoronoiVoidResult,
+    RadicalVoronoi, RadicalVoronoiInput, VoronoiDomainAnalysis, VoronoiDomainInput,
+    VoronoiDomainResult, VoronoiIntegration, VoronoiIntegrationInput, VoronoiVoidAnalysis,
+    VoronoiVoidInput, VoronoiVoidResult,
 };
+pub use voronoi_cells::{VORONOI_BOUNDARY, VoronoiCells, VoronoiFace};
 
 // ---------------------------------------------------------------------------
 // Tests — spec neighborlist-03-compute, task 1: the column requirement helpers

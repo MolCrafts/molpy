@@ -42,7 +42,6 @@ output! {
     SolidLiquidResult => mc::SolidLiquidResult
 }
 
-#[cfg(feature = "voronoi")]
 output! {
     /// Particle rows with requested powers, then enabled log and exp columns.
     ContinuousCoordinationResult => mc::ContinuousCoordinationResult
@@ -158,13 +157,11 @@ impl SolidLiquid {
 }
 
 /// Coordination from Voronoi facet pyramids, including periodic self-images.
-#[cfg(feature = "voronoi")]
 #[wasm_bindgen]
 pub struct ContinuousCoordination {
     inner: mc::ContinuousCoordination,
 }
 
-#[cfg(feature = "voronoi")]
 #[wasm_bindgen]
 impl ContinuousCoordination {
     /// Powers default to [2], followed by log and exp unless disabled.
@@ -182,16 +179,13 @@ impl ContinuousCoordination {
     /// `{ cells }` from RadicalVoronoi or VoronoiCells.from_faces.
     pub fn compute(&self, data: &JsValue) -> Result<ContinuousCoordinationResult, JsError> {
         let data = Fields::new(data, "ContinuousCoordination")?;
-        let cells = data.handle::<super::voronoi::VoronoiCells>("cells", "VoronoiCells")?;
+        let cells = data.handle::<super::VoronoiCells>("cells", "VoronoiCells")?;
         let input = mc::ContinuousCoordinationInput {
             cells: &cells.inner,
         };
         Ok(self.inner.compute(input)?.into())
     }
 }
-
-#[cfg(feature = "voronoi")]
-described!(ContinuousCoordination => mc::ContinuousCoordination,);
 
 /// Nematic order tensor of per-particle directors.
 #[wasm_bindgen]
@@ -267,6 +261,7 @@ described!(
     Steinhardt => mc::Steinhardt,
     Hexatic => mc::Hexatic,
     SolidLiquid => mc::SolidLiquid,
+    ContinuousCoordination => mc::ContinuousCoordination,
     Nematic => mc::Nematic,
     Cubatic => mc::Cubatic,
 );
