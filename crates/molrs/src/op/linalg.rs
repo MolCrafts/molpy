@@ -121,7 +121,7 @@ pub(crate) fn eigh_sym_leading(a: &[F], n: usize, k: usize) -> (Vec<F>, Vec<F>) 
     let mut vt = vec![0.0; n * n];
     for (p, &i) in order.iter().enumerate() {
         vt[p * n + i] = 1.0;
-        for (q, &j) in order.iter().enumerate() {
+        for (q, &j) in order.iter().enumerate().skip(p) {
             m[p * n + q] = a[i.min(j) * n + i.max(j)];
         }
     }
@@ -157,25 +157,29 @@ pub(crate) fn eigh_sym_leading(a: &[F], n: usize, k: usize) -> (Vec<F>, Vec<F>) 
                 m[p * n + p] = c * c * app + 2.0 * s * c * apq + s * s * aqq;
                 m[q * n + q] = s * s * app - 2.0 * s * c * apq + c * c * aqq;
                 m[p * n + q] = 0.0;
-                m[q * n + p] = 0.0;
-                for r in 0..n {
-                    if r != p && r != q {
-                        let arp = m[r * n + p];
-                        let arq = m[r * n + q];
-                        let new_arp = c * arp + s * arq;
-                        let new_arq = -s * arp + c * arq;
-                        m[r * n + p] = new_arp;
-                        m[p * n + r] = new_arp;
-                        m[r * n + q] = new_arq;
-                        m[q * n + r] = new_arq;
+                // Keep only the upper triangle current. The pivot indices split
+                // the other entries into two columns, a row and column, then two rows.
+                let rotate = |x: F, y: F| (c * x + s * y, -s * x + c * y);
+                for r in 0..p {
+                    let i = r * n + p;
+                    let j = r * n + q;
+                    (m[i], m[j]) = rotate(m[i], m[j]);
+                }
+                for r in p + 1..q {
+                    let i = p * n + r;
+                    let j = r * n + q;
+                    (m[i], m[j]) = rotate(m[i], m[j]);
+                }
+                // V is transposed so the same row rotation applies to all of Vᵀ.
+                let rotate_rows = |matrix: &mut [F], start: usize| {
+                    let (before_q, from_q) = matrix.split_at_mut(q * n);
+                    let row_p = &mut before_q[p * n + start..(p + 1) * n];
+                    for (x, y) in row_p.iter_mut().zip(&mut from_q[start..n]) {
+                        (*x, *y) = rotate(*x, *y);
                     }
-                }
-                // Store V transposed so each rotation streams two contiguous rows.
-                let (before_q, from_q) = vt.split_at_mut(q * n);
-                let row_p = &mut before_q[p * n..(p + 1) * n];
-                for (x, y) in row_p.iter_mut().zip(&mut from_q[..n]) {
-                    (*x, *y) = (c * *x + s * *y, -s * *x + c * *y);
-                }
+                };
+                rotate_rows(&mut m, q + 1);
+                rotate_rows(&mut vt, 0);
             }
         }
         if rotated {
@@ -189,6 +193,12 @@ pub(crate) fn eigh_sym_leading(a: &[F], n: usize, k: usize) -> (Vec<F>, Vec<F>) 
         // no omitted eigenvector can displace a selected one.
         let smallest = (0..k).map(|i| m[i * n + i]).fold(F::INFINITY, F::min);
         if smallest > 0.0 {
+            // The dense product needs both triangles of the discarded block.
+            for i in k..n {
+                for j in k..i {
+                    m[i * n + j] = m[j * n + i];
+                }
+            }
             let matrix = ndarray::ArrayView2::from_shape((n, n), &m).expect("square matrix");
             // Scale before squaring so small covariance units cannot make
             // the bound underflow and erroneously certify the selected axes.
