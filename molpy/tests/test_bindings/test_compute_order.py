@@ -195,6 +195,14 @@ class TestEnvironment:
         z = result.descriptor(0, 0, 0)
         assert isinstance(z, complex)
         assert result.descriptor(0, 3, 0) is None
+        features = result.features
+        assert np.shares_memory(features, result.features)
+        del result
+        assert features[0, 0] == z.real
+        with pytest.raises(ValueError):
+            features.setflags(write=True)
+        with pytest.raises(ValueError):
+            features[0, 0] = 0.0
 
     def test_descriptor_frames(self):
         nb = mp.core.Neighbors(

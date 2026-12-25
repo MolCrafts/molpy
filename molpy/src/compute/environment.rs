@@ -12,11 +12,12 @@ use molrs::compute::{
     LocalBondProjectionInput, LocalBondProjectionResult, LocalDescriptors, LocalDescriptorsInput,
     LocalDescriptorsResult,
 };
+use numpy::PyArray2;
 use pyo3::prelude::*;
 use pyo3::types::PyComplex;
 
 use super::error::Result;
-use super::output::{ToPy, py_result};
+use super::output::py_result;
 use super::spec::described;
 use crate::core::neighborlist::PyNeighbors;
 
@@ -36,11 +37,16 @@ py_result! {
 
 #[pymethods]
 impl PyLocalDescriptorsResult {
-    /// The ``(n_bonds, 2 * n_sphs)`` feature matrix (real and imaginary parts
-    /// interleaved), one row per bond.
+    /// Read-only view of the ``(n_bonds, 2 * n_sphs)`` feature matrix, one row
+    /// per bond with real and imaginary parts interleaved.
     #[getter]
-    fn features<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.inner.features().to_py(py)
+    fn features(slf: Bound<'_, Self>) -> PyResult<Bound<'_, PyArray2<f64>>> {
+        // SAFETY: NumPy retains the frozen result as its base. Its owned matrix
+        // never moves or resizes, and Python gets no writable access.
+        let matrix = slf.get().inner.features();
+        let view = unsafe { PyArray2::borrow_from_array(matrix, slf.clone().into_any()) };
+        view.call_method1("setflags", (false,))?;
+        Ok(view)
     }
 
     /// The descriptor of bond ``pair`` at ``(l, m)``, or ``None`` out of range.

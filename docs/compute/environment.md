@@ -157,7 +157,8 @@ the query frame. Only this mode accepts `orientations`.
 `mode="neighborhood"` uses the principal axes of the selected bonds about
 the query, ordered by increasing moment of inertia. Each bond contributes
 $|r|^2 I - rr^T$ without centering or weighting. Axis signs follow the
-shifted QR convention used by freud. Repeated moments leave the corresponding
+shifted QR convention used by freud. Rounding near a tied shift can flip
+an axis between single and double precision. Repeated moments leave the corresponding
 axes physically ambiguous.
 
 Supply directed rows with displacements. A half-shell table contributes
@@ -166,6 +167,9 @@ query determine both the axes and the descriptors, in input order regardless
 of distance. Zero means unlimited. Omitted rows keep their original positions
 and contain zeros. A selected coincident bond uses the south pole, so its
 constant harmonic is still $1/\sqrt{4\pi}$.
+
+The result’s `features` array is a read-only view that keeps the descriptor
+matrix alive. Use `result.features.copy()` for an editable array.
 
 ```python
 bonds = mp.core.Neighbors(False, 2, 1, [0, 0], [0, 1],
