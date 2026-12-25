@@ -173,19 +173,18 @@ impl SphericalHarmonic {
     /// `θ = arccos(dz / r) ∈ [0, π]`, `φ = atan2(dy, dx) ∈ [−π, π]`. `None`
     /// for a zero-length bond, which has no direction.
     pub(crate) fn angles(disp: Vec3) -> Option<(F, F)> {
-        let (cos_theta, phi) = Self::direction(disp, None)?;
-        Some((cos_theta.acos(), phi))
+        let cos_theta = Self::polar_cosine(disp, None)?;
+        Some((cos_theta.acos(), disp[1].atan2(disp[0])))
     }
 
     /// Legendre polynomials take cos θ directly. A stored radius may have
     /// been rounded independently of the displacement.
-    fn direction(disp: Vec3, dist_sq: Option<F>) -> Option<(F, F)> {
-        let [dx, dy, dz] = disp;
+    fn polar_cosine(disp: Vec3, dist_sq: Option<F>) -> Option<F> {
         let r = dist_sq.map_or_else(|| molrs::op::vec3::norm(disp), F::sqrt);
         if r == 0.0 || disp == [0.0; 3] {
             return None;
         }
-        Some(((dz / r).clamp(-1.0, 1.0), dy.atan2(dx)))
+        Some((disp[2] / r).clamp(-1.0, 1.0))
     }
 }
 
@@ -203,12 +202,19 @@ impl BondBasis for SphericalHarmonic {
     }
 
     fn evaluate(&self, disp: Vec3, dist_sq: Option<F>, out: &mut [Complex]) -> bool {
-        let Some((cos_theta, phi)) = Self::direction(disp, dist_sq) else {
+        let Some(cos_theta) = Self::polar_cosine(disp, dist_sq) else {
             return false;
         };
         let center = self.l as usize;
-        // Advance exp(i m φ) by one unit rotation per order.
-        let rotation = Complex::from_polar(1.0, phi);
+        // exp(iφ) is the unit projection onto the xy plane. Keep atan2's
+        // convention at the poles and avoid squaring range loss at extremes.
+        let xy = Complex::new(disp[0], disp[1]);
+        let radius_sq = xy.norm_sqr();
+        let rotation = if radius_sq.is_normal() {
+            xy.scale(radius_sq.sqrt().recip())
+        } else {
+            Complex::from_polar(1.0, xy.im.atan2(xy.re))
+        };
         let mut phase = Complex::ONE;
         for (m, &norm) in self.normalization.iter().enumerate() {
             let amplitude = norm * legendre_plm(self.l, m as u32, cos_theta);
