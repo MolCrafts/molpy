@@ -109,8 +109,7 @@ def assess(
         return reject("incomplete timing")
     events = timing.warmups + timing.trials
     conventions = {name: spec.convention for name, spec in workload.outputs.items()}
-    for offset, record in enumerate((a, b)):
-        role = "AB"[offset]
+    for role, record, samples in (("A", a, events[::2]), ("B", b, events[1::2])):
         if (
             record is None
             or record.role != role
@@ -118,17 +117,18 @@ def assess(
             or record.pid != timing.pids.get(role)
         ):
             return reject(f"{role} missing or stale snapshot")
-        for i, event in enumerate(events[offset::2]):
+        if len(record.seconds) != len(samples):
+            return reject(f"{role} timing mismatch")
+        for i, event in enumerate(samples):
             duration = event.get("seconds")
             if (
                 event.get("worker") != role
                 or type(event.get("index")) is not int
-                or event.get("index") != i
+                or event["index"] != i
                 or event.get("phase") != ("trial" if i else "warmup")
                 or type(duration) not in (float, int)
                 or not math.isfinite(duration)
                 or duration <= 0
-                or len(record.seconds) != 4
                 or duration != record.seconds[i]
             ):
                 return reject(f"{role} timing mismatch")
@@ -169,6 +169,7 @@ def assess(
         if spec.convention not in ("real", "complex", "lm-condon-shortley"):
             return reject(f"{name} unsupported convention")
         real = spec.convention == "real"
+        parts = ("real",) if real else ("real", "imag")
         if (
             not spec.shape
             or not candidate.size
@@ -186,9 +187,11 @@ def assess(
             x, y = candidate[block], oracle[block]
             if not np.isfinite(x).all() or not np.isfinite(y).all():
                 return reject(f"{name} nonfinite output")
-            if mask is not None and (x[mask[block]].any() or y[mask[block]].any()):
-                return reject(f"{name} nonzero excluded row")
-            for part in ("real",) if real else ("real", "imag"):
+            if mask is not None:
+                excluded = mask[block]
+                if x[excluded].any() or y[excluded].any():
+                    return reject(f"{name} nonzero excluded row")
+            for part in parts:
                 left, right = getattr(x, part), getattr(y, part).astype(np.float64)
                 ix = np.nonzero(abs(left - right) > 1e-5 * abs(right))
                 count = len(ix[0])
@@ -207,7 +210,7 @@ def assess(
                 else:
                     report.unresolved += count
                 save(name, part, **batch)
-        report.components[name] = candidate.size * (1 if real else 2)
+        report.components[name] = candidate.size * len(parts)
     return report
 
 

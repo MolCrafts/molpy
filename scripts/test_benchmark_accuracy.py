@@ -39,23 +39,20 @@ class AccuracyTests(unittest.TestCase):
                 )
         self.a, self.b = [
             Snapshot(
-                "rev",
-                "single",
-                "directed",
+                self.work.revision,
+                self.work.oracle,
+                self.work.configuration,
                 role,
-                i,
-                (i,) * 4,
+                self.timing.pids[role],
+                (self.timing.minima[role],) * 4,
                 {k: v.astype(dtype) for k, v in self.inputs.items()},
                 {
                     k: np.full(self.spec.shape, 1 + 1j, dtype=complex_dtype)
                     for k in self.work.outputs
                 },
-                dict.fromkeys(self.work.outputs, "complex"),
+                dict.fromkeys(self.work.outputs, self.spec.convention),
             )
-            for role, i, dtype, complex_dtype in [
-                ("A", 1, "d", "D"),
-                ("B", 2, "f", "F"),
-            ]
+            for role, dtype, complex_dtype in [("A", "d", "D"), ("B", "f", "F")]
         ]
         self.saved = []
 
