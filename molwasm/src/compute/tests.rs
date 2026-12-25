@@ -697,6 +697,29 @@ fn presence_round_trips_into_survival_through_to_json() {
 }
 
 #[wasm_bindgen_test]
+fn local_bond_projection_preserves_scale_and_undefined_directions() {
+    let sites = [[0.0; 3], [2.0, 0.0, 0.0], [6.0; 3], [6.0; 3]];
+    let data = object(vec![
+        ("neighbors", neighbors(&sites, 12.0, 2.1).into()),
+        ("proj_vectors", reals(&[3.0, 0.0, 0.0, 0.0, 2.0, 0.0])),
+        (
+            "orientations",
+            reals(&[
+                1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+            ]),
+        ),
+    ]);
+    let result = ok(ok(LocalBondProjection::new().compute(&data)).to_json());
+    let fields = super::wire::Fields::new(&result, "LocalBondProjectionResult").unwrap();
+    let raw = fields.matrix("projections", None).unwrap();
+    let normed = fields.matrix("normed_projections", None).unwrap();
+    assert_eq!(raw, ndarray::array![[-6.0, 0.0], [0.0, 0.0]]);
+    assert_eq!(normed.dim(), (2, 2));
+    assert_eq!(normed.row(0).to_vec(), [-3.0, 0.0]);
+    assert!(normed.row(1).iter().all(|v| v.is_nan()));
+}
+
+#[wasm_bindgen_test]
 fn bond_order_uses_pair_weights() {
     let sites = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
     let data = object(vec![

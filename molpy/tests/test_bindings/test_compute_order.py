@@ -151,6 +151,32 @@ class TestEnvironment:
         )
         assert out.projections.shape[1] == 1
 
+    def test_local_bond_projection_point_frame(self):
+        neighbors = mp.core.Neighbors(
+            False, 2, 1, [0, 0], [1, 0], disp=[[2.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+        )
+        axes = np.array([[3.0, 0.0, 0.0], [0.0, 2.0, 0.0]])
+        orientations = np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]])
+        analyzer = mp.compute.LocalBondProjection()
+        out = analyzer.compute(
+            neighbors=neighbors, proj_vectors=axes, orientations=orientations
+        )
+        np.testing.assert_array_equal(out.projections, [[-6, 0], [0, 0]])
+        np.testing.assert_array_equal(out.normed_projections, [[-3, 0], [np.nan, np.nan]])
+        with pytest.raises(ValueError, match="one per point"):
+            analyzer.compute(
+                neighbors=neighbors, proj_vectors=axes, orientations=orientations[:1]
+            )
+
+    def test_local_bond_projection_invalid_point(self):
+        neighbors = mp.core.Neighbors(False, 1, 1, [0], [1], disp=[[1.0, 0.0, 0.0]])
+        with pytest.raises(ValueError, match="point index"):
+            mp.compute.LocalBondProjection().compute(
+                neighbors=neighbors,
+                proj_vectors=np.eye(3),
+                orientations=identity_quaternions(1),
+            )
+
     def test_environment_match(self, fcc):
         points, nb = fcc
         result = mc.EnvironmentMatch(0.1).compute(neighbors=nb)

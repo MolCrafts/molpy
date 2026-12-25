@@ -166,6 +166,36 @@ need rotational invariance.
   $\sin\theta$ weight is accounted for.
 - Compare `counts.sum()` with `2 * nlist.n_pairs`. They must agree.
 
+## Signed bond projections
+
+To measure how far a bond extends along a chosen axis, use
+`mp.compute.LocalBondProjection`. Each row of the neighbour table contributes
+one row to each result, in the same order. A half-shell table contributes only
+its stored direction. For a displacement $d$ and reference vector $a$,
+`projections` gives $a \cdot d$ and `normed_projections` gives
+$(a \cdot d)/\lVert d\rVert$. Both retain the scale of $a$, so choose unit
+vectors when you want direction cosines. A coincident pair has zero displacement
+and no direction, giving zero in the first array and NaN in the second.
+
+By default the axes are in the lab frame. To attach them to the system points,
+supply one quaternion $(w,x,y,z)$ per point. For a bond from query $i$ to
+point $j$, the calculation first rotates the displacement into the frame of
+$j$. Here the second point's half turn about $z$ makes a lab displacement of
+two along $x$ point along negative $x$ in that frame.
+
+```python
+pairs = mp.core.Neighbors(
+    False, 2, 1, [0], [1], disp=[[2.0, 0.0, 0.0]]
+)
+result = mp.compute.LocalBondProjection().compute(
+    neighbors=pairs,
+    proj_vectors=np.array([[3.0, 0.0, 0.0]]),
+    orientations=np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]),
+)
+assert result.projections[0, 0] == -6.0
+assert result.normed_projections[0, 0] == -3.0
+```
+
 ## References
 
 - P. J. Steinhardt, D. R. Nelson, M. Ronchetti, *Phys. Rev. B* **28**, 784

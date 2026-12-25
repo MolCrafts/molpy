@@ -1,27 +1,20 @@
 //! Projection of neighbor bond vectors onto a set of reference directions.
 
 use molrs::core::Neighbors;
-use molrs::op::F;
+use molrs::op::{F, quat_conj, rotate_by_quat, to_vec3, vec3};
 use ndarray::{Array2, ArrayView2};
 
-use crate::compute::{
-    Compute, ComputeError, require_directions, require_disp, require_quaternions,
-};
-use crate::op::rotate_by_quat;
+use crate::compute::{Compute, ComputeError, require_disp, require_quaternions};
 
-/// `LocalBondProjection` analyzer.
+/// Signed projections on reference vectors in lab or point coordinates.
 ///
-/// Mirrors `freud.environment.LocalBondProjection`
-/// ([source](https://github.com/glotzerlab/freud/blob/main/freud/environment/LocalBondProjection.cc)).
+/// For each directed pair `(i, j)`, express its displacement in point `j`'s
+/// frame by applying the inverse rotation once. Dot that vector with each
+/// supplied axis, preserving the axis length. The normalized result divides
+/// only by the bond length, so it is a cosine for unit axes.
 ///
-/// No configuration. Data: one snapshot's neighbor table with the `disp`
-/// column, the reference directions, and optionally the query particles'
-/// orientations. For each neighbor pair `(i, j)` and each reference direction
-/// `ê_k`, compute `dot_k = r̂_ij · ê_k` where `r̂_ij = (r_j − r_i) / |r_j −
-/// r_i|`. The result is a `(n_pairs × n_proj_vectors)` table of cosines. With
-/// orientations, each reference direction is first rotated by the query
-/// particle's quaternion — the reference directions are then body-frame axes.
-/// A zero-length bond has no direction and gets an all-zero row.
+/// This implements the default symmetry of
+/// [freud LocalBondProjection](https://github.com/glotzerlab/freud/blob/v3.6.1/freud/environment/LocalBondProjection.cc).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LocalBondProjection;
 
@@ -30,10 +23,10 @@ pub struct LocalBondProjection;
 pub struct LocalBondProjectionInput<'a> {
     /// One snapshot's neighbor table with the `disp` column.
     pub neighbors: &'a Neighbors,
-    /// Reference directions, `n_proj × 3`, each normalised here.
+    /// Finite, nonzero reference vectors, `n_proj × 3`.
     pub proj_vectors: ArrayView2<'a, F>,
-    /// Query-particle orientations, quaternions `(w, x, y, z)`,
-    /// `n_query_points × 4`; `None` projects in the lab frame.
+    /// System-point orientations, quaternions `(w, x, y, z)`,
+    /// `n_points × 4`; `None` projects in the lab frame.
     pub orientations: Option<ArrayView2<'a, F>>,
 }
 
@@ -52,62 +45,102 @@ impl Compute for LocalBondProjection {
     /// [`ComputeError::EmptyInput`] for no reference direction;
     /// [`ComputeError::BadShape`] for a table without `disp`;
     /// [`ComputeError::DimensionMismatch`] for a reference or orientation
-    /// array of the wrong shape, or orientations not one per query point;
-    /// [`ComputeError::OutOfRange`] for a zero reference direction or a zero
-    /// quaternion (which used to read as a zero direction / no rotation).
+    /// array of the wrong shape, or orientations not one per point;
+    /// [`ComputeError::NonFinite`] for a non-finite axis or quaternion component;
+    /// [`ComputeError::OutOfRange`] for a zero axis, zero quaternion or
+    /// missing point orientation at a bond endpoint.
     fn compute(
         &self,
         input: LocalBondProjectionInput<'_>,
     ) -> Result<LocalBondProjectionResult, ComputeError> {
-        let refs = require_directions(input.proj_vectors, "proj_vectors")?;
+        let axes = input.proj_vectors;
+        if axes.ncols() != 3 {
+            return Err(ComputeError::DimensionMismatch {
+                expected: 3,
+                got: axes.ncols(),
+                what: "proj_vectors",
+            });
+        }
+        let mut refs = Vec::with_capacity(axes.nrows());
+        for (k, axis) in axes.outer_iter().map(to_vec3).enumerate() {
+            if let Some(c) = axis.iter().position(|v| !v.is_finite()) {
+                return Err(ComputeError::NonFinite {
+                    where_: "proj_vectors",
+                    index: 3 * k + c,
+                });
+            }
+            if axis == [0.0; 3] {
+                return Err(ComputeError::OutOfRange {
+                    field: "proj_vectors",
+                    value: format!("row {k} has zero norm"),
+                });
+            }
+            refs.push(axis);
+        }
         if refs.is_empty() {
             return Err(ComputeError::EmptyInput);
         }
         let nlist = input.neighbors;
         let orientations = match input.orientations {
             Some(q) => {
-                let q = require_quaternions(q, "query-point quaternions")?;
-                if q.len() != nlist.n_query_points() {
+                let q = require_quaternions(q, "point quaternions")?;
+                if q.len() != nlist.n_points() {
                     return Err(ComputeError::DimensionMismatch {
-                        expected: nlist.n_query_points(),
+                        expected: nlist.n_points(),
                         got: q.len(),
-                        what: "orientations (one per query point)",
+                        what: "orientations (one per point)",
                     });
                 }
                 Some(q)
             }
             None => None,
         };
-        // Bond directions are what gets projected — no `disp`, no answer.
         let disp = require_disp(nlist)?;
-        let i_idx = nlist.query_point_indices();
-        let mut p = Array2::<F>::zeros((nlist.n_pairs(), refs.len()));
-        for (pk, (row, mut out)) in disp.outer_iter().zip(p.outer_iter_mut()).enumerate() {
-            let (dx, dy, dz) = (row[0], row[1], row[2]);
-            let r = (dx * dx + dy * dy + dz * dz).sqrt();
-            if r == 0.0 {
+        let mut projections = Array2::zeros((nlist.n_pairs(), refs.len()));
+        let mut normed_projections = Array2::zeros(projections.dim());
+        for (b, row) in disp.outer_iter().enumerate() {
+            let bond = to_vec3(row);
+            let local = if let Some(q) = &orientations {
+                let j = nlist.point_indices()[b] as usize;
+                let &rotation = q.get(j).ok_or_else(|| ComputeError::OutOfRange {
+                    field: "point index",
+                    value: j.to_string(),
+                })?;
+                rotate_by_quat(quat_conj(rotation), bond)
+            } else {
+                bond
+            };
+            let mut normed = normed_projections.row_mut(b);
+            if bond == [0.0; 3] {
+                normed.fill(F::NAN);
                 continue;
             }
-            let bond = [dx / r, dy / r, dz / r];
-            let rotation = orientations.as_ref().map(|q| q[i_idx[pk] as usize]);
-            for (slot, ref_v) in out.iter_mut().zip(&refs) {
-                let dir = match rotation {
-                    None => *ref_v,
-                    Some(q) => rotate_by_quat(q, *ref_v),
-                };
-                *slot = bond[0] * dir[0] + bond[1] * dir[1] + bond[2] * dir[2];
+            let mut length = vec3::norm(bond);
+            // Squaring can underflow or overflow even for a finite length.
+            if length < F::MIN_POSITIVE.sqrt() || !length.is_finite() {
+                length = bond[0].hypot(bond[1]).hypot(bond[2]);
+            }
+            let mut raw = projections.row_mut(b);
+            for (k, &axis) in refs.iter().enumerate() {
+                raw[k] = vec3::dot(local, axis);
+                normed[k] = raw[k] / length;
             }
         }
-        Ok(LocalBondProjectionResult { projections: p })
+        Ok(LocalBondProjectionResult {
+            projections,
+            normed_projections,
+        })
     }
 }
 
-/// One snapshot's projections.
+/// One snapshot's projections, both `(n_pairs, n_proj_vectors)` in table order.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct LocalBondProjectionResult {
-    /// `(n_pairs, n_proj_vectors)` cosines, pairs in table order.
+    /// Signed dot products, zero for coincident points.
     pub projections: Array2<F>,
+    /// Dot products divided by bond length, NaN for coincident points.
+    pub normed_projections: Array2<F>,
 }
 
 crate::compute::spec::compute_spec! {
@@ -125,7 +158,7 @@ mod tests {
     use super::*;
     use crate::compute::fixtures::neighbors_of;
     use crate::core::Cell;
-    use molrs::core::SimBox;
+    use molrs::core::{NeighborColumns, NeighborPair, QueryMode, SimBox};
     use ndarray::array;
 
     const TOL: F = 1e-12;
@@ -183,6 +216,52 @@ mod tests {
     }
 
     #[test]
+    fn directed_components_preserve_scale_and_zero_bond_mask() {
+        let pairs = [2.0, 0.0, -2.0]
+            .into_iter()
+            .enumerate()
+            .map(|(j, x)| NeighborPair {
+                i: 0,
+                j: j as u32,
+                disp: [x, 0.0, 0.0],
+                dist_sq: x * x,
+            });
+        let nl = Neighbors::from_pairs(
+            pairs,
+            NeighborColumns::DISP,
+            QueryMode::CrossQuery {
+                n_query_points: 1,
+                n_points: 3,
+            },
+        );
+        let axes = array![[3.0, 0.0, 0.0], [0.0, -2.0, 0.0]];
+        let result = project(&nl, axes.view(), None).unwrap();
+        assert_eq!(
+            result.projections,
+            array![[6.0, 0.0], [0.0, 0.0], [-6.0, 0.0]]
+        );
+        assert_eq!(result.normed_projections.row(0).to_vec(), [3.0, 0.0]);
+        assert!(result.normed_projections.row(1).iter().all(|v| v.is_nan()));
+        assert_eq!(result.normed_projections.row(2).to_vec(), [-3.0, 0.0]);
+    }
+
+    #[test]
+    fn empty_pairs_keep_axis_count_and_validate_axes() {
+        let nl = table(&[[0.0; 3]], 10.0, 1.0);
+        let result = project(&nl, Array2::eye(3).view(), None).unwrap();
+        assert_eq!(result.projections.dim(), (0, 3));
+        assert_eq!(result.normed_projections.dim(), (0, 3));
+        assert!(matches!(
+            project(&nl, array![[1.0, 2.0]].view(), None),
+            Err(ComputeError::DimensionMismatch { .. })
+        ));
+        assert!(matches!(
+            project(&nl, array![[1.0, F::INFINITY, 0.0]].view(), None),
+            Err(ComputeError::NonFinite { index: 1, .. })
+        ));
+    }
+
+    #[test]
     fn empty_proj_vectors_error() {
         let nl = table(&[[0.0, 0.0, 0.0]], 10.0, 1.0);
         let proj = Array2::<F>::zeros((0, 3));
@@ -209,8 +288,26 @@ mod tests {
     }
 
     #[test]
-    fn orientations_must_cover_every_query_point() {
-        let nl = table(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], 10.0, 1.5);
+    fn orientations_cover_system_points() {
+        let nl = Neighbors::from_pairs(
+            [NeighborPair {
+                i: 0,
+                j: 1,
+                dist_sq: 25.0,
+                disp: [3.0, 4.0, 0.0],
+            }],
+            NeighborColumns::DISP,
+            QueryMode::CrossQuery {
+                n_query_points: 1,
+                n_points: 2,
+            },
+        );
+        // Point 1 rotates x to y, y to z and z to x. The local bond is (4, 0, 3).
+        let q = array![[1.0, 0.0, 0.0, 0.0], [0.5, 0.5, 0.5, 0.5]];
+        let axes = array![[1.0, -1.0, -2.0]];
+        let result = project(&nl, axes.view(), Some(q.view())).unwrap();
+        assert_eq!(result.projections, array![[-2.0]]);
+        assert_eq!(result.normed_projections, array![[-0.4]]);
         let proj = array![[1.0, 0.0, 0.0]];
         let one = array![[1.0, 0.0, 0.0, 0.0]];
         assert!(matches!(
