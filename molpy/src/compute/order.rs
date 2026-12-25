@@ -278,8 +278,12 @@ described!(PyHexatic, Hexatic);
 /// Parameters
 /// ----------
 /// q_threshold : float, optional
+///     A finite bond score must exceed this threshold (default 0.7). Undefined
+///     scores never count. A finite zero norm gives a score of zero.
 /// n_threshold : int, optional
 /// normalize_q : bool, optional
+///     Divide the real dot product by both harmonic norms (default True).
+///     Set to False to use the raw dot product.
 ///
 /// ``compute(qlm=, neighbors=)`` with a ``QlmTable``.
 #[pyclass(module = "molpy.compute", name = "SolidLiquid", frozen)]
