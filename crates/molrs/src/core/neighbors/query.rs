@@ -424,9 +424,14 @@ mod tests {
                 "idx_i"
             );
             assert_eq!(a.point_indices()[k], b.point_indices()[k], "idx_j");
-            assert_eq!(d2a[k], d2b[k], "dist_sq bitwise");
+            assert_eq!(d2a[k].to_bits(), d2b[k].to_bits(), "dist_sq bitwise");
             for d in 0..3 {
-                assert_eq!(da[[k, d]], db[[k, d]], "disp[{}] bitwise", d);
+                assert_eq!(
+                    da[[k, d]].to_bits(),
+                    db[[k, d]].to_bits(),
+                    "disp[{}] bitwise",
+                    d
+                );
             }
         }
     }
@@ -437,28 +442,31 @@ mod tests {
         let bx = SimBox::new(Cell::Lengths([10.0; 3]), [0.0; 3], [true; 3]).unwrap();
         let refs = array![[0.0, 0.0, 0.0], [9.5, 0.0, 0.0], [1.0, 0.0, 0.0]];
         let nq = NeighborQuery::new(&bx, refs.view(), 1.0).unwrap();
-        // An empty middle chunk separates two runs of coincidences,
-        // periodic crossings and exact cutoff hits. The tail is uneven.
-        let mut queries = ndarray::Array2::zeros((1001, 3));
-        queries.slice_mut(ndarray::s![300..700, 0]).fill(5.0);
-        let (x, y, z) = columns(&queries);
         let pool = |n| {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(n)
                 .build()
                 .unwrap()
         };
-        let serial = pool(1).install(|| nq.query(queries.view()));
-        assert_eq!(serial.n_pairs(), 601 * 3);
+        let single = pool(1);
         let parallel = pool(3);
-        for points in [Points::from(queries.view()), Points::Columns([&x, &y, &z])] {
-            let pairs = parallel.install(|| nq.query(points));
-            assert_eq!(pairs.mode(), serial.mode());
-            let cell = pairs.simbox().unwrap();
-            assert_eq!(cell.matrix(), bx.matrix());
-            assert_eq!(cell.origin(), bx.origin());
-            assert_eq!(cell.pbc(), bx.pbc());
-            assert_bitwise_equal(&serial, &pairs);
+        // Empty middle, leading and all chunks. The remaining queries hit
+        // a coincidence, a periodic crossing and the exact cutoff.
+        for (empty, hits) in [(300..700, 601), (0..700, 301), (0..1001, 0)] {
+            let mut queries = ndarray::Array2::zeros((1001, 3));
+            queries.slice_mut(ndarray::s![empty, 0]).fill(5.0);
+            let (x, y, z) = columns(&queries);
+            let serial = single.install(|| nq.query(queries.view()));
+            assert_eq!(serial.n_pairs(), hits * 3);
+            for points in [Points::from(queries.view()), Points::Columns([&x, &y, &z])] {
+                let pairs = parallel.install(|| nq.query(points));
+                assert_eq!(pairs.mode(), serial.mode());
+                let cell = pairs.simbox().unwrap();
+                assert_eq!(cell.matrix(), bx.matrix());
+                assert_eq!(cell.origin(), bx.origin());
+                assert_eq!(cell.pbc(), bx.pbc());
+                assert_bitwise_equal(&serial, &pairs);
+            }
         }
     }
 
