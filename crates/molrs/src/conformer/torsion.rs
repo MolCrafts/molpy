@@ -19,17 +19,7 @@ fn rotate(
     if !angle.is_finite() || !x.iter().all(|v| v.is_finite()) {
         return Err(MolRsError::validation("non-finite rotation or coordinates"));
     }
-    let mut top = mol.topology();
-    let index = top
-        .bonds()
-        .iter()
-        .position(|&p| p == [j, k] || p == [k, j])
-        .ok_or_else(|| MolRsError::validation("rotation axis is not a bond"))?;
-    top.del_bond(index);
-    let d = top.distances(k);
-    if d[j] >= 0 {
-        return Err(MolRsError::validation("cannot rotate a ring bond"));
-    }
+    let side = mol.topology().side(j, k)?;
     let origin = point(&x, k);
     let axis = sub(origin, point(&x, j));
     let transform = Rigid {
@@ -37,12 +27,10 @@ fn rotate(
             .ok_or_else(|| MolRsError::validation("degenerate rotation axis"))?,
         translation: origin,
     };
-    for (i, &distance) in d.iter().enumerate() {
-        if distance > 0 {
-            let xyz = transform_point(&transform, sub(point(&x, i), origin));
-            for axis in 0..3 {
-                x[[i, axis]] = xyz[axis];
-            }
+    for i in side.into_iter().filter(|&i| i != k) {
+        let xyz = transform_point(&transform, sub(point(&x, i), origin));
+        for axis in 0..3 {
+            x[[i, axis]] = xyz[axis];
         }
     }
     if !x.iter().all(|v| v.is_finite()) {

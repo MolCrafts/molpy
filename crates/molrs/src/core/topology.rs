@@ -360,6 +360,50 @@ impl Topology {
         self.adj[i].contains(&j)
     }
 
+    /// The atoms on `j`'s side of the bond `i`–`j`: every atom reached from
+    /// `j` without crossing that bond, `j` included, in ascending order.
+    ///
+    /// These are the atoms a torsion about the bond carries along: turning
+    /// them about its axis keeps every bond length and angle.
+    ///
+    /// # Errors
+    ///
+    /// [`MolRsError::Validation`] if `i` or `j` is not an atom, the two are
+    /// not bonded, or the bond lies in a ring, where no side exists.
+    pub fn side(&self, i: usize, j: usize) -> Result<Vec<usize>, MolRsError> {
+        if i >= self.n || j >= self.n {
+            return Err(MolRsError::validation(format!(
+                "bond {i}-{j} names an atom outside 0..{}",
+                self.n
+            )));
+        }
+        if !self.are_bonded(i, j) {
+            return Err(MolRsError::validation(format!(
+                "atoms {i} and {j} are not bonded"
+            )));
+        }
+        let mut seen = vec![false; self.n];
+        seen[j] = true;
+        let mut stack = vec![j];
+        while let Some(current) = stack.pop() {
+            for &next in &self.adj[current] {
+                if next == i {
+                    if current == j {
+                        continue;
+                    }
+                    return Err(MolRsError::validation(format!(
+                        "bond {i}-{j} lies in a ring and has no side"
+                    )));
+                }
+                if !seen[next] {
+                    seen[next] = true;
+                    stack.push(next);
+                }
+            }
+        }
+        Ok((0..self.n).filter(|&atom| seen[atom]).collect())
+    }
+
     // -----------------------------------------------------------------------
     // Connected components (cluster by bond topology)
     // -----------------------------------------------------------------------
@@ -790,6 +834,25 @@ mod tests {
         let mut topo = Topology::with_atoms(n);
         topo.add_bonds(edges);
         topo
+    }
+
+    /// Either end of a bond names its own side; atom 5 is another molecule.
+    #[test]
+    fn side_is_every_atom_past_the_bond() {
+        // 0-1-2-3 with 4 hanging off 2.
+        let topo = bonded(6, &[[0, 1], [1, 2], [2, 3], [2, 4]]);
+        assert_eq!(topo.side(1, 2).unwrap(), [2, 3, 4]);
+        assert_eq!(topo.side(2, 1).unwrap(), [0, 1]);
+        assert_eq!(topo.side(2, 4).unwrap(), [4]);
+    }
+
+    #[test]
+    fn side_refuses_a_ring_bond_and_an_unbonded_pair() {
+        let topo = bonded(5, &[[0, 1], [1, 2], [2, 0], [2, 3]]);
+        assert!(topo.side(0, 1).is_err());
+        assert!(topo.side(0, 3).is_err());
+        assert!(topo.side(0, 9).is_err());
+        assert_eq!(topo.side(2, 3).unwrap(), [3]);
     }
 
     #[test]
