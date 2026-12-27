@@ -952,6 +952,18 @@ class TestTopology:
         assert topo.degree(1) == 2
         assert topo.are_bonded(2, 3) and not topo.are_bonded(0, 3)
 
+    def test_side_splits_a_molecule_at_a_bond(self):
+        topo = mp.core.Topology.from_frame(self._chain_frame())
+        np.testing.assert_array_equal(topo.side(1, 2), [2, 3])
+        np.testing.assert_array_equal(topo.side(2, 1), [0, 1])
+        with pytest.raises(ValueError, match="not bonded"):
+            topo.side(0, 2)
+        with pytest.raises(IndexError):
+            topo.side(0, 9)
+        topo.add_bonds([(0, 2)])
+        with pytest.raises(ValueError, match="ring"):
+            topo.side(0, 1)
+
     def test_from_frame_refuses_a_frame_without_atoms(self):
         with pytest.raises(ValueError, match="atoms"):
             mp.core.Topology.from_frame(Frame())

@@ -1336,6 +1336,10 @@ class Topology:
         """Count selected neighbors of each atom in row order."""
     def are_bonded(self, i: int, j: int) -> bool:
         """``IndexError`` for a non-atom index."""
+    def side(self, i: int, j: int) -> npt.NDArray[np.uint64]:
+        """Atoms on ``j``'s side of bond ``i``–``j``, ``j`` included, ascending.
+        ``IndexError`` for a non-atom index, ``ValueError`` if the two are not
+        bonded or the bond lies in a ring."""
     def pairs_block(self) -> Block:
         """The 1–2, 1–3 and 1–4 pairs with columns atomi, atomj and n_bonds."""
     def connected_components(self) -> npt.NDArray[np.uint32]:

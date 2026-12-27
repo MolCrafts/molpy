@@ -223,6 +223,32 @@ impl PyTopology {
         Ok(self.inner.are_bonded(i, j))
     }
 
+    /// The atoms on ``j``'s side of the bond ``i``–``j``: every atom reached
+    /// from ``j`` without crossing that bond, ``j`` included, ascending, as a
+    /// ``uint64`` array — the atoms a torsion about the bond carries along.
+    ///
+    /// Raises
+    /// ------
+    /// IndexError
+    ///     ``i`` or ``j`` is not an atom index.
+    /// ValueError
+    ///     The two are not bonded, or the bond lies in a ring.
+    fn side<'py>(
+        &self,
+        py: Python<'py>,
+        i: usize,
+        j: usize,
+    ) -> PyResult<Bound<'py, PyArray1<u64>>> {
+        self.check_atom(i)?;
+        self.check_atom(j)?;
+        let side = self.inner.side(i, j).map_err(crate::error::py_value_err)?;
+        Ok(side
+            .into_iter()
+            .map(|atom| atom as u64)
+            .collect::<Vec<_>>()
+            .into_pyarray(py))
+    }
+
     /// Per-atom connected-component label, ``0..n_components`` in order of
     /// each component's first atom, as a ``uint32`` array.
     fn connected_components<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<u32>> {
