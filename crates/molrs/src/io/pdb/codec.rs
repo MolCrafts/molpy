@@ -5,6 +5,7 @@
 
 use crate::io::pdb::labels::AtomLabels;
 use crate::io::reader::{FrameReader, ReadSeek, Reader, TrajectoryReader};
+use crate::io::stated_structure::{self, StructureRange, helix_of_class};
 use crate::io::writer::FrameWriter;
 use crate::io::{Sink, SinkWriter, Source, invalid_data};
 use molrs::core::Block;
@@ -13,6 +14,7 @@ use molrs::core::FrameAccess;
 use molrs::core::SimBox;
 use molrs::core::keys;
 use molrs::op::{F, I, Idx};
+use molrs::perceive::SecondaryStructure;
 use ndarray::{Array1, IxDyn};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read, Seek, SeekFrom, Write};
@@ -341,6 +343,44 @@ fn parse_cryst1_record(line: &str) -> std::io::Result<Option<Cryst1Record>> {
     }))
 }
 
+/// The residues a `HELIX` or `SHEET` record states, or `None` for any other
+/// line, for a polyproline `HELIX`, and for a record without the two residue
+/// numbers: it states no range.
+///
+/// Columns per spec, `HELIX`: 20 initChainID, 22-25 initSeqNum, 26 initICode,
+/// 34-37 endSeqNum, 38 endICode, 39-40 helixClass; `SHEET`: 22 initChainID,
+/// 23-26 initSeqNum, 27 initICode, 34-37 endSeqNum, 38 endICode.
+fn parse_structure_record(line: &str) -> Option<StructureRange> {
+    let line = line.trim_end();
+    // `get`, not a slice: a record's text fields may hold non-ASCII bytes.
+    let field = |from: usize, to: usize| line.get(from..to.min(line.len())).unwrap_or("");
+    let (chain, start, structure) = if line.starts_with("HELIX ") {
+        (19, 21, helix_of_class(field(38, 40))?)
+    } else if line.starts_with("SHEET ") {
+        (21, 22, SecondaryStructure::Strand)
+    } else {
+        return None;
+    };
+    let position = |at: usize| {
+        let number = field(at, at + 4).trim().parse().ok()?;
+        Some((number, blank_as_empty(char_at(line, at + 4))))
+    };
+    Some(StructureRange {
+        chain: blank_as_empty(char_at(line, chain)),
+        start: position(start)?,
+        end: position(33)?,
+        structure,
+    })
+}
+
+/// Is `line` a header record that says something about every model after it:
+/// the cell, or the secondary structure?
+fn is_model_header(line: &str) -> bool {
+    ["CRYST1", "HELIX ", "SHEET "]
+        .iter()
+        .any(|record| line.starts_with(record))
+}
+
 /// Check if line is ENDMDL
 fn is_endmdl(line: &str) -> bool {
     line.trim().starts_with("ENDMDL")
@@ -377,7 +417,10 @@ fn to_array_string(vec: Vec<String>, len: usize) -> std::io::Result<ndarray::Arr
         .into_dyn())
 }
 
-fn build_atoms_block(atoms: &[AtomRecord]) -> std::io::Result<(Block, HashMap<i32, Idx>)> {
+fn build_atoms_block(
+    atoms: &[AtomRecord],
+    structure: &[StructureRange],
+) -> std::io::Result<(Block, HashMap<i32, Idx>)> {
     let n = atoms.len();
     let mut x_vec = Vec::with_capacity(n);
     let mut y_vec = Vec::with_capacity(n);
@@ -466,6 +509,20 @@ fn build_atoms_block(atoms: &[AtomRecord]) -> std::io::Result<(Block, HashMap<i3
     block
         .insert("res_id", to_array_uint(res_ids, n)?, None)
         .map_err(invalid_data)?;
+    // As the file states it; a file without HELIX / SHEET gets no column.
+    let residues = (0..n).map(|i| {
+        let number = i64::from(atoms[i].res_seq);
+        (chains[i].as_str(), Some(number), icodes[i].as_str())
+    });
+    if let Some(letters) = stated_structure::letters(structure, residues) {
+        block
+            .insert(
+                keys::SECONDARY_STRUCTURE,
+                to_array_string(letters, n)?,
+                None,
+            )
+            .map_err(invalid_data)?;
+    }
     block
         .insert("chain", to_array_string(chains, n)?, None)
         .map_err(invalid_data)?;
@@ -620,6 +677,7 @@ fn is_cell_placeholder(cryst: &Cryst1Record) -> bool {
 fn build_frame(
     atoms: &[AtomRecord],
     cryst1: Option<&Cryst1Record>,
+    structure: &[StructureRange],
     conects: &[ConectRecord],
 ) -> std::io::Result<Frame> {
     if atoms.is_empty() {
@@ -628,7 +686,7 @@ fn build_frame(
 
     let mut frame = Frame::new();
 
-    let (atoms_block, serial_map) = build_atoms_block(atoms)?;
+    let (atoms_block, serial_map) = build_atoms_block(atoms, structure)?;
     frame.insert("atoms", atoms_block);
 
     if let Some(bonds_block) = build_bonds_block(conects, &serial_map)? {
@@ -653,6 +711,12 @@ pub struct PdbReader<R: BufRead> {
     /// The last `CRYST1` read. PDB states the cell once, in the header; it
     /// applies to every model after it, streamed or indexed.
     cryst1: Option<Cryst1Record>,
+    /// The last secondary structure read, stated once for every model as the
+    /// cell is.
+    structure: Vec<StructureRange>,
+    /// The header records before the first model ([`is_model_header`]), once
+    /// indexed.
+    header: Vec<u8>,
 }
 
 impl PdbReader<Box<dyn ReadSeek>> {
@@ -669,12 +733,8 @@ impl<R: BufRead + Seek> TrajectoryReader for PdbReader<R> {
                 &mut self.reader,
                 Box::new(PdbIndexBuilder::new()),
             )?;
-            // The header before the first model: its `CRYST1` is every
-            // model's cell.
-            if self.cryst1.is_none()
-                && let Some(first) = offsets.first()
-            {
-                self.cryst1 = header_cryst1(&mut self.reader, first.byte_offset)?;
+            if let Some(first) = offsets.first() {
+                self.header = model_header(&mut self.reader, first.byte_offset)?;
             }
             self.index = Some(offsets);
         }
@@ -687,11 +747,7 @@ impl<R: BufRead + Seek> TrajectoryReader for PdbReader<R> {
             return Ok(None);
         };
         let bytes = crate::io::frame_index::frame_bytes(&mut self.reader, at)?;
-        let mut frame = read_pdb(bytes.as_slice())?;
-        if frame.simbox.is_none() {
-            add_simbox_from_cryst1(&mut frame, self.cryst1.as_ref())?;
-        }
-        Ok(Some(frame))
+        read_pdb_model(&self.header, &bytes).map(Some)
     }
 
     fn len(&mut self) -> std::io::Result<usize> {
@@ -700,21 +756,49 @@ impl<R: BufRead + Seek> TrajectoryReader for PdbReader<R> {
     }
 }
 
-/// The `CRYST1` of the header: the first `end` bytes of `reader`, before the
-/// first model.
-fn header_cryst1<R: BufRead + Seek>(
-    reader: &mut R,
-    end: u64,
-) -> std::io::Result<Option<Cryst1Record>> {
+/// The records of the header that hold for every model ([`is_model_header`]):
+/// those in the first `end` bytes of `reader`, before the first model.
+fn model_header<R: BufRead + Seek>(reader: &mut R, end: u64) -> std::io::Result<Vec<u8>> {
+    let start = reader.stream_position()?;
     reader.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    reader.take(end).read_to_end(&mut bytes)?;
+    reader.seek(SeekFrom::Start(start))?;
     let mut header = Vec::new();
-    reader.take(end).read_to_end(&mut header)?;
-    for line in String::from_utf8_lossy(&header).lines() {
-        if let Some(cryst) = parse_cryst1_record(line)? {
-            return Ok(Some(cryst));
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        if is_model_header(line) {
+            header.extend_from_slice(line.as_bytes());
+            header.push(b'\n');
         }
     }
-    Ok(None)
+    Ok(header)
+}
+
+/// Read one model from its own bytes (`model`, as [`PdbIndexBuilder`]
+/// delimits it) under the header records before the first one (`header`, its
+/// [`decoder_state`](FrameIndexBuilder::decoder_state)): their `CRYST1`,
+/// `HELIX` and `SHEET` hold for every model that states none itself.
+///
+/// # Errors
+///
+/// As [`read_pdb`](crate::io::read_pdb).
+///
+/// # Examples
+///
+/// ```
+/// use molrs::io::pdb::read_pdb_model;
+///
+/// let header = b"HELIX    1   1 ALA A    1  ALA A    1  1\n";
+/// let model = b"ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00  0.00           C\n";
+/// let frame = read_pdb_model(header, model)?;
+/// let column = frame["atoms"].get("secondary_structure").and_then(|c| c.get::<String>());
+/// assert_eq!(column.unwrap()[[0]], "H");
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub fn read_pdb_model(header: &[u8], model: &[u8]) -> std::io::Result<Frame> {
+    PdbReader::new(header.chain(model))
+        .read()?
+        .ok_or_else(|| invalid_data("the model has no atoms"))
 }
 
 impl<R: BufRead> PdbReader<R> {
@@ -723,14 +807,17 @@ impl<R: BufRead> PdbReader<R> {
             reader,
             index: None,
             cryst1: None,
+            structure: Vec::new(),
+            header: Vec::new(),
         }
     }
 
     fn read_single_frame(&mut self) -> std::io::Result<Option<Frame>> {
         let mut atoms = Vec::new();
         let mut conects = Vec::new();
-        // The header's cell carries over to every model after it.
-        let mut cryst1 = self.cryst1.clone();
+        // The header's cell and secondary structure carry over to every
+        // model after it, until a model states its own.
+        let mut structure = Vec::new();
         let mut line = String::new();
 
         loop {
@@ -743,8 +830,9 @@ impl<R: BufRead> PdbReader<R> {
             if is_endmdl(trimmed) || is_end(trimmed) {
                 break;
             } else if let Some(cryst) = parse_cryst1_record(&line)? {
-                self.cryst1 = Some(cryst.clone());
-                cryst1 = Some(cryst);
+                self.cryst1 = Some(cryst);
+            } else if let Some(range) = parse_structure_record(&line) {
+                structure.push(range);
             } else if let Some(atom) = parse_atom_record(&line)? {
                 atoms.push(atom);
             } else if let Some(hetatm) = parse_hetatm_record(&line)? {
@@ -758,8 +846,11 @@ impl<R: BufRead> PdbReader<R> {
             return Ok(None);
         }
 
+        if !structure.is_empty() {
+            self.structure = structure;
+        }
         // Every door reads through here, so every door checks here.
-        let frame = build_frame(&atoms, cryst1.as_ref(), &conects)?;
+        let frame = build_frame(&atoms, self.cryst1.as_ref(), &self.structure, &conects)?;
         crate::io::reader::check_read_frame(&frame)?;
         Ok(Some(frame))
     }
@@ -1196,6 +1287,10 @@ pub struct PdbIndexBuilder {
     mode: PdbMode,
     pending_frame_start: Option<u64>,
     pending_entries: Vec<FrameOffset>,
+    /// The header records ([`is_model_header`]) seen before the first model
+    /// or atom.
+    header: Vec<u8>,
+    in_header: bool,
 }
 
 impl Default for PdbIndexBuilder {
@@ -1211,6 +1306,8 @@ impl PdbIndexBuilder {
             mode: PdbMode::Single,
             pending_frame_start: None,
             pending_entries: Vec::new(),
+            header: Vec::new(),
+            in_header: true,
         }
     }
 }
@@ -1220,8 +1317,19 @@ impl FrameIndexBuilder for PdbIndexBuilder {
         let mode = &mut self.mode;
         let pending_frame_start = &mut self.pending_frame_start;
         let pending_entries = &mut self.pending_entries;
+        let header = &mut self.header;
+        let in_header = &mut self.in_header;
         self.lines
             .feed(chunk, global_offset, |line, line_offset, line_len| {
+                if *in_header {
+                    if is_model_header(line) {
+                        header.extend_from_slice(line.trim_end().as_bytes());
+                        header.push(b'\n');
+                    }
+                    *in_header = !["MODEL", "ATOM", "HETATM"]
+                        .iter()
+                        .any(|record| line.starts_with(record));
+                }
                 let trimmed = line.trim_start();
                 if trimmed.starts_with("MODEL") {
                     *mode = PdbMode::Multi;
@@ -1319,6 +1427,12 @@ impl FrameIndexBuilder for PdbIndexBuilder {
 
     fn bytes_seen(&self) -> u64 {
         self.lines.bytes_seen()
+    }
+
+    /// The header records every model needs, for [`read_pdb_model`]; `None`
+    /// when the file has none.
+    fn decoder_state(&self) -> Option<Vec<u8>> {
+        (!self.header.is_empty()).then(|| self.header.clone())
     }
 }
 
@@ -2187,6 +2301,108 @@ END\n";
                 atoms.get(key).and_then(|c| c.get::<f64>()).unwrap(),
                 "{key}"
             );
+        }
+    }
+
+    /// One CA per `(chain, res_seq, icode)`.
+    fn ca_trace(residues: &[(char, i32, char)]) -> String {
+        residues
+            .iter()
+            .enumerate()
+            .map(|(i, (chain, number, icode))| {
+                format!(
+                    "ATOM  {:>5}  CA  ALA {chain}{number:>4}{icode}   {:8.3}   0.000   0.000  1.00  0.00           C\n",
+                    i + 1,
+                    3.8 * i as f64,
+                )
+            })
+            .collect()
+    }
+
+    fn structure(frame: &Frame) -> Vec<String> {
+        frame["atoms"]
+            .get(keys::SECONDARY_STRUCTURE)
+            .and_then(|c| c.get::<String>())
+            .expect("a secondary_structure column")
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn helix_and_sheet_records_label_their_residues() {
+        let trace = ca_trace(&[
+            ('A', 1, ' '),
+            ('A', 2, ' '),
+            ('A', 2, 'A'),
+            ('A', 2, 'B'),
+            ('A', 3, ' '),
+            ('A', 7, ' '),
+            ('A', 9, ' '),
+            ('B', 2, ' '),
+        ]);
+        // α helix 2-2A (its end is residue 2A, not 2B), 3-10 helix 3-3,
+        // strand 7-8 (residue 8 is not in the model).
+        let text = format!(
+            "HELIX    1   1 ALA A    2  ALA A    2A 1                                   2\n\
+             HELIX    2   2 ALA A    3  ALA A    3  5                                   1\n\
+             SHEET    1   A 1 ALA A   7  ALA A   8  0\n{trace}END\n"
+        );
+        let frame = read_pdb(text.as_bytes()).unwrap();
+        assert_eq!(structure(&frame), ["", "H", "H", "", "G", "E", "", ""]);
+
+        // No record, no column; nor for records that state no DSSP range.
+        for header in [
+            "",
+            "HELIX    1   1 ALA A    1  ALA A    3 10\n",
+            "HELIX    1   1 ALA A       ALA A    3  1\n",
+            "HELIX é\nSHEET\n",
+        ] {
+            let frame = read_pdb(format!("{header}{trace}END\n").as_bytes()).unwrap();
+            assert!(
+                frame["atoms"].get(keys::SECONDARY_STRUCTURE).is_none(),
+                "{header:?}"
+            );
+        }
+    }
+
+    /// The header's records hold for every `MODEL`, whichever way the models
+    /// are read: in order, by index, or from chunk-fed offsets.
+    #[test]
+    fn the_header_holds_for_every_model() {
+        let trace = ca_trace(&[('A', 1, ' '), ('A', 2, ' ')]);
+        let text = format!(
+            "{SAMPLE_CRYST1_LINE}\r\n\
+             HELIX    1   1 ALA A    2  ALA A    2  1                                   1\r\n\
+             MODEL        1\n{trace}ENDMDL\nMODEL        2\n{trace}ENDMDL\nEND\n"
+        );
+        let check = |frame: Frame, how: &str| {
+            assert_eq!(structure(&frame), ["", "H"], "{how}");
+            let lengths = frame.simbox.as_ref().expect("a box").lengths();
+            assert_eq!(lengths.to_vec(), [50.0, 60.0, 70.0], "{how}");
+        };
+
+        let mut in_order = PdbReader::new(text.as_bytes());
+        for _ in 0..2 {
+            check(in_order.read().unwrap().unwrap(), "in order");
+        }
+
+        let mut indexed = PdbReader::open(text.as_bytes()).unwrap();
+        for i in [1, 0] {
+            check(indexed.read_frame(i).unwrap().unwrap(), "by index");
+        }
+
+        let mut builder = Box::new(PdbIndexBuilder::new());
+        for (i, chunk) in text.as_bytes().chunks(7).enumerate() {
+            builder.feed(chunk, 7 * i as u64);
+        }
+        let header = builder.decoder_state().expect("header records");
+        let offsets = builder.finish().unwrap();
+        assert_eq!(offsets.len(), 2);
+        for at in offsets {
+            let start = at.byte_offset as usize;
+            let model = &text.as_bytes()[start..start + at.byte_len as usize];
+            check(read_pdb_model(&header, model).unwrap(), "from offsets");
         }
     }
 }

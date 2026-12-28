@@ -3327,6 +3327,7 @@ class keys:
     QUATW: Key
     RES_ID: Key
     RES_NAME: Key
+    SECONDARY_STRUCTURE: Key
     SPACE_GROUP: Key
     SRC_PORT: Key
     STYLE: Key

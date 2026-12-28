@@ -61,6 +61,7 @@ The `atoms` namespace contains per-atom properties, including atomic numbers, po
 | `chain` | string array | Chain identifiers (optional) |
 | `altloc` / `icode` | string array | PDB/mmCIF alternate location and insertion code (optional) |
 | `occupancy` / `b_factor` | float64 array | PDB/mmCIF occupancy and B-factor (optional) |
+| `secondary_structure` | string array | Secondary structure a PDB/mmCIF file states, as a DSSP letter: `H`, `G`, `I`, `E`, `T`, or empty (optional) |
 
 Floats are always `float64`: a float32 array is widened when it is inserted.
 The identifier and index columns (`id`, `mol_id`, `atomic_number`, `res_id`,
