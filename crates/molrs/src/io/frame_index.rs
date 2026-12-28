@@ -93,9 +93,11 @@ pub trait FrameIndexBuilder: Send {
     /// Default: ignore. Text indexers never need it.
     fn hint_total_bytes(&mut self, _total: u64) {}
 
-    /// Opaque decoder state a frame's byte range needs to be decoded (DCD
-    /// header + optional fixed-atom seed), as
-    /// [`DcdFrameDecoder`](crate::io::dcd::DcdFrameDecoder) takes it. `None`
+    /// Opaque decoder state a frame's byte range needs to be decoded (the DCD
+    /// header + optional fixed-atom seed, as
+    /// [`DcdFrameDecoder`](crate::io::dcd::DcdFrameDecoder) takes it; the
+    /// header records of a PDB file, as
+    /// [`read_pdb_model`](crate::io::pdb::read_pdb_model) takes them). `None`
     /// for self-describing frames (dump, XYZ, XTC, TRR).
     fn decoder_state(&self) -> Option<Vec<u8>> {
         None

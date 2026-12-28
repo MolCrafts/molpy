@@ -18,6 +18,9 @@ use molrs::core::MetaMap;
 use molrs::core::SimBox;
 use molrs::op::{F, Idx};
 
+use crate::io::stated_structure::{self, StructureRange, helix_of_class};
+use crate::perceive::SecondaryStructure;
+
 use crate::io::reader::{FrameReader, ReadSeek, Reader, TrajectoryReader};
 use crate::io::writer::{FrameWriter, Writer};
 
@@ -79,6 +82,15 @@ const NUMBER_TAGS: &[&str] = &[
     "_space_group.IT_number",
     "_symmetry.Int_Tables_number",
 ];
+
+/// The mmCIF categories that state secondary structure: helices and turns,
+/// then strands.
+const STRUCTURE_CATEGORIES: [&str; 2] = ["_struct_conf.", "_struct_sheet_range."];
+
+/// Is `key` a data name of one of [`STRUCTURE_CATEGORIES`]?
+fn is_structure_key(key: &str) -> bool {
+    STRUCTURE_CATEGORIES.iter().any(|c| key.starts_with(c))
+}
 
 /// Is `key` one of `tags`? CIF data names are case-insensitive.
 fn is_tag(key: &str, tags: &[&str]) -> bool {
@@ -271,6 +283,9 @@ struct FrameInProgress {
     group_number: Option<String>,
     /// Per-atom column name → list of token values, in row order.
     atom_cols: HashMap<String, Vec<String>>,
+    /// The mmCIF secondary-structure categories ([`STRUCTURE_CATEGORIES`]),
+    /// column name → values in row order.
+    structure_cols: HashMap<String, Vec<String>>,
 }
 
 impl FrameInProgress {
@@ -289,6 +304,7 @@ impl FrameInProgress {
             hall: None,
             group_number: None,
             atom_cols: HashMap::new(),
+            structure_cols: HashMap::new(),
         }
     }
 
@@ -530,6 +546,9 @@ impl FrameInProgress {
         if let Some(altlocs) = string_column(&self.atom_cols, &["_atom_site.label_alt_id"]) {
             insert_column(&mut atoms, "altloc", placeholders_as_empty(altlocs))?;
         }
+        if let Some(letters) = structure_letters(&self.atom_cols, &self.structure_cols, &atoms)? {
+            insert_column(&mut atoms, keys::SECONDARY_STRUCTURE, letters)?;
+        }
         if let Some(occ) = masked_column(
             &self.atom_cols,
             &["_atom_site.occupancy", "_atom_site_occupancy"],
@@ -562,6 +581,118 @@ impl FrameInProgress {
         }
 
         Ok(frame)
+    }
+}
+
+/// The secondary structure the block states, per atom: `_struct_conf`
+/// (helices and turns), then `_struct_sheet_range` (strands).
+///
+/// Their residues are looked up under the names `atoms` took: the
+/// `label_*` ones, whose numbers count inserted residues, or the
+/// `auth_*` ones with their insertion codes when the atom loop has no
+/// `label_*`.
+///
+/// # Errors
+///
+/// `InvalidData` for a residue number that is no integer. A row without
+/// one (`?`) states no range.
+fn structure_letters(
+    atom_cols: &HashMap<String, Vec<String>>,
+    structure_cols: &HashMap<String, Vec<String>>,
+    atoms: &Block,
+) -> Result<Option<Vec<String>>> {
+    let has = |key: &str| atom_cols.contains_key(key);
+    let chain_key = if has("_atom_site.label_asym_id") {
+        "label_asym_id"
+    } else {
+        "auth_asym_id"
+    };
+    let by_label = has("_atom_site.label_seq_id");
+    let number_key = if by_label {
+        "label_seq_id"
+    } else {
+        "auth_seq_id"
+    };
+
+    let mut ranges = Vec::new();
+    for category in STRUCTURE_CATEGORIES {
+        let column = |name: String| structure_cols.get(&format!("{category}{name}"));
+        let numbers = |end: &str| {
+            masked_column(
+                structure_cols,
+                &[&format!("{category}{end}_{number_key}")],
+                |t| t.parse::<i64>().ok(),
+                "integer",
+            )
+        };
+        let (Some(chains), Some(starts), Some(ends)) = (
+            column(format!("beg_{chain_key}")),
+            numbers("beg")?,
+            numbers("end")?,
+        ) else {
+            continue;
+        };
+        let kinds = column("conf_type_id".to_string());
+        let classes = column("pdbx_PDB_helix_class".to_string());
+        let text = |cells: Option<&Vec<String>>, row: usize| match cells.and_then(|c| c.get(row)) {
+            Some(cell) if !is_placeholder(cell) => cell.clone(),
+            _ => String::new(),
+        };
+        let icode = |end: &str, row: usize| {
+            if by_label {
+                String::new()
+            } else {
+                text(column(format!("pdbx_{end}_PDB_ins_code")), row)
+            }
+        };
+        for (row, chain) in chains.iter().enumerate() {
+            let structure = match kinds {
+                Some(_) => conformation(&text(kinds, row), &text(classes, row)),
+                None => Some(SecondaryStructure::Strand),
+            };
+            let stated = starts.1.get(row) == Some(&true) && ends.1.get(row) == Some(&true);
+            if let Some(structure) = structure.filter(|_| stated) {
+                ranges.push(StructureRange {
+                    chain: chain.clone(),
+                    start: (starts.0[row], icode("beg", row)),
+                    end: (ends.0[row], icode("end", row)),
+                    structure,
+                });
+            }
+        }
+    }
+
+    let strings = |key: &str| atoms.get(key).and_then(|c| c.get::<String>());
+    let numbers = atoms.get("res_id").and_then(|c| c.get::<Idx>());
+    let (Some(chains), Some(numbers)) = (strings("chain"), numbers) else {
+        return Ok(None);
+    };
+    let valid = atoms.validity("res_id");
+    let icodes = strings("icode").filter(|_| !by_label);
+    let residues = (0..chains.len()).map(|i| {
+        let number = valid
+            .is_none_or(|v| v[i])
+            .then(|| i64::try_from(numbers[[i]]).ok())
+            .flatten();
+        let icode = icodes.map_or("", |c| c[[i]].as_str());
+        (chains[[i]].as_str(), number, icode)
+    });
+    Ok(stated_structure::letters(&ranges, residues))
+}
+
+/// The structure an mmCIF `_struct_conf.conf_type_id` names, a `HELX_P` by its
+/// PDB helix class. `None` for what has no DSSP letter here: a polyproline
+/// helix, a nucleic-acid helix (`HELX_RH_A_N`, …), a bend, `OTHER`.
+fn conformation(kind: &str, helix_class: &str) -> Option<SecondaryStructure> {
+    let kind = kind.to_ascii_uppercase();
+    match kind.as_str() {
+        "HELX_RH_3T_P" => Some(SecondaryStructure::Helix310),
+        "HELX_RH_PI_P" => Some(SecondaryStructure::HelixPi),
+        "HELX_LH_PP_P" => None,
+        "STRN" => Some(SecondaryStructure::Strand),
+        _ if kind.starts_with("TURN") => Some(SecondaryStructure::Turn),
+        _ if kind.starts_with("HELX") && kind.ends_with("_P") => helix_of_class(helix_class),
+        _ => None,
     }
 }
 
@@ -748,6 +879,14 @@ fn read_one_block<R: BufRead>(src: &mut LineSource<R>) -> Result<Option<Frame>> 
                 .ok_or_else(|| invalid_data(format!("missing value for {}", key)))?;
             frame.set_cell(&key, &value);
             frame.set_symmetry(&key, &value);
+            // A category of one row may be written as key-value pairs.
+            if is_structure_key(&key) {
+                frame
+                    .structure_cols
+                    .entry(key.clone())
+                    .or_default()
+                    .push(value.clone());
+            }
             // Save scalar string values into meta when small.
             if value.len() < 256 && key.starts_with("_chemical_") {
                 frame.meta.insert(key, value);
@@ -797,6 +936,7 @@ fn handle_loop<R: BufRead>(src: &mut LineSource<R>, frame: &mut FrameInProgress)
     });
     let already_have_atoms = !frame.atom_cols.is_empty();
     let is_atom_loop = has_coord_col && !already_have_atoms;
+    let is_structure_loop = is_structure_key(&keys[0]);
 
     // The symmetry-operator column of the first loop that has one; any
     // other column of that loop (`_symmetry_equiv_pos_site_id`, …) is not
@@ -855,6 +995,14 @@ fn handle_loop<R: BufRead>(src: &mut LineSource<R>, frame: &mut FrameInProgress)
             for (key, val) in keys.iter().zip(row) {
                 frame.atom_cols.get_mut(key).unwrap().push(val);
             }
+        } else if is_structure_loop {
+            for (key, val) in keys.iter().zip(row) {
+                frame
+                    .structure_cols
+                    .entry(key.clone())
+                    .or_default()
+                    .push(val);
+            }
         }
     }
     if symop_col.is_some() {
@@ -902,6 +1050,10 @@ fn handle_loop<R: BufRead>(src: &mut LineSource<R>, frame: &mut FrameInProgress)
 ///   `occupancy`, `B_iso_or_equiv`. Without `type_symbol`, the species is
 ///   the element the `label` starts with (`Si`, `C12`, `Ca2`), when every
 ///   label names one.
+/// - The secondary structure an mmCIF states (`_struct_conf.*`,
+///   `_struct_sheet_range.*`), as the
+///   [`secondary_structure`](crate::core::keys::SECONDARY_STRUCTURE) column
+///   of `atoms`. [`CifWriter`] does not write it.
 /// - Comments (`#`) and blank lines.
 /// - Multi-line strings (`;...;`) are recognised and skipped when they appear
 ///   as a column value — their content is preserved as a single token.
@@ -1858,5 +2010,111 @@ HETATM 2 O O . HOH C . ? 4.0 5.0 6.0 1.0 20.0
                 .read()
                 .is_err()
         );
+    }
+
+    /// Residues 1-5 of chain A by label, 11, 12, 12A, 13, 14 of chain X by
+    /// author, one CA each; `atom_names` picks which names the loop has.
+    fn structure_of(names: &[&str], categories: &str) -> Option<Vec<String>> {
+        let rows = [
+            ("1", "11", "?"),
+            ("2", "12", "?"),
+            ("3", "12", "A"),
+            ("4", "13", "?"),
+            ("5", "14", "?"),
+        ];
+        let mut text = format!("data_t\n{categories}\nloop_\n");
+        for name in ["label_atom_id", "Cartn_x", "Cartn_y", "Cartn_z"]
+            .iter()
+            .chain(names)
+        {
+            text.push_str(&format!("_atom_site.{name}\n"));
+        }
+        for (label, auth, icode) in rows {
+            text.push_str("CA 0.0 0.0 0.0");
+            for name in names {
+                let cell = match *name {
+                    "label_asym_id" => "A",
+                    "auth_asym_id" => "X",
+                    "label_seq_id" => label,
+                    "auth_seq_id" => auth,
+                    _ => icode,
+                };
+                text.push_str(&format!(" {cell}"));
+            }
+            text.push('\n');
+        }
+        let frame = read_cif(text.as_bytes()).unwrap();
+        frame["atoms"]
+            .get(keys::SECONDARY_STRUCTURE)
+            .and_then(|c| c.get::<String>())
+            .map(|c| c.iter().cloned().collect())
+    }
+
+    #[test]
+    fn mmcif_structure_categories_label_their_residues() {
+        // A loop of helices, and strands of one row as key-value pairs.
+        let categories = "\
+loop_
+_struct_conf.conf_type_id
+_struct_conf.id
+_struct_conf.beg_label_asym_id
+_struct_conf.beg_label_seq_id
+_struct_conf.end_label_asym_id
+_struct_conf.end_label_seq_id
+_struct_conf.beg_auth_asym_id
+_struct_conf.beg_auth_seq_id
+_struct_conf.pdbx_beg_PDB_ins_code
+_struct_conf.end_auth_asym_id
+_struct_conf.end_auth_seq_id
+_struct_conf.pdbx_end_PDB_ins_code
+_struct_conf.pdbx_PDB_helix_class
+HELX_P H1 A 1 A 2 X 11 ? X 12 ? 1
+HELX_P H2 A 3 A 3 X 12 A X 12 A 5
+HELX_LH_PP_P H3 A 5 A 5 X 14 ? X 14 ? ?
+TURN_TY1_P T1 A ? A 5 X ? ? X 14 ? ?
+#
+_struct_conf_type.id HELX_P
+_struct_sheet_range.sheet_id AA
+_struct_sheet_range.beg_label_asym_id A
+_struct_sheet_range.beg_label_seq_id 4
+_struct_sheet_range.end_label_asym_id A
+_struct_sheet_range.end_label_seq_id 4
+_struct_sheet_range.beg_auth_asym_id X
+_struct_sheet_range.beg_auth_seq_id 13
+_struct_sheet_range.pdbx_beg_PDB_ins_code ?
+_struct_sheet_range.end_auth_asym_id X
+_struct_sheet_range.end_auth_seq_id 13
+_struct_sheet_range.pdbx_end_PDB_ins_code ?
+#";
+        let expected = Some(["H", "H", "G", "E", ""].map(String::from).to_vec());
+        let author = ["auth_asym_id", "auth_seq_id", "pdbx_PDB_ins_code"];
+        let label = ["label_asym_id", "label_seq_id"];
+        let both: Vec<&str> = label.iter().chain(&author).copied().collect();
+        for names in [&label[..], &author[..], &both[..]] {
+            assert_eq!(structure_of(names, categories), expected, "{names:?}");
+            assert_eq!(structure_of(names, ""), None, "{names:?}");
+        }
+    }
+
+    #[test]
+    fn conformation_types_map_to_dssp_letters() {
+        for (kind, class, letter) in [
+            ("HELX_P", "?", Some('H')),
+            ("HELX_P", "3", Some('I')),
+            ("HELX_RH_AL_P", "", Some('H')),
+            ("HELX_RH_3T_P", "", Some('G')),
+            ("HELX_RH_PI_P", "", Some('I')),
+            ("STRN", "", Some('E')),
+            ("TURN_TY1_P", "", Some('T')),
+            ("HELX_LH_PP_P", "", None),
+            ("HELX_RH_A_N", "", None),
+            ("BEND", "", None),
+        ] {
+            assert_eq!(
+                conformation(kind, class).map(SecondaryStructure::letter),
+                letter,
+                "{kind} {class}"
+            );
+        }
     }
 }

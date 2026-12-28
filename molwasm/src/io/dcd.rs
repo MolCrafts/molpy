@@ -2,7 +2,7 @@
 //!
 //! | JS | molrs |
 //! |----|-------|
-//! | `DcdStream` | `DcdIndexBuilder` + `DcdFrameDecoder` (the chunk-fed DCD reader; the only stream that uses `decoderState`) |
+//! | `DcdStream` | `DcdIndexBuilder` + `DcdFrameDecoder` (the chunk-fed DCD reader; its `decoderState` is the file header) |
 //! | `readDcd`, `writeDcd` | `read_dcd`, `write_dcd` |
 
 use molrs::io::dcd::{DcdFrameDecoder, DcdIndexBuilder};

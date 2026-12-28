@@ -84,6 +84,7 @@ __all__ = [
     "REACT_ID",
     "RES_ID",
     "RES_NAME",
+    "SECONDARY_STRUCTURE",
     "SPACE_GROUP",
     "SRC_PORT",
     "STEP",
@@ -180,6 +181,7 @@ QUATW: Key
 REACT_ID: Key
 RES_ID: Key
 RES_NAME: Key
+SECONDARY_STRUCTURE: Key
 SPACE_GROUP: Key
 SRC_PORT: Key
 STYLE: Key

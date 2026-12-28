@@ -6,9 +6,14 @@
 //! `END`). This module holds the format's classes: [`PdbReader`] (every `MODEL`,
 //! random access; [`PdbReader::open`] opens a path or bytes), [`PdbWriter`]
 //! ([`PdbWriter::create`] writes one `MODEL` per frame), and
-//! [`PdbIndexBuilder`], the chunked frame indexer.
+//! [`PdbIndexBuilder`], the chunked frame indexer, whose frames
+//! [`read_pdb_model`] decodes.
+//!
+//! `HELIX` and `SHEET` are read as the
+//! [`secondary_structure`](crate::core::keys::SECONDARY_STRUCTURE) column of
+//! `atoms`; the writer emits neither.
 
 pub(crate) mod codec;
 pub(crate) mod labels;
 
-pub use codec::{PdbIndexBuilder, PdbReader, PdbWriter};
+pub use codec::{PdbIndexBuilder, PdbReader, PdbWriter, read_pdb_model};

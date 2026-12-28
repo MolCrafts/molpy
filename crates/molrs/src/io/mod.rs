@@ -75,6 +75,7 @@ pub mod frame_index;
 pub(crate) mod null_cells;
 pub mod reader;
 mod source;
+pub(crate) mod stated_structure;
 pub mod writer;
 pub(crate) mod xdr;
 

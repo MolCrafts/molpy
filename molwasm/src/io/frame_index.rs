@@ -77,7 +77,7 @@ impl From<RsFrameOffset> for FrameOffset {
 /// expressions: `indexer`, which builds the format's `FrameIndexBuilder`,
 /// and `parse`, a non-capturing closure
 /// `|bytes: &[u8], state: Option<&[u8]>| -> std::io::Result<molrs::core::Frame>`
-/// that decodes one frame's byte range (only DCD consults `state`).
+/// that decodes one frame's byte range (DCD and PDB consult `state`).
 ///
 /// The calling module must have `wasm_bindgen::prelude::*` in scope.
 macro_rules! impl_wasm_traj_stream {
@@ -181,7 +181,8 @@ macro_rules! impl_wasm_traj_stream {
                 }
             }
 
-            /// Opaque decoder state (DCD header + optional fixed-atom seed).
+            /// Opaque decoder state (DCD header + optional fixed-atom seed;
+            /// the header records of a PDB file).
             /// Empty when the format is self-describing.
             #[wasm_bindgen(js_name = decoderState)]
             pub fn decoder_state(&self) -> Option<Vec<u8>> {
@@ -251,8 +252,8 @@ macro_rules! impl_wasm_traj_stream {
                     )));
                 }
                 let bytes = &self.input_buf[offset..end];
-                // Only DCD's `parse` consults the decoder state. Other
-                // formats ignore it, so a stray `setDecoderState` cannot
+                // Only DCD's and PDB's `parse` consult the decoder state.
+                // Other formats ignore it, so a stray `setDecoderState` cannot
                 // wrap XTC/TRR bytes in DCD magic.
                 let parse: fn(&[u8], Option<&[u8]>) -> std::io::Result<::molrs::core::Frame> =
                     $parse;
