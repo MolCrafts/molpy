@@ -21,31 +21,23 @@ defaults:
   run:
     shell: bash
 jobs:
-  context:
-    permissions:
-      contents: read
-    name: nightly
-    uses: MolCrafts/molcrafts-ci/.github/workflows/context.yml@f545bed45f7b6314d81b926fdb7e819f040eeafd
-    with:
-      profile: rust-python
   measure:
     name: nightly / measure
-    needs: context
-    if: needs.context.outputs.nightly == 'true'
+    if: github.repository_owner == 'MolCrafts' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     env:
       TRACK: --track
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-        ref: ${{ needs.context.outputs.source-ref }}
-    - uses: MolCrafts/molcrafts-ci/actions/setup-molci@f545bed45f7b6314d81b926fdb7e819f040eeafd
-    - uses: MolCrafts/molcrafts-ci/actions/setup-rust@f545bed45f7b6314d81b926fdb7e819f040eeafd
+        ref: dev
+    - uses: MolCrafts/molcrafts-ci/actions/setup-molci@v1
+    - uses: MolCrafts/molcrafts-ci/actions/setup-rust@v1
       with:
         components: llvm-tools-preview
         cache: snapshot
-    - uses: MolCrafts/molcrafts-ci/actions/setup-python@f545bed45f7b6314d81b926fdb7e819f040eeafd
+    - uses: MolCrafts/molcrafts-ci/actions/setup-python@v1
     - name: Measure the Rust core
       id: measure
       run: |
@@ -66,7 +58,7 @@ jobs:
         export GITHUB_REF=refs/heads/dev
         CONFORMANCE_OUT=$PWD/.ci-out/snapshots/conformance.json scripts/check.sh conformance
     - if: ${{ !cancelled() }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: ci-snapshots
         if-no-files-found: ignore
@@ -77,34 +69,33 @@ jobs:
   submit:
     name: nightly / submit
     needs:
-    - context
     - measure
-    if: needs.context.outputs.nightly == 'true' && (!cancelled()) && (needs.measure.result != 'skipped')
+    if: ${{ !cancelled() && needs.measure.result != 'skipped' }}
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+    - uses: actions/download-artifact@v8.0.2
       continue-on-error: true
       with:
         name: ci-snapshots
         path: snapshots
     - if: ${{ hashFiles('snapshots/*.json') != '' }}
-      uses: MolCrafts/molcrafts-ci/actions/submit@f545bed45f7b6314d81b926fdb7e819f040eeafd
+      uses: MolCrafts/molcrafts-ci/actions/submit@v1
       with:
         snapshot-path: snapshots/*.json
         project: molpy
         ssh-key: ${{ secrets.MOLCRAFTS_CI_SSH_KEY }}
   version:
     name: nightly / version
-    needs: context
-    if: needs.context.outputs.nightly == 'true' && inputs.packages
+    if: inputs.packages && github.repository_owner == 'MolCrafts' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
       build: ${{ steps.v.outputs.build }}
+      sha: ${{ steps.v.outputs.sha }}
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/checkout@v7.0.1
       with:
-        ref: ${{ needs.context.outputs.source-ref }}
+        ref: dev
     - id: v
       run: |
         python3 - <<'PYCODE'
@@ -125,13 +116,13 @@ jobs:
                 raise
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print(f"version={version}", file=output)
+            print(f"sha={sha}", file=output)
             print(f"build={str(build).lower()}", file=output)
         PYCODE
   wheels:
-    if: needs.context.outputs.nightly == 'true' && needs.version.outputs.build == 'true'
+    if: needs.version.outputs.build == 'true'
     name: nightly / wheels (${{ matrix.os }})
     needs:
-    - context
     - version
     runs-on: ${{ matrix.os }}
     strategy:
@@ -142,10 +133,10 @@ jobs:
         - macos-latest
         - windows-latest
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/checkout@v7.0.1
       with:
-        ref: ${{ needs.context.outputs.source-ref }}
-    - uses: MolCrafts/molcrafts-ci/actions/setup-python@f545bed45f7b6314d81b926fdb7e819f040eeafd
+        ref: ${{ needs.version.outputs.sha }}
+    - uses: MolCrafts/molcrafts-ci/actions/setup-python@v1
     - name: Stamp the dev version and the nightly name
       run: |
         python - "${{ needs.version.outputs.version }}" <<'PY'
@@ -158,23 +149,22 @@ jobs:
         t = re.sub(r'^dynamic\s*=\s*\["version"\]', f'version = "{sys.argv[1]}"', t, count=1, flags=re.M)
         p.write_text(t, encoding="utf-8")
         PY
-    - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b
+    - uses: PyO3/maturin-action@v1.51.0
       with:
         working-directory: molpy
         manylinux: auto
         command: build
         args: --release --out dist ${{ matrix.os == 'macos-latest' && '--target universal2-apple-darwin' || '' }}
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+    - uses: actions/upload-artifact@v7.0.2
       with:
         name: nightly-wheels-${{ matrix.os }}
         path: molpy/dist
   pypi:
     name: nightly / pypi
     needs:
-    - context
     - version
     - wheels
-    if: needs.context.outputs.nightly == 'true' && inputs.publish && needs.version.outputs.build == 'true'
+    if: inputs.publish && needs.version.outputs.build == 'true'
     runs-on: ubuntu-latest
     environment:
       name: pypi-nightly
@@ -182,12 +172,12 @@ jobs:
     permissions:
       id-token: write
     steps:
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+    - uses: actions/download-artifact@v8.0.2
       with:
         path: dist
         pattern: nightly-wheels-*
         merge-multiple: true
-    - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+    - uses: pypa/gh-action-pypi-publish@v1.14.3
       with:
         packages-dir: dist
         skip-existing: true
