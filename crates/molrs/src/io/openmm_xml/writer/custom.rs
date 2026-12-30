@@ -31,9 +31,14 @@
 //! value its expression reads, a wildcard endpoint where OpenMM would
 //! re-order the atoms (impropers, compound rows), a compound category that
 //! is not a chain of 2 to 4 atoms, two custom forces stating one global
-//! parameter at different values; for a pair, a cross row, a bare parameter
-//! that does not mix, an atom type without a row, and special-bonds weights
-//! other than whole neighbours excluded (`bondCutoff`).
+//! parameter at different values; for a pair, a parameter neither a cross row
+//! nor its mixing rule gives, and an atom type without a row.
+//!
+//! A pair style with cross rows takes its pair values from `Discrete2D`
+//! tables over the atom types. Special-bonds weights other than whole
+//! neighbours excluded (`bondCutoff`) exclude all three shells and add a
+//! `<Script>` (`special_pairs.py`): a `CustomCompoundBondForce` of the same
+//! expression over the weighted 1-2, 1-3 and 1-4 pairs, within the same cutoff.
 
 use std::collections::BTreeMap;
 
@@ -49,8 +54,8 @@ use crate::ff::ir::{
     CategorySpec, Coordinate, EndpointOrder, Engine, ParamCombination, ParamKind, ParamValue,
     SpecialClass, StyleSpec,
 };
+use crate::ff::potential::form_kernel::PairRows;
 use crate::ff::style_registry::Registry;
-use crate::ff::style_registry::fallback_spec;
 use crate::io::writer::ForceFieldWriteError;
 use molrs::op::F;
 
@@ -74,7 +79,6 @@ fn custom_of(reg: &Registry, style: &Style) -> Result<Custom, ForceFieldWriteErr
     let cat = crate::ff::compile::category_of(reg, style)
         .map_err(|_| refuse(style, "its category is not registered"))?
         .into_owned();
-    let instance = style.params().get("expression").and_then(|v| v.as_text());
     let no_expression = || {
         refuse(
             style,
@@ -82,21 +86,7 @@ fn custom_of(reg: &Registry, style: &Style) -> Result<Custom, ForceFieldWriteErr
              Custom*Force from",
         )
     };
-    let spec = match reg.style(style.category(), style.name()) {
-        Some((spec, _)) => {
-            let mut spec = spec.clone();
-            if let Some(e) = instance {
-                spec.expression = Some(e.to_owned());
-            }
-            spec
-        }
-        None => {
-            let expression = instance.ok_or_else(no_expression)?;
-            let rows = style.type_rows();
-            let tp: Vec<(&str, &Params)> = rows.iter().map(|(n, _, p)| (*n, *p)).collect();
-            fallback_spec(&cat, style.name(), style.params(), &tp, expression)
-        }
-    };
+    let spec = style.expression_spec(reg, &cat).ok_or_else(no_expression)?;
     let source = spec.expression.as_deref().ok_or_else(no_expression)?;
     let parsed =
         expression::parse(source).map_err(|e| refuse(style, format!("its expression: {e}")))?;
@@ -327,6 +317,13 @@ pub(super) fn bonded(
     ends: &Endpoints,
     out: &mut Out,
 ) -> Result<(), ForceFieldWriteError> {
+    if style.category() == "polarization" {
+        // Its parameters are atom columns, so an empty type table is not an empty style.
+        return Err(refuse(
+            style,
+            "induced dipoles are not written to OpenMM's ForceField XML",
+        ));
+    }
     let rows = style.type_rows();
     let c = match custom_of(reg, style) {
         Ok(c) => c,
@@ -514,15 +511,67 @@ pub(super) fn pair(
     let c = custom_of(reg, style)?;
     let used = identifiers(&c.parsed);
     let types = style.defs().types();
-    if let Some(t) = types.iter().find(|t| t.endpoints[0] != t.endpoints[1]) {
-        return Err(refuse(
-            style,
-            format!(
-                "cross row '{}': a CustomNonbondedForce prices every pair from its two atoms' \
-                 parameters",
-                t.name
-            ),
-        ));
+    let crosses = types.iter().any(|t| t.endpoints[0] != t.endpoints[1]);
+    let mut atoms: Vec<_> = ff
+        .get_types("atom")
+        .into_iter()
+        .filter(|t| t.params.get("type_").and_then(|v| v.as_text()) != Some("*"))
+        .collect();
+    atoms.sort_by(|a, b| a.name.cmp(&b.name));
+    // Reserve an expression namespace distinct from every user input or definition,
+    // including the suffixes OpenMM attaches to per-particle parameters.
+    let mut prefix = format!("mpPair{}", out.scripts.len());
+    while c
+        .spec
+        .params
+        .iter()
+        .chain(c.spec.style_params.iter())
+        .any(|p| p.name.starts_with(&prefix))
+        || c.parsed.defs().iter().any(|d| d.name.starts_with(&prefix))
+        || used.iter().any(|s| s.starts_with(&prefix))
+    {
+        prefix.push('x');
+    }
+    let type_index = format!("{prefix}Type");
+    // With cross rows, each pair value the expression reads is a table over
+    // the two atoms' types, as the core's own kernel resolves the pair.
+    let mut tables = String::new();
+    let mut lookup = BTreeMap::new();
+    if crosses {
+        let entries = style.defs().kernel_type_params()?;
+        let refs = entries
+            .iter()
+            .map(|(k, v)| (k.as_str(), v))
+            .collect::<Vec<_>>();
+        let resolver = PairRows::new(&c.spec, &used, style.params(), &refs)?;
+        let names = resolver.pair_names();
+        let mut values = vec![Vec::new(); names.len()];
+        for b in &atoms {
+            for a in &atoms {
+                for (column, v) in values.iter_mut().zip(resolver.resolve(&a.name, &b.name)?) {
+                    column.push(w.fmt_f(v));
+                }
+            }
+        }
+        for (i, (name, column)) in names.into_iter().zip(values).enumerate() {
+            let fun = format!("{prefix}Table{i}");
+            tables.push_str(&format!(
+                "    <Function name=\"{fun}\" type=\"Discrete2D\" xsize=\"{n}\" \
+                 ysize=\"{n}\">{}</Function>\n",
+                column.join(" "),
+                n = atoms.len(),
+            ));
+            lookup.insert(
+                name,
+                Expr::call(
+                    fun,
+                    vec![
+                        Expr::var(format!("{type_index}1")),
+                        Expr::var(format!("{type_index}2")),
+                    ],
+                ),
+            );
+        }
     }
     // Bare names: the pair value, by its mixing rule of the two self rows.
     let rule = style
@@ -549,10 +598,14 @@ pub(super) fn pair(
         if p.indexed {
             return Err(refuse(style, format!("parameter `{name}` is indexed")));
         }
-        if !per_particle.contains(&name) {
+        if (self_used || !lookup.contains_key(name)) && !per_particle.contains(&name) {
             per_particle.push(name);
         }
         if !pair_used {
+            continue;
+        }
+        if let Some(table) = lookup.get(name) {
+            bare.insert(name.to_string(), table.clone());
             continue;
         }
         let geometric = || call("sqrt", mul(one(name, 1), one(name, 2)));
@@ -561,8 +614,8 @@ pub(super) fn pair(
                 return Err(refuse(
                     style,
                     format!(
-                        "`{name}` does not mix, so its pair value is a cross row's, which a \
-                         CustomNonbondedForce has not"
+                        "`{name}` does not mix, so its pair value is a cross row's, and the \
+                         style states none"
                     ),
                 ));
             }
@@ -627,7 +680,7 @@ pub(super) fn pair(
     };
     let energy = in_openmm_units(&c.parsed, &f);
 
-    // Excluded whole neighbours: weights [0, …, 0, 1, …, 1].
+    // Excluded whole neighbours: weights [0, …, 0, 1, …, 1], or all three.
     let sb = ff.required_special_bonds()?;
     let weights = match c.spec.special_class() {
         SpecialClass::Vdw => sb.lj,
@@ -637,22 +690,36 @@ pub(super) fn pair(
         [1.0, 1.0, 1.0] => 0,
         [0.0, 1.0, 1.0] => 1,
         [0.0, 0.0, 1.0] => 2,
-        [0.0, 0.0, 0.0] => 3,
-        other => {
-            return Err(refuse(
-                style,
-                format!(
-                    "special_bonds weights {other:?}: a CustomNonbondedForce excludes whole \
-                     bonded neighbours (bondCutoff) and scales none"
-                ),
-            ));
-        }
+        _ => 3,
     };
-
+    let mut source_energy = energy.to_string();
+    // A weight the cutoff does not state: every bonded neighbour is excluded
+    // here, and priced at its weight by a companion force.
+    if bond_cutoff == 3 && weights != [0.0; 3] {
+        // The generator matches forces by their energy when creating exclusions.
+        // A unique local definition keeps expressions in this file distinct.
+        source_energy.push_str(&format!(";{prefix}Identity=0"));
+        let scale_name = format!("{prefix}Scale");
+        let cutoff_name = format!("{prefix}Cutoff");
+        out.scripts.push(format!(
+            "{}\n_install_special_pairs(sys, data, {}, {:?}, {}, {})\n",
+            include_str!("special_pairs.py"),
+            py_str(&source_energy),
+            weights,
+            py_str(&scale_name),
+            py_str(&cutoff_name)
+        ));
+    }
     let mut xml = format!(
         "  <CustomNonbondedForce energy=\"{}\" bondCutoff=\"{bond_cutoff}\">\n",
-        esc(&energy.to_string())
+        esc(&source_energy)
     );
+    xml.push_str(&tables);
+    if !lookup.is_empty() {
+        xml.push_str(&format!(
+            "    <PerParticleParameter name=\"{type_index}\"/>\n"
+        ));
+    }
     xml.push_str(&globals(w, style, &c.spec, &used, out)?);
     for n in &per_particle {
         xml.push_str(&format!(
@@ -660,11 +727,6 @@ pub(super) fn pair(
             esc(n)
         ));
     }
-    let atoms: Vec<_> = ff
-        .get_types("atom")
-        .into_iter()
-        .filter(|t| t.params.get("type_").and_then(|v| v.as_text()) != Some("*"))
-        .collect();
     // Charges from the residue templates (a frame's) are not the types'.
     let all_charged = !matches!(out.charges, Charges::Residues { .. })
         && atoms.iter().all(|t| t.params.get("charge").is_some());
@@ -677,26 +739,28 @@ pub(super) fn pair(
             xml.push_str("    <UseAttributeFromResidue name=\"charge\"/>\n");
         }
     }
-    let mut sorted = atoms;
-    sorted.sort_by(|a, b| a.name.cmp(&b.name));
-    for t in sorted {
-        let row = types
-            .iter()
-            .find(|p| p.endpoints[0] == t.name)
-            .ok_or_else(|| {
-                refuse(
-                    style,
-                    format!(
-                        "atom type '{}' has no row, and a CustomNonbondedForce needs one for \
-                         every type",
-                        t.name
-                    ),
-                )
-            })?;
+    for (index, t) in atoms.into_iter().enumerate() {
         let mut attrs = format!("    <Atom type=\"{}\"", esc(&t.name));
-        for n in &per_particle {
-            let v = row_value(style, &c.spec, &row.name, &row.params, n)?;
-            attrs.push_str(&format!(" {}=\"{}\"", esc(n), w.fmt_f(v)));
+        if !lookup.is_empty() {
+            attrs.push_str(&format!(" {type_index}=\"{index}\""));
+        }
+        if !per_particle.is_empty() {
+            let row = types
+                .iter()
+                .find(|p| p.endpoints[0] == t.name && p.endpoints[1] == t.name)
+                .ok_or_else(|| {
+                    refuse(
+                        style,
+                        format!(
+                            "atom type '{}' has no self row for its per-particle parameters",
+                            t.name
+                        ),
+                    )
+                })?;
+            for n in &per_particle {
+                let v = row_value(style, &c.spec, &row.name, &row.params, n)?;
+                attrs.push_str(&format!(" {}=\"{}\"", esc(n), w.fmt_f(v)));
+            }
         }
         if charged && all_charged {
             attrs.push_str(&format!(

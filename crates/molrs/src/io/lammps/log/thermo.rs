@@ -128,9 +128,9 @@ impl ThermoStyle {
     }
 }
 
-/// The thermo table between a run's memory line and its `Loop time` line
-/// (`loop_idx`, negative when the run has none), marking its lines
-/// consumed.
+/// The thermo table after a run's memory line in `lines`, which end before
+/// its `Loop time` line, marking its lines consumed. `open`: the run has no
+/// such line, and its last block may not be written whole.
 ///
 /// # Errors
 ///
@@ -140,22 +140,19 @@ impl ThermoStyle {
 pub(super) fn parse_thermo(
     lines: &[&str],
     consumed: &mut [bool],
-    loop_idx: i64,
     style: ThermoStyle,
+    open: bool,
 ) -> Result<Option<LammpsThermo>, String> {
-    if loop_idx < 0 {
-        return Ok(None);
-    }
     let start = lines
         .iter()
         .position(|line| super::matcher::match_memory(line.trim()).is_some())
         .map_or(0, |idx| idx + 1);
-    let body: Vec<usize> = (start..loop_idx as usize)
+    let body: Vec<usize> = (start..lines.len())
         .filter(|&idx| !lines[idx].trim().is_empty())
         .collect();
     match style {
         ThermoStyle::Columns => columns(lines, consumed, &body),
-        ThermoStyle::Multi => multi(lines, consumed, &body),
+        ThermoStyle::Multi => multi(lines, consumed, &body, open),
     }
 }
 
@@ -228,6 +225,7 @@ fn multi(
     lines: &[&str],
     consumed: &mut [bool],
     body: &[usize],
+    open: bool,
 ) -> Result<Option<LammpsThermo>, String> {
     let mut columns: Option<Vec<String>> = None;
     let mut rows = Vec::new();
@@ -252,6 +250,14 @@ fn multi(
             }
             block.push(body[at]);
             at += 1;
+        }
+        let unfinished = open
+            && at == body.len()
+            && columns
+                .as_ref()
+                .is_none_or(|first| first.len() > names.len() && first.starts_with(&names));
+        if unfinished {
+            break;
         }
         match &columns {
             None => columns = Some(names),

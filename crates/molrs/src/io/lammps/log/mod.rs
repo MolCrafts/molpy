@@ -221,6 +221,12 @@ pub struct LammpsLog {
 /// (a block of `Name = value` triples per step, read into the same table:
 /// `Step`, `CPU`, then the quantities). Warnings and constraint statistics
 /// LAMMPS prints between the rows are no rows; the table goes on after them.
+///
+/// A run without a `Loop time` line (it is still going, or was killed) has
+/// the rows LAMMPS wrote whole: a last line without its newline, or a last
+/// `multi` block shorter than the run's first (or the only one, which nothing
+/// shows to be whole), is left out.
+///
 /// The result's [`path`](LammpsLog::path) is the file read, and empty for
 /// bytes.
 ///
@@ -276,7 +282,8 @@ fn parse_log(
                 .rev()
                 .find_map(|line| match_units(line))
                 .map(str::to_owned);
-            parse_run(index, &lines[start..end], start, thermo_style, units)
+            let cut = end == lines.len() && !text.ends_with('\n');
+            parse_run(index, &lines[start..end], start, thermo_style, units, cut)
                 .map_err(|e| format!("run {index}: {e}"))
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -340,18 +347,29 @@ fn find_run_ranges(lines: &[&str]) -> Vec<(usize, usize)> {
     ranges
 }
 
+/// `cut`: the run's last line has no newline, so LAMMPS may still be writing
+/// it.
 fn parse_run(
     index: usize,
     lines: &[&str],
     line_offset: usize,
     style: ThermoStyle,
     units: Option<String>,
+    cut: bool,
 ) -> Result<LammpsRun, String> {
     let mut consumed = vec![false; lines.len()];
 
     let memory = parse_memory(lines, &mut consumed);
     let loop_idx = first_index(lines, |line| match_loop_time(line.trim()).is_some());
-    let thermo = parse_thermo(lines, &mut consumed, loop_idx, style)?;
+    // A run that is still going, or was killed, has no loop summary: its
+    // table ends with the last whole line.
+    let open = loop_idx < 0;
+    let thermo_end = if open {
+        lines.len() - usize::from(cut)
+    } else {
+        loop_idx as usize
+    };
+    let thermo = parse_thermo(&lines[..thermo_end], &mut consumed, style, open)?;
     let loop_time = parse_loop_time(lines, &mut consumed);
     let minimization = parse_minimization(lines, &mut consumed);
     let performance = parse_performance(lines, &mut consumed);

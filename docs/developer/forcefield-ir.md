@@ -280,7 +280,9 @@ element and index, a caller that builds frame rows from an OpenMM-read field
 decides the same way.
 
 The OpenMM reader re-orders each improper row so the kernel prices
-φ(c2, c3, c1, c4), the dihedral OpenMM prices. The OpenMM writer refuses
+φ(c2, c3, c1, c4), the dihedral OpenMM prices. `OpenmmXmlWriter.write_system`
+writes a frame's `improper periodic` rows in their own order, wherever the
+centre is ([OpenMM XML](#openmm-xml)). The OpenMM writer refuses
 `cvff` (OpenMM cannot price a dihedral that starts at the centre).
 
 ## 1-4 interactions
@@ -759,7 +761,12 @@ Rows key on `class{n}` or `type{n}` as written; OpenMM's wildcard (an empty
 attribute) is `""`, and a row naming neither, which OpenMM ignores, is
 refused. Every Coulomb style states OpenMM's constant (`ONE_4PI_EPS0` =
 332.06371329919216 kcal·Å/(mol·e²), 9.9·10⁻⁹ above LAMMPS `real`'s
-`qqr2e`); the writers do not carry it (each engine fixes its own). OpenMM's
+`qqr2e`). A Coulomb style that states another constant (AMBER's, LAMMPS's)
+keeps it: the XML carries the charges as they are and a `<Script>`
+(`coulomb_prefactor`) that scales the charges of the `NonbondedForce` by
+√(C/C_OpenMM) and its exceptions' products by C/C_OpenMM when `createSystem`
+builds the System. The reader reads that script, and only that one, as the
+style's `coulomb`. OpenMM's
 cutoffs and switching are `createSystem` arguments, so no style read from a
 file has a `cutoff` (or `inner`): `lj/cut` and `coul/cut` then price every
 pair untruncated, as `NoCutoff` does ([Cutoffs](#pair-styles)), and the
@@ -791,7 +798,8 @@ that script, and only that one, as `mixing geometric`. Such an XML is for
 OpenMM's `app.ForceField`: a tool that applies `combining_rule` itself
 (foyer) is given the source file.
 
-**Refused**, by name: `<Script>` (but the writer's geometric-mixing one) /
+**Refused**, by name: `<Script>` (but the writer's geometric-mixing and
+Coulomb-prefactor ones) /
 `<InitializationScript>`, every
 `Custom*Force` other than the harmonic improper, a `<Proper>` under it,
 an RB `<Improper>`, `ordering="smirnoff"`, a multi-term periodic improper,
@@ -803,7 +811,8 @@ expression is written as its category's `Custom*Force` ([Engine
 codecs](#engine-codecs)). The writer refuses what OpenMM's tags cannot
 hold: a style outside the table without an expression (`dihedral
 mmff_torsion`, …),
-`dihedral charmm` `w ≠ 0`, `special_bonds` other than `[0, 0, s]`,
+`dihedral charmm` `w ≠ 0`, `special_bonds` other than `[0, 0, s]` beside a
+Lennard-Jones or Coulomb tag,
 `sixthpower` mixing or `geometric` with cross rows, a cross row with its own
 1-4 parameters, `lj/charmm` under `one_four = "regular"` with 1-4 parameters
 of its own at a non-zero weight (OpenMM would use them), a Coulomb style
@@ -826,9 +835,7 @@ without type charges, so `<UseAttributeFromResidue name="charge"/>`), and
 its rows must be what the generators find: a `dihedral` row on four atoms
 that are no bonded chain (OPLS-AA's impropers as GROMACS funct 1) is the
 same function as `improper periodic` over the same atoms and goes to OpenMM
-as one; an `improper periodic` row's two outer atoms must be in the order
-OpenMM's AMBER rule puts them (by element, then index). The equivalence
-check ([Cross-engine equivalence](#cross-format-equivalence)) builds the
+as one. The equivalence check ([Cross-engine equivalence](#cross-format-equivalence)) builds the
 templates from the frame and holds OpenMM's energies to the core's.
 
 `OpenmmXmlWriter().write_system(sink, ff, frame)` (Rust
@@ -844,7 +851,13 @@ charge>`, a `<Bond>` per bond inside the residue and an `<ExternalBond>` per
 bond leaving it. Charges are the frame's `charge` column, under
 `<UseAttributeFromResidue name="charge"/>` (without the column, the types'
 own charges, which every type must then carry), and every atom type the
-frame uses gets an `element`, which OpenMM matches residues by. So
+frame uses gets an `element`, which OpenMM matches residues by. A frame
+with a typed `impropers` block has its `improper periodic` rows written, in
+the place of the force field's, each priced over its atoms in the row's order:
+as typed rows under `ordering="amber"` (centre third) or `"charmm"` (centre
+first) when every atom has a type of its own, else, since OpenMM would order
+like outer atoms itself, as a `<Script>` that adds each torsion on the frame's
+atoms and refuses another topology. So
 `ForceField(xml).createSystem(PDBFile(pdb).topology)` builds the System
 directly. Refused, by name: a type the force field lacks, one type on two
 elements, two atoms of one residue with the same name, no charges anywhere.
@@ -1282,7 +1295,7 @@ expression printer:
 | dihedral (`phi`) | `CustomTorsionForce` `<Proper>` | `phi` → `theta` |
 | improper (`phi`, `chi`) | `CustomTorsionForce ordering="charmm"` `<Improper>`, the row's order (its centre first) | `phi` → `theta`, `chi` → `abs(theta)` |
 | compound (a run-time category, or points in the expression) | `CustomCompoundBondForce`, built by a `<Script>` over OpenMM's bonds, angles or propers whose types match a row either way round | `distance(…)` → `10*distance(…)`; `r`, `theta`, `phi` as their functions of the points |
-| pair | `CustomNonbondedForce` `bondCutoff` from `special_bonds` (`[0,0,0]` → 3, `[0,0,1]` → 2, …) | `r` → `10*r`; a bare parameter → its mixing rule of `x1`, `x2`; `q1`, `q2` → per-particle `charge1`, `charge2` |
+| pair | `CustomNonbondedForce` `bondCutoff` from `special_bonds` (`[0,0,0]` → 3, `[0,0,1]` → 2, …; other weights → 3 and a `<Script>`) | `r` → `10*r`; a bare parameter → its mixing rule of `x1`, `x2`, or with cross rows a `Discrete2D` table over the atom types; `q1`, `q2` → per-particle `charge1`, `charge2` |
 
 OpenMM's ForceField XML has no compound tag (an unknown tag is ignored, its
 energy lost), so the compound force is a `<Script>` OpenMM's
@@ -1290,9 +1303,16 @@ energy lost), so the compound force is a `<Script>` OpenMM's
 parameter, a wildcard where OpenMM would re-order an improper or a
 compound row, a compound category that is no chain of 2 to 4 atoms, two
 custom forces stating one global parameter at different values, and for a
-pair a cross row, a parameter that does not mix (`buck`, `morse`), an atom
-type without a row, and 1-4 weights a `bondCutoff` cannot state. Reading a
+pair a value neither a cross row nor a mixing rule gives (`buck` and `morse`
+do not mix) and an atom type without a row. Reading a
 `Custom*Force` is refused, but for the two harmonic-improper forms.
+
+A `bondCutoff` excludes whole shells of bonded neighbours. For
+`special_bonds` weights it cannot state (½ for 1-4 pairs, say), the
+`CustomNonbondedForce` excludes all three shells and a `<Script>` prices each
+1-2, 1-3 and 1-4 pair of non-zero weight in a `CustomCompoundBondForce`: the
+same expression and parameters times the weight, under the same cutoff and
+periodicity.
 
 ### GROMACS, AMBER
 
@@ -1383,9 +1403,9 @@ failure prints the table to put between the markers).
 | `pair coul/cut` | ✓ | ✓ | ✓ [22] | untested | untested | ✓ | ✓ [23] | ✓ | ✓ |
 | `pair coul/charmm` | ✓ | ✓ | untested | untested | untested | untested | untested | untested | ✓ |
 | `pair coul/long/pme` | ✓ | ✓ [24] | ✓ [25] | — | ✓ [26] | — | ✓ [27] | — | ✓ |
-| `pair lj/class2` | ✓ | ✓ [28] | ✓ [28] | — | refused [29] | — | refused [4] | — | ✓ |
-| `pair buck` | ✓ | ✓ | ✓ | — | refused [30] | — | refused [4] | — | ✓ |
-| `pair morse` | ✓ | ✓ | ✓ | — | refused [30] | — | refused [4] | — | ✓ |
+| `pair lj/class2` | ✓ | ✓ [28] | ✓ [28] | — | ✓ [29] | — | refused [4] | — | ✓ |
+| `pair buck` | ✓ | ✓ | ✓ | — | ✓ [30] | — | refused [4] | — | ✓ |
+| `pair morse` | ✓ | ✓ | ✓ | — | ✓ [30] | — | refused [4] | — | ✓ |
 | `pair thole` | ✓ | refused [31] | refused [31] | — | refused [31] | — | refused [31] | — | ✓ |
 | `pair coul/tt` | ✓ | refused [31] | refused [31] | — | refused [31] | — | refused [31] | — | ✓ |
 | `pair mmff_vdw` | ✓ | — | refused [5] | — | refused [5] | — | refused [5] | — | ✓ |
@@ -1399,12 +1419,12 @@ failure prints the table to put between the markers).
 | `cross rows (NBFIX)` | ✓ | ✓ | ✓ | untested | ✓ [38] | ✓ | ✓ | ✓ | ✓ |
 | `lj/cut shift` | ✓ | ✓ | ✓ | — | refused [39] | — | refused [40] | — | ✓ |
 | `lj/cut n, m (Mie)` | ✓ | refused [41] | refused [42] | — | refused [43] | — | refused [44] | — | ✓ |
-| `Coulomb constant` | ✓ | ✓ | — | untested | — | untested | — | ✓ | ✓ |
+| `Coulomb constant` | ✓ | ✓ | — | ✓ [45] | ✓ [45] | untested | — | ✓ | ✓ |
 | `cutoff, inner (switch)` | ✓ | ✓ | ✓ | — | — | — | — | — | ✓ |
-| `units presets (real, metal, lj)` | ✓ | ✓ | ✓ | — | refused [45] | — | refused [45] | — | ✓ |
-| `run-time style with a positional LAMMPS form` | untested | ✓ | ✓ | refused [46] | ✓ | — | refused [47] | — | ✓ |
-| `expression style without a LAMMPS form` | untested | refused [48] | refused [49] | refused [46] | ✓ | — | refused [47] | — | ✓ |
-| `run-time compound category (Urey-Bradley)` | untested | — | refused [50] | — | untested | — | refused [47] | — | ✓ |
+| `units presets (real, metal, lj)` | ✓ | ✓ | ✓ | — | refused [46] | — | refused [46] | — | ✓ |
+| `run-time style with a positional LAMMPS form` | untested | ✓ | ✓ | refused [47] | ✓ | — | refused [48] | — | ✓ |
+| `expression style without a LAMMPS form` | untested | refused [49] | refused [50] | refused [47] | ✓ | — | refused [48] | — | ✓ |
+| `run-time compound category (Urey-Bradley)` | untested | — | refused [51] | — | untested | — | refused [48] | — | ✓ |
 
 1. OpenMM has a Morse bond only as a CustomBondForce, which the reader refuses
 2. through the class2 codec, including named cross terms in source units
@@ -1424,7 +1444,7 @@ failure prints the table to put between the markers).
 16. chi0 ∈ {0°, 180°}; another refused
 17. the CustomTorsionForce of its expression with ordering="charmm", which prices the row's dihedral, its centre first
 18. as cvff, at a phase of 0° or 180°; another refused
-19. OpenMM orders the two outer atoms it finds first by element and index (its AMBER rule); a system whose stored order differs prices another dihedral
+19. a system's rows are priced in their own order (write_system); in a force field written alone, OpenMM orders the two outer atoms it finds first by element and index (its AMBER rule)
 20. odd N refused; OpenMM takes its node slopes from periodic splines (≤ 10⁻⁷ kcal/mol off the IR's)
 21. as OpenMM read: its interpolation ≤ 10⁻⁷ kcal/mol off the IR's
 22. delta = 0 and dielectric = 1; the Coulomb constant is LAMMPS's own
@@ -1434,8 +1454,8 @@ failure prints the table to put between the markers).
 26. the charges; PME / Ewald is a createSystem argument; stated Ewald parameters refused
 27. the charges; coulombtype = PME is an .mdp setting; stated Ewald parameters refused
 28. through its codec, mixing sixthpower as LAMMPS's always does; not run by LAMMPS: the installed lmp has no CLASS2 package
-29. its kernel prices a row per pair (cross rows), which a CustomNonbondedForce has not
-30. its parameters do not mix, so a pair's are a cross row's, which a CustomNonbondedForce has not
+29. the CustomNonbondedForce of its expression, cross rows as type-pair tables
+30. the CustomNonbondedForce of its expression, its rows as type-pair tables; it does not mix, so a pair without a row is refused
 31. polarizable (Drude) screening, outside the Class-I IR
 32. [0, 0, s]; another refused
 33. LAMMPS has no per-pair 1-4 parameters
@@ -1450,12 +1470,13 @@ failure prints the table to put between the markers).
 42. pair_style mie/cut is not written
 43. OpenMM's Lennard-Jones is 12-6
 44. GROMACS's Lennard-Jones is 12-6
-45. the conversions are from real
-46. reading a Custom*Force is refused, but for the two harmonic impropers
-47. not a built-in style (NoEngineForm)
-48. no registered style reads its name (the installed LAMMPS has no LEPTON package)
-49. no LAMMPS form: an expression needs LAMMPS's LEPTON package (NoEngineForm)
-50. no `*_style` command (NoEngineForm)
+45. a constant other than OpenMM's ONE_4PI_EPS0 is held by the writer's <Script>, which scales the charges of the System
+46. the conversions are from real
+47. reading a Custom*Force is refused, but for the two harmonic impropers
+48. not a built-in style (NoEngineForm)
+49. no registered style reads its name (the installed LAMMPS has no LEPTON package)
+50. no LAMMPS form: an expression needs LAMMPS's LEPTON package (NoEngineForm)
+51. no `*_style` command (NoEngineForm)
 <!-- completeness:end -->
 
 The styles outside the Class-I IR (Thole, Tang–Toennies) and the core's own
