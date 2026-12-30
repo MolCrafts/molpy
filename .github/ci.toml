@@ -41,7 +41,7 @@ run = "scripts/check.sh capi"
 [check.wasm]
 stage = "master"
 node = "24"
-setup = "scripts/ci/setup-wasm.sh"
+wasm = true
 run = "scripts/check.sh wasm"
 
 [check.wheel]
