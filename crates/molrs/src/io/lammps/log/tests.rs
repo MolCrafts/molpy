@@ -393,6 +393,54 @@ fn a_multi_style_table_is_one_row_per_block() {
     assert!(log.runs[0].thermo.is_none());
 }
 
+/// A run still going has no `Loop time` line; its whole rows are read, a row
+/// LAMMPS is in the middle of writing is not.
+#[test]
+fn an_open_run_has_the_rows_written_whole() {
+    let memory = "Per MPI rank memory allocation (min/avg/max) = 1 | 1 | 1 Mbytes\n";
+    let rows = |text: &str| {
+        let log = read_lammps_log(text.as_bytes(), "default").unwrap();
+        assert!(log.runs[0].loop_time.is_none());
+        log.runs[0].thermo.as_ref().map(|t| t.rows.clone())
+    };
+    let cut = format!("{memory}Step Density TotEng\n0 0.8 -3.0\n10 0.9 -4");
+    assert_eq!(rows(&cut), Some(vec![vec![0.0, 0.8, -3.0]]));
+    assert_eq!(
+        rows(&format!("{cut}.25\n")),
+        Some(vec![vec![0.0, 0.8, -3.0], vec![10.0, 0.9, -4.25]])
+    );
+    // Cut in the header, and in the memory line itself.
+    assert_eq!(rows(&format!("{memory}Step Den")), None);
+    assert_eq!(rows(memory.trim_end()), None);
+}
+
+/// The last block of an open `multi` run is read when it is as long as the
+/// first; a lone one, which nothing shows to be whole, is not.
+#[test]
+fn an_open_multi_run_has_the_blocks_written_whole() {
+    let memory = "Per MPI rank memory allocation (min/avg/max) = 1 | 1 | 1 Mbytes\n";
+    let block = |step: u32| {
+        format!(
+            "------------ Step {step} ----- CPU = 0.5 (sec) -------------\n\
+             TotEng = -3.5 KinEng = 1.5 Temp = 300.0\nPotEng = -5.0 E_bond = 0.0 E_angle = 0.25\n"
+        )
+    };
+    let steps = |text: String| {
+        let log = read_lammps_log(text.as_bytes(), "multi").unwrap();
+        log.runs[0]
+            .thermo
+            .as_ref()
+            .map_or(vec![], |t| t.rows.iter().map(|row| row[0]).collect())
+    };
+    let (first, second) = (block(0), block(10));
+    assert_eq!(steps(format!("{memory}{first}{second}")), [0.0, 10.0]);
+    let line = second.rfind("PotEng").unwrap();
+    for at in [line, second.len() - 1] {
+        assert_eq!(steps(format!("{memory}{first}{}", &second[..at])), [0.0]);
+    }
+    assert_eq!(steps(format!("{memory}{first}")), [0.0; 0]);
+}
+
 #[test]
 fn a_multi_block_naming_other_quantities_is_refused() {
     let text = one_run(

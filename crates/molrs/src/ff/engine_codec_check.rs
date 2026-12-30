@@ -1026,10 +1026,10 @@ mod codecs {
         }
     }
 
-    /// OpenMM's refusals: a compound category it generates no tuples for, a
-    /// pair cross row, a 1-4 weight a bondCutoff cannot state.
+    /// A weight a bondCutoff cannot state: all three bonded shells are
+    /// excluded, and a script prices them at their weights.
     #[test]
-    fn openmm_custom_forces_refuse_by_name() {
+    fn openmm_custom_nonbonded_restores_fractionally_scaled_pairs() {
         let reg = registry();
         let mut case = cases(&reg)
             .into_iter()
@@ -1039,8 +1039,28 @@ mod codecs {
             lj: [0.0, 0.0, 0.5],
             coul: [0.0, 0.0, 0.5],
         });
-        let err = OpenmmXmlWriter::new().written(&case.ff).unwrap_err();
-        assert!(err.contains("bondCutoff"), "{err}");
+        let xml = OpenmmXmlWriter::new().written(&case.ff).unwrap();
+        assert!(xml.contains(r#"bondCutoff="3""#), "{xml}");
+        assert!(
+            xml.lines()
+                .any(|line| line.starts_with("_install_special_pairs(sys, data,")
+                    && line.contains("[0.0, 0.0, 0.5]")),
+            "{xml}"
+        );
+        // Whole shells need no script.
+        case.ff.set_special_bonds(SpecialBonds {
+            lj: [0.0, 0.0, 1.0],
+            coul: [0.0, 0.0, 1.0],
+        });
+        let xml = OpenmmXmlWriter::new().written(&case.ff).unwrap();
+        assert!(xml.contains(r#"bondCutoff="2""#), "{xml}");
+        assert!(!xml.contains("_install_special_pairs"), "{xml}");
+    }
+
+    /// OpenMM's refusal of a compound category it generates no tuples for.
+    #[test]
+    fn openmm_refuses_a_compound_category_without_topology_tuples() {
+        let reg = registry();
         let mut r = (*reg).clone();
         r.register_category(CategorySpec::custom(
             "quint",

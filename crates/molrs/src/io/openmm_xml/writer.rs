@@ -4,6 +4,7 @@ use crate::io::Sink;
 use std::collections::{BTreeSet, HashMap};
 
 mod custom;
+mod impropers;
 mod residues;
 
 use crate::core::unit_factors::{KCAL_ANGSTROM2_TO_KJ_NM2, KCAL_TO_KJ, NM_TO_ANGSTROM};
@@ -43,7 +44,7 @@ use crate::io::writer::{ForceFieldWriteError, ForceFieldWriter, put_text};
 /// | `angle charmm` | the angle row above plus `<AmoebaUreyBradleyForce><UreyBradley k d>`, `k = k_ub` × 418.4 (OpenMM doubles it into a bond), `d = r_ub` ÷ 10 |
 /// | `dihedral periodic`, `charmm` (`w = 0`), `harmonic` (`k[1 + d cos nφ]`: phase 0° / 180°), `class2` (`k[1 − cos(nφ − φₙ)]`: phase φₙ + 180°) | `<PeriodicTorsionForce><Proper>`, one term per term, `k` × 4.184 |
 /// | `dihedral multi/harmonic`, `nharmonic` (N ≤ 6), `opls` | `<RBTorsionForce><Proper c0..c5>`, `Cₙ = (−1)ⁿ Aₙ₊₁` × 4.184 (OPLS through its series), constant included |
-/// | `improper periodic` | `<PeriodicTorsionForce><Improper>`, stored `(i, j, k, l)` (centre `k`) written `class1 = k, class2 = i, class3 = j, class4 = l`: OpenMM prices `(c2, c3, c1, c4)` |
+/// | `improper periodic` | `<PeriodicTorsionForce><Improper>`, stored `(i, j, k, l)` (centre `k`) written `class1 = k, class2 = i, class3 = j, class4 = l`: OpenMM prices `(c2, c3, c1, c4)`. [`write_system`](Self::write_system) writes a frame's own impropers instead, each in the order of its row |
 /// | `improper harmonic` | `<CustomTorsionForce energy="k*(theta-theta0)^2">` (every `chi0 = 0`, CHARMM's form) or `"k*(abs(theta)-theta0)^2"`, `<Improper>` in the stored order (`charmm` ordering prices it as written), `k` × 4.184 |
 /// | `cmap charmm` | `<CMAPTorsionForce>`, OpenMM `(i, j)` = molrs `[(i + N/2) mod N][(j + N/2) mod N]` × 4.184; identical grids share one `<Map>` |
 /// | `pair lj/cut` (no cross rows) + a Coulomb style | `<NonbondedForce>`; `geometric` mixing adds foyer's `combining_rule` on the root and the `<Script>` that makes OpenMM's `createSystem` mix geometrically (`geometric_mixing`: OpenMM ignores the attribute) |
@@ -51,8 +52,9 @@ use crate::io::writer::{ForceFieldWriteError, ForceFieldWriter, put_text};
 ///
 /// `special_bonds` `[0, 0, s]` is `coulomb14scale` / `lj14scale`; charges are
 /// the atom types' `charge` (none at all: `<UseAttributeFromResidue
-/// name="charge"/>`). The Coulomb constant is OpenMM's own, as LAMMPS's is
-/// LAMMPS's, and is not written. Placeholder atom types (`type_ = "*"`, the
+/// name="charge"/>`). An explicitly stated Coulomb constant different from
+/// OpenMM's own is preserved by scaling charges and exception products when
+/// OpenMM builds its native force. Placeholder atom types (`type_ = "*"`, the
 /// reader's class stand-ins) are not written; the reader makes them again.
 /// A type without a `class` (a prmtop's, a LAMMPS file's) is written as its
 /// own class, which OpenMM requires of every `<Type>`. An endpoint is written
@@ -84,7 +86,8 @@ use crate::io::writer::{ForceFieldWriteError, ForceFieldWriter, put_text};
 /// - a `dihedral charmm` type with `w ≠ 0` (OpenMM has no per-dihedral 1-4
 ///   weight), an `nharmonic` past N = 6, a harmonic improper with a wildcard
 ///   endpoint (OpenMM then re-orders it), a CMAP of odd size;
-/// - `special_bonds` other than `[0, 0, s]`; a `lj/cut` `mixing` of
+/// - `special_bonds` other than `[0, 0, s]` beside a `lj/*` or `coul/*` style
+///   of the table (an expression pair style takes any); a `lj/cut` `mixing` of
 ///   `sixthpower`, or `geometric` with cross rows; a `lj/charmm` mixing other
 ///   than `arithmetic`; a cross row with 1-4 parameters of its own (OpenMM
 ///   prices an NBFIX 1-4 pair with the NBFIX row); a `lj/charmm` with
@@ -310,8 +313,16 @@ impl OpenmmXmlWriter {
         reg: &Registry,
         ends: &Endpoints,
         out: &mut Out,
+        // The frame's own rows are written in the place of the style's.
+        bound_periodic_impropers: bool,
     ) -> Result<(), ForceFieldWriteError> {
         for style in ff.styles() {
+            if bound_periodic_impropers
+                && style.category() == "improper"
+                && style.name() == "periodic"
+            {
+                continue;
+            }
             let native = match (style.category(), style.name()) {
                 ("bond", name) => name == "harmonic",
                 ("angle", name) => matches!(name, "harmonic" | "charmm"),
@@ -711,6 +722,19 @@ impl OpenmmXmlWriter {
                     {
                         return Err(refuse(style, "a buffered Coulomb (delta ≠ 0)"));
                     }
+                    if let Some(value) = p.get("coulomb").and_then(|v| v.as_num()) {
+                        if !value.is_finite() || value < 0.0 {
+                            return Err(refuse(
+                                style,
+                                "its Coulomb prefactor must be finite and nonnegative",
+                            ));
+                        }
+                        if value != crate::core::constants::openmm_coulomb_real() {
+                            sections
+                                .scripts
+                                .push(super::coulomb_prefactor::script(value));
+                        }
+                    }
                     coul_style = Some(style);
                 }
                 _ => custom_xml.push_str(&custom::pair(self, reg, ff, style, sections)?),
@@ -1002,6 +1026,12 @@ impl OpenmmXmlWriter {
     ///   `[ atoms ]` holds the frame's charges: the types' own charges are
     ///   then not written. With no `charge` column, the types' charges are
     ///   written, and every type must carry one.
+    /// - **Periodic impropers** of a frame with a typed `impropers` block are
+    ///   written from its rows, not from the force field's: each is priced
+    ///   over its atoms in the row's order, wherever the centre is. Where
+    ///   OpenMM would choose the order of two outer atoms itself, a
+    ///   `<Script>` adds the torsions atom by atom, and `createSystem` then
+    ///   takes the frame's topology only.
     /// - **Elements**: OpenMM matches a residue to a template by element, so
     ///   every atom type the frame uses is written with an `element`: its
     ///   own, else the frame's `element` of its atoms.
@@ -1010,6 +1040,7 @@ impl OpenmmXmlWriter {
     ///
     /// Every error of [`write`](ForceFieldWriter::write), and: a
     /// frame without an `atoms` block, a string `type` or `element` column;
+    /// an `impropers` row of a type the force field does not define;
     /// an atom type the force field does not define; atoms of one type with
     /// different elements, or an element other than the type's own; a
     /// `bonds` row naming an atom past the frame; two atoms of one residue
@@ -1058,7 +1089,13 @@ impl OpenmmXmlWriter {
         };
         let (nonbonded, combining_rule) = ff.registry().with(|reg| {
             refuse_undeclared_params(ff, reg)?;
-            self.bonded(ff, reg, &ends, &mut sections)?;
+            self.bonded(
+                ff,
+                reg,
+                &ends,
+                &mut sections,
+                system.is_some_and(|t| t.impropers.is_some()),
+            )?;
             self.nonbonded(ff, reg, &mut sections)
         })?;
         if combining_rule == Some("geometric") {
@@ -1129,6 +1166,17 @@ impl OpenmmXmlWriter {
         section("HarmonicAngleForce", "", &sections.angles);
         section("AmoebaUreyBradleyForce", "", &sections.urey_bradley);
         section("PeriodicTorsionForce", "", &sections.periodic);
+        if let Some(bound) = system.and_then(|s| s.impropers.as_ref()) {
+            section("PeriodicTorsionForce", " ordering=\"amber\"", &bound.amber);
+            section(
+                "PeriodicTorsionForce",
+                " ordering=\"charmm\"",
+                &bound.charmm,
+            );
+            if let Some(script) = &bound.script {
+                sections.scripts.push(script.clone());
+            }
+        }
         section("RBTorsionForce", "", &sections.rb);
         if !sections.custom.is_empty() {
             let energy = if sections.custom.iter().all(|(chi0, _)| *chi0 == 0.0) {
@@ -1431,6 +1479,38 @@ mod tests {
                 "{err}"
             );
         }
+    }
+
+    #[test]
+    fn stated_coulomb_prefactor_survives_xml_with_the_physical_charges() {
+        let fixture = r#"<ForceField><AtomTypes>
+            <Type name="N" class="N" element="N" mass="14.01"/>
+            </AtomTypes><NonbondedForce coulomb14scale="0.8333333333333334" lj14scale="0.5">
+            <Atom type="N" charge="-0.43" sigma="0.32" epsilon="0.70"/>
+            </NonbondedForce></ForceField>"#;
+        let mut ff = OpenmmXmlReader::new().read(fixture.as_bytes()).unwrap();
+        let original = write(&ff);
+        assert!(!original.contains("_molpy_coulomb_real"));
+        let amber = 18.2223_f64.powi(2);
+        ff.get_style_mut("pair", "coul/cut")
+            .unwrap()
+            .set_param("coulomb", amber);
+        let xml = write(&ff);
+        let read = OpenmmXmlReader::new().read(xml.as_bytes()).unwrap();
+        let coul = read.get_style("pair", "coul/cut").unwrap();
+        assert_eq!(coul.params().get("coulomb").unwrap().as_num(), Some(amber));
+        let charges = |text: &str| {
+            roxmltree::Document::parse(text)
+                .unwrap()
+                .descendants()
+                .filter_map(|n| n.attribute("charge").map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        assert!(!charges(&original).is_empty());
+        assert_eq!(charges(&xml), charges(&original));
+        let changed = xml.replace("import openmm\n", "import sys\n");
+        assert_ne!(changed, xml);
+        assert!(OpenmmXmlReader::new().read(changed.as_bytes()).is_err());
     }
 
     /// The `c0..c5` attributes of the only `<Proper>` under `<RBTorsionForce>`.
@@ -1787,6 +1867,96 @@ mod tests {
         );
     }
 
+    /// An expression pair style with a cross row: each pair value is a table
+    /// over the two atoms' types, a stated cross row's value where there is
+    /// one and the mixed value elsewhere; one that does not mix and has no
+    /// cross row is refused.
+    #[test]
+    fn an_expression_pair_cross_row_is_a_table_over_the_types() {
+        let mut ff = ForceField::new("cross");
+        ff.set_special_bonds(crate::ff::ir::SpecialBonds::EXCLUDE_12_13);
+        let atoms = ff.def_style("atom", "full", Params::new()).unwrap();
+        for name in ["A", "B", "C"] {
+            atoms
+                .def_type(name, &[], Params::from_iter([("mass", 1.0)]))
+                .unwrap();
+        }
+        let mut style = Params::from_iter([("cutoff", 9.0)]);
+        style.set("mixing", "arithmetic");
+        let row = |s: f64, e: f64| Params::from_iter([("sigma", s), ("epsilon", e)]);
+        ff.def_style("pair", "lj/class2", style)
+            .unwrap()
+            .def_type("A", &["A"], row(3.0, 1.0))
+            .unwrap()
+            .def_type("B", &["B"], row(2.0, 4.0))
+            .unwrap()
+            .def_type("C", &["C"], row(4.0, 9.0))
+            .unwrap()
+            .def_type("A-B", &["A", "B"], row(5.0, 0.5))
+            .unwrap();
+        let xml = write(&ff);
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let tables: Vec<Vec<f64>> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("Function"))
+            .map(|n| {
+                assert_eq!(n.attribute("type"), Some("Discrete2D"));
+                assert_eq!(
+                    (n.attribute("xsize"), n.attribute("ysize")),
+                    (Some("3"), Some("3"))
+                );
+                let values = n.text().unwrap().split_whitespace();
+                values.map(|v| v.parse().unwrap()).collect()
+            })
+            .collect();
+        let sigma = vec![3.0, 5.0, 3.5, 5.0, 2.0, 3.0, 3.5, 3.0, 4.0];
+        let epsilon = vec![1.0, 0.5, 3.0, 0.5, 4.0, 6.0, 3.0, 6.0, 9.0];
+        assert_eq!(tables.len(), 2, "{xml}");
+        assert!(
+            tables.contains(&sigma) && tables.contains(&epsilon),
+            "{xml}"
+        );
+        let indices: Vec<_> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("Atom"))
+            .map(|n| {
+                (
+                    n.attribute("type").unwrap(),
+                    n.attribute("mpPair0Type").unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(indices, [("A", "0"), ("B", "1"), ("C", "2")]);
+
+        // `buck` does not mix: the pair A-C has no row.
+        let row = Params::from_iter([("a", 1.0), ("rho", 1.0), ("c", 1.0)]);
+        let mut buck = ForceField::new("buck");
+        buck.set_special_bonds(crate::ff::ir::SpecialBonds::EXCLUDE_12_13);
+        let atoms = buck.def_style("atom", "full", Params::new()).unwrap();
+        for name in ["A", "B", "C"] {
+            atoms
+                .def_type(name, &[], Params::from_iter([("mass", 1.0)]))
+                .unwrap();
+        }
+        let style = buck.def_style("pair", "buck", Params::new()).unwrap();
+        for (name, ends) in [
+            ("A", ["A", "A"]),
+            ("B", ["B", "B"]),
+            ("C", ["C", "C"]),
+            ("A-B", ["A", "B"]),
+            ("B-C", ["B", "C"]),
+        ] {
+            style.def_type(name, &ends, row.clone()).unwrap();
+        }
+        let err = OpenmmXmlWriter::new().written(&buck).unwrap_err();
+        assert!(err.contains("{C, A}") || err.contains("{A, C}"), "{err}");
+        buck.get_style_mut("pair", "buck")
+            .unwrap()
+            .def_type("A-C", &["A", "C"], row)
+            .unwrap();
+        assert_eq!(write(&buck).matches("type=\"Discrete2D\"").count(), 3);
+    }
+
     /// `lj/charmm` under LAMMPS's semantics (`one_four` regular) with its own
     /// 1-4 parameters at a non-zero 1-4 weight: OpenMM would price the 1-4
     /// pairs with them, so it is refused.
@@ -1927,6 +2097,18 @@ mod tests {
                 .written(&ff)
                 .unwrap_err()
                 .contains("shift")
+        );
+    }
+
+    #[test]
+    fn a_polarization_style_is_refused_by_name() {
+        let mut ff = small_ff();
+        ff.def_style("polarization", "thole", Params::new())
+            .unwrap();
+        let err = OpenmmXmlWriter::new().written(&ff).unwrap_err();
+        assert!(
+            err.contains("polarization") && err.contains("thole"),
+            "{err}"
         );
     }
 }

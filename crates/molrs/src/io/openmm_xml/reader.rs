@@ -13,7 +13,7 @@ use crate::ff::ir::torsion::rb_polynomial;
 use crate::ff::ir::{ONE_FOUR, ONE_FOUR_EPSILON14, has_own_one_four};
 use crate::ff::ir::{Params, SpecialBonds};
 use crate::ff::typifier::OplsAaTypifier;
-use crate::io::openmm_xml::geometric_mixing;
+use crate::io::openmm_xml::{coulomb_prefactor, geometric_mixing};
 use crate::io::reader::ForceFieldReader;
 use crate::io::xml_attribute::{attr_str, forcefield_name, forcefield_root};
 use crate::io::{Source, invalid_data};
@@ -104,8 +104,9 @@ pub(crate) const HARMONIC_IMPROPER_ABS: &str = "k*(abs(theta)-theta0)^2";
 /// # Refused
 ///
 /// `<Script>` / `<InitializationScript>` (code) — but the writer's own
-/// geometric-mixing script (`geometric_mixing`),
-/// which is read as `combining_rule="geometric"` —, every `Custom*Force` other
+/// geometric-mixing script (`geometric_mixing`), which is read as
+/// `combining_rule="geometric"`, and its Coulomb-prefactor script
+/// (`coulomb_prefactor`), read as the `coulomb` it holds —, every `Custom*Force` other
 /// than the harmonic improper above, `<Proper>` rows of a
 /// `<CustomTorsionForce>`, `<Improper>` rows of a `<RBTorsionForce>`,
 /// `ordering="smirnoff"`, a multi-term periodic improper, an odd CMAP size, a
@@ -165,6 +166,13 @@ fn parse(text: &str) -> Result<ForceField, String> {
     // Every OpenMM quantity is converted to kcal/mol and Å as it is read.
     ff.set_units("real");
     let mut raw = Raw::default();
+    let no_form = |tag: &str| {
+        format!(
+            "<{tag}>: no force-field IR form (molrs reads OpenMM's HarmonicBond, \
+             HarmonicAngle, AmoebaUreyBradley, PeriodicTorsion, RBTorsion, CMAPTorsion, \
+             Nonbonded and LennardJones forces, and the harmonic-improper CustomTorsionForce)"
+        )
+    };
     for sec in root.children().filter(Node::is_element) {
         match sec.tag_name().name() {
             "AtomTypes" => {
@@ -196,19 +204,22 @@ fn parse(text: &str) -> Result<ForceField, String> {
             "LennardJonesForce" => parse_lennard_jones(&mut raw, &sec)?,
             // Residue templates and provenance carry no parameters.
             "Residues" | "Patches" | "Info" => {}
-            // Code: only the writer's own geometric-mixing script, read
-            // as the rule it applies.
-            "Script" if sec.text().map(str::trim) == Some(geometric_mixing::SCRIPT.trim()) => {
-                raw.geometric_script = true;
+            // Code: only the writer's own geometric-mixing and
+            // Coulomb-prefactor scripts, read as what they apply.
+            "Script" => {
+                let script = sec.text().unwrap_or_default();
+                if script.trim() == geometric_mixing::SCRIPT.trim() {
+                    raw.geometric_script = true;
+                } else if let Some(value) = coulomb_prefactor::read_script(script) {
+                    let stated = raw.coulomb_prefactor.replace(value);
+                    if stated.is_some_and(|k| k != value) {
+                        return Err("conflicting point-charge Coulomb prefactors".into());
+                    }
+                } else {
+                    return Err(no_form("Script"));
+                }
             }
-            other => {
-                return Err(format!(
-                    "<{other}>: no force-field IR form (molrs reads OpenMM's \
-                         HarmonicBond, HarmonicAngle, AmoebaUreyBradley, PeriodicTorsion, \
-                         RBTorsion, CMAPTorsion, Nonbonded and LennardJones forces, and \
-                         the harmonic-improper CustomTorsionForce)"
-                ));
-            }
+            other => return Err(no_form(other)),
         }
     }
     build_angles(&mut ff, &raw)?;
@@ -248,6 +259,9 @@ struct Raw {
     nbfix: Vec<NbfixRow>,
     /// The writer's geometric-mixing `<Script>` is present.
     geometric_script: bool,
+    /// The Coulomb constant of the writer's prefactor `<Script>`; `None`:
+    /// OpenMM's own.
+    coulomb_prefactor: Option<f64>,
 }
 
 /// One `<Type>` row of `<AtomTypes>` (mass + string metadata).
@@ -408,7 +422,11 @@ fn build_nonbonded(
             "pair",
             name,
             Params::from_iter([
-                ("coulomb", crate::core::constants::openmm_coulomb_real()),
+                (
+                    "coulomb",
+                    raw.coulomb_prefactor
+                        .unwrap_or_else(crate::core::constants::openmm_coulomb_real),
+                ),
                 ("dielectric", VACUUM_DIELECTRIC),
             ]),
         )

@@ -21,6 +21,7 @@ use crate::io::writer::ForceFieldWriteError;
 /// The residue templates of one frame and what the force field needs from
 /// it.
 pub(super) struct Templates {
+    pub(super) impropers: Option<super::impropers::BoundImpropers>,
     /// The `<Residue>` elements, whole.
     pub(super) xml: String,
     /// The element of each atom type the frame uses (the frame's).
@@ -124,6 +125,9 @@ impl Templates {
             None => Charges::TypesOnly,
         };
         Ok(Self {
+            impropers: super::impropers::BoundImpropers::of(
+                w, ff, frame, &types, &bonds, &residues,
+            )?,
             xml,
             elements: element_of,
             charges,
