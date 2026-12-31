@@ -2,7 +2,8 @@
 
 Weighted rigid superposition (Horn quaternion with a scale-free eigen-gap
 test), weighted centroids and principal axes, NeRF placement of a point from internal
-coordinates, and rotations from axes, rotation vectors or quaternions. Points cross as ``(k, 3)`` float64 arrays (also ``(frames, k, 3)`` for centering) and
+coordinates, rotations from axes, rotation vectors or quaternions, rotating a point set
+and the dihedral of four points. Points cross as ``(k, 3)`` float64 arrays (also ``(frames, k, 3)`` for centering) and
 rotations as ``(3, 3)`` row-major matrices. All computation is in Rust; this
 module is a thin re-export of ``_core.op``.
 """
@@ -57,6 +58,10 @@ rotation_axis_angle = _core.op.rotation_axis_angle
 
 rotvec_to_matrix = _core.op.rotvec_to_matrix
 
+rotate = _core.op.rotate
+
+dihedral = _core.op.dihedral
+
 __all__ = [
     "DEFAULT_GAP_TOL",
     "Superposition",
@@ -66,6 +71,7 @@ __all__ = [
     "center_points",
     "centroid",
     "cross_products",
+    "dihedral",
     "force_resultants",
     "normalize",
     "normalize_vectors",
@@ -76,6 +82,7 @@ __all__ = [
     "pyramidal_projection",
     "quat_to_matrix",
     "radial_frames",
+    "rotate",
     "rotation_axis_angle",
     "rotvec_to_matrix",
     "superpose",
