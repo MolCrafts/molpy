@@ -6,8 +6,10 @@ use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyType;
 
+use crate::array::ArrayArg2;
 use crate::core::block::PyBlock;
 use crate::core::frame::FrameArg;
+use crate::core::simbox::PyBox;
 
 type NonbondedPairs<'py> = (Bound<'py, PyArray2<u64>>, Bound<'py, PyArray1<bool>>);
 
@@ -311,6 +313,26 @@ impl PyTopology {
         self.check_atom(source)?;
         self.check_atom(target)?;
         Ok(self.inner.shortest_path(source, target))
+    }
+
+    /// ``xyz`` (``(n_atoms, 3)``, Å) with every bonded molecule whole: each
+    /// connected component walked from its first atom, every neighbour placed
+    /// at the minimum image of the atom it was reached from, so no bond spans
+    /// the cell. Unbonded atoms keep their positions; the result is
+    /// continuous, not wrapped.
+    ///
+    /// Raises:
+    ///     ValueError: ``xyz`` is not ``(n_atoms, 3)``.
+    fn make_whole<'py>(
+        &self,
+        py: Python<'py>,
+        simbox: PyRef<'_, PyBox>,
+        xyz: ArrayArg2<'_, f64>,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        self.inner
+            .make_whole(&simbox.inner, xyz.as_array())
+            .map(|out| out.into_pyarray(py))
+            .map_err(crate::error::py_value_err)
     }
 
     /// Append ``n`` unbonded atoms, indexed after the existing ones.

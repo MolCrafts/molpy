@@ -290,3 +290,35 @@ def test_native_frame_axes_and_radii() -> None:
     np.testing.assert_allclose(weighted, [1, 0, 0])
     with pytest.raises(ValueError, match="weights"):
         mp.op.principal_axes(points, np.array([-1.0, 1.0, 1.0, 1.0]))
+
+
+class TestRotate:
+    def test_quarter_turn_about_a_pivot(self):
+        moved = mp.op.rotate(
+            np.array([[2.0, 0.0, 0.0], [1.0, 0.0, 0.0]]),
+            [0.0, 0.0, 1.0],
+            np.pi / 2,
+            about=[1.0, 0.0, 0.0],
+        )
+        np.testing.assert_allclose(
+            moved, [[1.0, 1.0, 0.0], [1.0, 0.0, 0.0]], atol=POS_TOL
+        )
+
+    def test_turning_the_far_side_of_a_bond_adds_to_its_dihedral(self):
+        a, b, c, d = TRIANGLE[1], TRIANGLE[0], [0.0, 0.0, 1.0], [0.0, 1.0, 1.0]
+        before = mp.op.dihedral(a, b, c, d)
+        (moved,) = mp.op.rotate(np.array([d]), np.subtract(c, b), 0.3, about=c)
+        assert mp.op.dihedral(a, b, c, moved) == pytest.approx(before + 0.3, abs=1e-12)
+
+    def test_a_bad_axis_or_shape_is_refused(self):
+        with pytest.raises(ValueError, match="direction"):
+            mp.op.rotate(TRIANGLE, [0.0, 0.0, 0.0], 1.0)
+        with pytest.raises(ValueError, match=r"\(n, 3\)"):
+            mp.op.rotate(np.zeros((2, 2)), [0.0, 0.0, 1.0], 1.0)
+
+
+class TestDihedral:
+    def test_trans_is_pi(self):
+        assert mp.op.dihedral(
+            [1.0, 1.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, -1.0, 0.0]
+        ) == pytest.approx(np.pi, abs=1e-12)
