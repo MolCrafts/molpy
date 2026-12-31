@@ -25,7 +25,8 @@ the version.
 
 ## Steps
 
-1. Set `[workspace.package].version` in `Cargo.toml` and the same number in `crates/molrs-ffi`,
+1. Set `[workspace.package].version` in `Cargo.toml`, the same number in its
+   `[workspace.dependencies]`, and in `crates/molrs-ffi`,
    `molpy`, `molwasm`, `molc` and `molcxx`: their own version and their pins of
    `molcrafts-molrs*`. Let cargo renew every committed `Cargo.lock`, and update the examples in
    `README.md` and `docs/` that name a version.

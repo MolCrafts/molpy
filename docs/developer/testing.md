@@ -1,7 +1,7 @@
 # Testing
 
 MolPy's Rust core is tested by unit tests next to the code
-(`#[cfg(test)]` modules in `crates/molrs/src/**`, run with `cargo mrs-test`),
+(`#[cfg(test)]` modules in `crates/molrs-*/src/**`, run with `cargo mrs-test`),
 and the Python binding by pytest. The Python tests live under
 `molpy/tests/`, mirroring the package structure
 (`molpy/python/molpy/engine/lammps.py` → `molpy/tests/test_engine/test_lammps.py`;
@@ -18,7 +18,8 @@ scripts/check.sh python                 # the check of CI: build the wheel, run 
 cd molpy
 uv run --no-sync pytest tests/test_engine/test_lammps.py   # one file, on the installed wheel
 uv run --no-sync pytest tests/ -k "lammps"                 # keyword filter
-cargo mrs-test -- io::lammps                   # one Rust module
+cargo mrs-test -p molcrafts-molrs-io -- lammps # one Rust module
+scripts/check.sh rust                          # the parts of the core that the branch can break
 ```
 
 Run `pytest`, never `python -m pytest`: the latter prepends the working

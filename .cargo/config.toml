@@ -8,43 +8,29 @@
 [build]
 target-dir = "target"
 
-# Canonical command set for the root workspace.
+# The commands of the root workspace: the core, in the parts `crates/molrs-*` and the crate
+# `crates/molrs` that re-exports them. The checks (scripts/check.sh), people and agents all
+# use these aliases, because a command that spells the features differently compiles
+# everything once more. What may vary is the part and the filter:
 #
-# Every human, hook, CI step and agent invocation goes through these aliases
-# (the checks are scripts/check.sh).
-# The reason is not brevity: a cargo invocation that spells the feature list
-# differently resolves a *different* feature set, which is a different
-# fingerprint, which compiles all 293k lines of `molcrafts-molrs` again and
-# leaves another ~420 MB incremental cache in target/. `cargo test <filter>`
-# with no flags is exactly that mistake — it drops `stream`/`serde` and adds
-# the doctest and bin targets, so "run one test" costs a full rebuild.
+#     cargo mrs-test                                       # the unit tests of every part
+#     cargo mrs-test -p molcrafts-molrs-ff                 # of one part, which compiles only it
+#     cargo mrs-test -p molcrafts-molrs-ff -- potential    # some of them
 #
-# With the aliases, only the filter after `--` varies, so the crate is compiled
-# once and every later run is a filter over the same test binary:
+# `scripts/check.sh rust` finds the parts that a branch can break and runs clippy and the
+# tests of those. The examples of the documentation: `scripts/check.sh rustdoc`.
 #
-#     cargo mrs-test                       # all unit tests (~5 s)
-#     cargo mrs-test -- ff::potential      # just that module (~0.1 s, no rebuild)
-#
-# Legitimate builds of molcrafts-molrs in this repo, and no others:
-#   1. this set — `full,filesystem,stream` (+ molrs's default `rayon`; molrs
-#      itself defaults to core only, so the sub-systems are named here) for every root
-#      workspace command: build, check, clippy, test, doc, and `mrs-gen-opls`.
-#      The generator links this same library unit; it adds exactly one example
-#      unit (`example-gen_opls_params`), and `mrs-check` / `mrs-clippy
-#      --all-targets` add their check units for it;
-#   2. `full,filesystem,rayon,serde` — what molc and molcxx link
-#      (`serde`: the C API's force-field JSON is the core section's serde
-#      form). They must not ship `stream` (tokio + tungstenite in a C
-#      archive), so this set stays separate on purpose;
-#   3. molrs-ffi's `default-features = false` minimal set;
-#   4. the wasm32 build of molwasm.
-# Anything else in target/debug/.fingerprint/molcrafts-molrs-* is drift.
+# The other builds of the core in this repository, each with a reason:
+#   - molc and molcxx link `full,filesystem,rayon,serde`, never `stream`, which would bring
+#     tokio and tungstenite into a C archive;
+#   - crates/molrs-ffi takes the crate without default features;
+#   - molwasm compiles it for wasm32.
 [alias]
-mrs-build   = ["build",  "-p", "molcrafts-molrs", "--features", "full,filesystem,stream"]
-mrs-check   = ["check",  "-p", "molcrafts-molrs", "--all-targets", "--features", "full,filesystem,stream"]
-mrs-clippy  = ["clippy", "-p", "molcrafts-molrs", "--all-targets", "--features", "full,filesystem,stream"]
-mrs-test    = ["test",   "-p", "molcrafts-molrs", "--lib", "--features", "full,filesystem,stream"]
-mrs-doctest = ["test",   "--doc", "-p", "molcrafts-molrs", "--features", "full,filesystem,stream"]
-mrs-doc     = ["doc",    "-p", "molcrafts-molrs", "--no-deps", "--features", "full,filesystem,stream"]
-# Regenerate crates/molrs/src/ff/params/oplsaa.rs: `cargo mrs-gen-opls --gromacs <dir>`.
-mrs-gen-opls = ["run",  "-p", "molcrafts-molrs", "--example", "gen_opls_params", "--features", "full,filesystem,stream", "--"]
+mrs-build   = ["build",  "--all-features"]
+mrs-check   = ["check",  "--all-features", "--all-targets"]
+mrs-clippy  = ["clippy", "--all-features", "--all-targets"]
+mrs-test    = ["test",   "--all-features", "--lib"]
+mrs-doctest = ["test",   "--all-features", "--doc"]
+mrs-doc     = ["doc",    "--all-features", "--no-deps"]
+# Regenerate crates/molrs-ff/src/ff/params/oplsaa.rs: `cargo mrs-gen-opls --gromacs <dir>`.
+mrs-gen-opls = ["run",  "-p", "molcrafts-molrs", "--all-features", "--example", "gen_opls_params", "--"]

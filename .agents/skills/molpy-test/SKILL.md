@@ -2,7 +2,7 @@
 name: molpy-test
 description: >-
   Decide what is a test in molpy, write it and run it, in the Rust core or in a binding. Use when
-  adding, fixing or running a test in crates/molrs or molpy/tests, choosing reference numbers
+  adding, fixing or running a test in crates/molrs-* or molpy/tests, choosing reference numbers
   or adding a data file for a test.
 ---
 
@@ -29,7 +29,8 @@ A test checks correctness only: what code computes, writes, raises or refuses.
 
 | What | Where |
 |---|---|
-| the core | `#[cfg(test)]` in the same file under `crates/molrs/src/`; there is no `tests/` tree |
+| the core | `#[cfg(test)]` in the same file under `crates/molrs-*/src/`; there is no `tests/` tree |
+| two parts of the core together | the part that uses the other, such as a force field read from a file in `crates/molrs-io/src/io/forcefield_checks/` |
 | the Python package | `molpy/tests/`, mirroring the package; no `__init__.py` |
 | the native module | `molpy/tests/test_bindings/` |
 | a program that is called | patch `subprocess`, check the arguments and the script |
@@ -44,8 +45,8 @@ Public API is reached as users do: `import molpy as mp`. Python fixtures are wri
 2. Run it alone:
 
    ```bash
-   cargo mrs-test -- io::lammps
-   cargo mrs-doctest
+   cargo mrs-test -p molcrafts-molrs-io -- lammps
+   scripts/check.sh rustdoc
    uv --directory molpy run --no-sync pytest tests/test_engine/test_lammps.py
    ```
 
@@ -57,6 +58,8 @@ Public API is reached as users do: `import molpy as mp`. Python fixtures are wri
 
 ## Gotchas
 
+- What one part's tests share with another part is behind the feature `test-fixtures`.
+  Only `[dev-dependencies]` may turn it on.
 - Warnings are errors in the Python suite.
 - `python -m pytest` puts the source tree on the path and tests files that nobody installs.
 - More advice and examples are in `docs/developer/testing.md`.

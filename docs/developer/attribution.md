@@ -4,7 +4,7 @@ molpy — the Rust core and every binding — is distributed under the
 [BSD 3-Clause License](https://github.com/MolCrafts/molpy/blob/dev/LICENSE)
 (Copyright © 2025, MolCrafts). The core ports or adapts code and reference
 data from the projects listed here; module paths are relative to
-`crates/molrs/src/`. **This is the single, authoritative attribution file
+`crates/molrs-*/src/`. **This is the single, authoritative attribution file
 for the project.**
 
 ## Ported / adapted — permissive licenses
@@ -24,15 +24,15 @@ for the project.**
 
 ## Bundled data files
 
-Every force-field table the core ships is typed Rust under `crates/molrs/src/ff/params/`.
+Every force-field table the core ships is typed Rust under `crates/molrs-ff/src/ff/params/`.
 The origin and licence of the numbers travel with them; the rows below name the
 tables that hold them.
 
 | File | Origin | License |
 |---|---|---|
-| `crates/molrs/src/ff/params/oplsaa.rs` | OPLS-AA atom types & typing definitions from **foyer** | `MIT` (foyer) |
-| `crates/molrs/src/ff/params/clp.rs` | CL&P parameters from **paduagroup/clandp** `il.ff`, version 2026/12/02 (Canongia Lopes and Pádua); the typing rules are molrs's | `MIT` (clandp) |
-| `crates/molrs/src/ff/params/mmff.rs` | ported from **RDKit** `Code/ForceField/MMFF/Params.cpp` (MMFF94/94s tables) | `BSD-3-Clause` (RDKit); MMFF94 parameters © Merck / T. A. Halgren, *J. Comput. Chem.* **17**, 490 (1996) |
+| `crates/molrs-ff/src/ff/params/oplsaa.rs` | OPLS-AA atom types & typing definitions from **foyer** | `MIT` (foyer) |
+| `crates/molrs-ff/src/ff/params/clp.rs` | CL&P parameters from **paduagroup/clandp** `il.ff`, version 2026/12/02 (Canongia Lopes and Pádua); the typing rules are molrs's | `MIT` (clandp) |
+| `crates/molrs-ff/src/ff/params/mmff.rs` | ported from **RDKit** `Code/ForceField/MMFF/Params.cpp` (MMFF94/94s tables) | `BSD-3-Clause` (RDKit); MMFF94 parameters © Merck / T. A. Halgren, *J. Comput. Chem.* **17**, 490 (1996) |
 
 ## Formula / method references (papers, no code copied)
 

@@ -1,0 +1,28 @@
+[package]
+name = "molcrafts-molrs-perceive"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Part of molcrafts-molrs: chemical perception, SMARTS, surfaces and 2D depiction"
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "molrs_perceive"
+
+[features]
+# What the tests here share with those of `molrs-io`. For dev-dependencies only.
+test-fixtures = []
+rayon = ["dep:rayon", "molrs-core/rayon"]
+
+[dependencies]
+molrs-core = { workspace = true }
+ndarray.workspace = true
+rayon = { workspace = true, optional = true }
+indexmap.workspace = true
+
+# With every feature, so that the tests of all parts share one build of each.
+[dev-dependencies]
+molrs-core = { workspace = true, features = ["rayon", "serde", "zarr"] }

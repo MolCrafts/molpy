@@ -1,0 +1,26 @@
+[package]
+name = "molcrafts-molrs-optimize"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Part of molcrafts-molrs: geometry optimization"
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "molrs_optimize"
+
+[features]
+ff = ["dep:molrs-ff"]
+
+[dependencies]
+molrs-core = { workspace = true }
+molrs-ff = { workspace = true, optional = true }
+ndarray.workspace = true
+
+# With every feature, so that the tests of all parts share one build of each.
+[dev-dependencies]
+molrs-core = { workspace = true, features = ["rayon", "serde", "zarr"] }
+molrs-ff = { workspace = true, features = ["rayon", "test-fixtures"] }

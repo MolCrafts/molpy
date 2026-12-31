@@ -17,7 +17,7 @@ from molpy.io.amber import AmberPrmtopForcefieldReader
 
 #: The Rust prmtop fixtures (AmberTools 26.1 tleap / ParmEd chamber builds).
 FIXTURES = (
-    Path(__file__).resolve().parents[3] / "crates/molrs/src/io/amber/testdata/prmtop"
+    Path(__file__).resolve().parents[3] / "crates/molrs-io/src/io/amber/testdata/prmtop"
 )
 
 

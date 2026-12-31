@@ -24,7 +24,7 @@ import molpy as mp
 from molpy.tool.ambertools.prmtop import AmberTypifier, Prmtop, PrmtopTypifier
 
 FIXTURES = (
-    Path(__file__).resolve().parents[3] / "crates/molrs/src/io/amber/testdata/prmtop"
+    Path(__file__).resolve().parents[3] / "crates/molrs-io/src/io/amber/testdata/prmtop"
 )
 
 _QUARTET = (1, 16, 3, 4)

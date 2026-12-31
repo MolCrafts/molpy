@@ -1,0 +1,51 @@
+[package]
+name = "molcrafts-molrs-io"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Part of molcrafts-molrs: file formats and line notations"
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "molrs_io"
+
+[features]
+builder = ["dep:molrs-builder"]
+ff = ["smiles", "dep:molrs-ff", "dep:roxmltree"]
+smiles = []
+serde = ["molrs-core/serde"]
+stream = ["serde", "dep:molrs-stream"]
+zarr = ["ff", "molrs-core/zarr", "dep:zarrs", "zarrs/gzip", "zarrs/crc32c", "zarrs/sharding", "zarrs/transpose", "dep:ruzstd", "dep:inventory"]
+zarr-codecs = ["zarr", "zarrs/zstd", "zarrs/blosc"]
+filesystem = ["zarr", "zarr-codecs", "zarrs/filesystem", "dep:zip", "dep:zarrs_zip"]
+
+[dependencies]
+molrs-core = { workspace = true }
+molrs-perceive = { workspace = true }
+molrs-builder = { workspace = true, optional = true }
+molrs-ff = { workspace = true, optional = true }
+molrs-stream = { workspace = true, optional = true }
+flate2.workspace = true
+half.workspace = true
+indexmap.workspace = true
+inventory = { workspace = true, optional = true }
+ndarray.workspace = true
+num-complex.workspace = true
+roxmltree = { workspace = true, optional = true }
+ruzstd = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+zarrs = { workspace = true, optional = true }
+zarrs_zip = { workspace = true, optional = true }
+zip = { workspace = true, optional = true }
+
+# With every feature, so that the tests of all parts share one build of each.
+[dev-dependencies]
+molrs-core = { workspace = true, features = ["rayon", "serde", "zarr"] }
+molrs-perceive = { workspace = true, features = ["rayon", "test-fixtures"] }
+molrs-ff = { workspace = true, features = ["rayon", "test-fixtures"] }
+molrs-builder = { workspace = true, features = ["ff"] }
+tempfile.workspace = true

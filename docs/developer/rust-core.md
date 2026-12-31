@@ -1,6 +1,6 @@
 # The Rust Core
 
-molpy's native classes are the [Rust core's](https://github.com/MolCrafts/molpy/tree/dev/crates/molrs) (`crates/molrs`):
+molpy's native classes are the [Rust core's](https://github.com/MolCrafts/molpy/tree/dev/crates/molrs) (`crates/molrs` and its parts):
 a column store and compute kernels, compiled into the wheel as `molpy._core`
 and published in the subsystem module named after their Rust owner
 (`mp.core` is `molrs::core`, `mp.compute` is `molrs::compute`). `mp.Frame` and
@@ -11,6 +11,29 @@ flag and no second package to install.
 This page shows how that core surfaces in everyday analysis: the box type,
 neighbor lists and radial distribution functions, and the rest of the
 analysis catalog as seen from Python.
+
+## The parts of the core
+
+The core is one crate per part, under `crates/`. The crate `molrs` re-exports them, so
+users and the bindings write `molrs::io` or `molrs::ff` and see no difference. A part
+uses only the parts in its row, directly or through them; cargo refuses a cycle.
+
+| Part | Holds | Uses |
+|---|---|---|
+| `molrs-core` | frame, box, topology, neighbor lists, elements, array operations, simulation records | |
+| `molrs-perceive` | rings, aromaticity, valence, SMARTS, SMILES grammar, surfaces, depiction | `core` |
+| `molrs-compute` | trajectory and structure analysis | `core` |
+| `molrs-stream` | live frame streaming | `core` |
+| `molrs-ff` | force fields, typing, potentials | `core`, `perceive` |
+| `molrs-optimize` | geometry optimization | `core`, `ff` |
+| `molrs-builder` | crystals, nanotubes, polymers | `core`, `perceive`, `ff` |
+| `molrs-conformer` | 3D structures from a graph | `core`, `perceive`, `ff`, `optimize` |
+| `molrs-md` | molecular dynamics | `core`, `compute`, `ff` |
+| `molrs-io` | file formats | `core`, `perceive`, `ff`, `builder`, `stream` |
+
+A change compiles, lints and tests its own part and the parts that use it:
+`scripts/check.sh rust` finds them from the branch. Code that needs a part above its own
+belongs in that part, not behind a new dependency.
 
 ## One wheel, one version
 

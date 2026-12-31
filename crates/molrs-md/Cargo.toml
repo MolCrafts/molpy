@@ -1,0 +1,29 @@
+[package]
+name = "molcrafts-molrs-md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Part of molcrafts-molrs: in-process molecular dynamics"
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "molrs_md"
+
+[features]
+
+[dependencies]
+molrs-core = { workspace = true }
+molrs-compute = { workspace = true }
+molrs-ff = { workspace = true }
+ndarray.workspace = true
+rand.workspace = true
+serde_json.workspace = true
+
+# With every feature, so that the tests of all parts share one build of each.
+[dev-dependencies]
+molrs-core = { workspace = true, features = ["rayon", "serde", "zarr"] }
+molrs-compute = { workspace = true, features = ["rayon", "serde", "voronoi"] }
+molrs-ff = { workspace = true, features = ["rayon", "test-fixtures"] }

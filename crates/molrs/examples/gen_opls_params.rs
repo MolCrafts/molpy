@@ -1,4 +1,4 @@
-//! Regenerate `crates/molrs/src/ff/params/oplsaa.rs` from GROMACS `oplsaa.ff`.
+//! Regenerate `crates/molrs-ff/src/ff/params/oplsaa.rs` from GROMACS `oplsaa.ff`.
 //!
 //! ```text
 //! cargo mrs-gen-opls --gromacs <path/to/share/top/oplsaa.ff>
@@ -110,7 +110,7 @@ const MACRO_IMPROPERS: [([&str; 4], &str); 23] = [
 const RB_SUM_TOL_KJ: f64 = 1e-4;
 
 /// The table's own path, independent of where cargo was invoked.
-const OUTPUT: &str = "src/ff/params/oplsaa.rs";
+const OUTPUT: &str = "../molrs-ff/src/ff/params/oplsaa.rs";
 
 fn main() -> ExitCode {
     match run() {

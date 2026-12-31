@@ -13,7 +13,7 @@ pub mod ffi {
     /// Chemical element exported from molrs' canonical Rust periodic table.
     ///
     /// The variants are injected by build.rs from
-    /// `crates/molrs/src/core/element.rs`; this bridge never owns a second
+    /// `crates/molrs-core/src/core/element.rs`; this bridge never owns a second
     /// hand-maintained element table.
     #[repr(u8)]
     enum Element {
@@ -460,7 +460,7 @@ fn main() {
     let element_path = manifest_dir
         .join("..")
         .join("crates")
-        .join("molrs")
+        .join("molrs-core")
         .join("src")
         .join("core")
         .join("element.rs");

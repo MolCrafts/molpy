@@ -4,7 +4,7 @@
 # ///
 """Regenerate molrs's space-group settings table and its operator fingerprints.
 
-Writes ``crates/molrs/src/core/symmetry/table.rs`` (the 530 Hall settings:
+Writes ``crates/molrs-core/src/core/symmetry/table.rs`` (the 530 Hall settings:
 number, setting code, Hall symbol, short and full Hermann–Mauguin symbols)
 and ``settings_spglib.txt`` next to it (per setting, the order and an
 FNV-1a fingerprint of spglib's operator set, which the molrs test
@@ -19,7 +19,7 @@ from pathlib import Path
 
 import spglib
 
-SYMMETRY = Path("crates/molrs/src/core/symmetry")
+SYMMETRY = Path("crates/molrs-core/src/core/symmetry")
 COMMAND = "uv run scripts/spacegroup_table.py"
 
 

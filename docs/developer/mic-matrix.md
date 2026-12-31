@@ -120,7 +120,7 @@ projection into the periodic subspace when nonperiodic cell vectors are oblique.
 ## Frozen evidence and default tests
 
 [mic-comparison-results.json](mic-comparison-results.json) records versions,
-counts, errors and counterexamples. `crates/molrs/src/core/simbox_oracle.json` contains
+counts, errors and counterexamples. `crates/molrs-core/src/core/simbox_oracle.json` contains
 114 MIC and 80 wrapping vector goldens with their input cells and tolerances.
 It includes both counterexamples above and an independently enumerated partial
 PBC counterexample.

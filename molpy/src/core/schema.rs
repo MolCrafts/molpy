@@ -190,11 +190,6 @@ impl PyColumnSpec {
             DType::C64 => numpy::dtype::<Complex<f32>>(py),
             DType::C128 => numpy::dtype::<Complex<f64>>(py),
             DType::String => return Ok("str".to_owned()),
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "dtype {other} has no numpy equivalent"
-                )));
-            }
         };
         descr.getattr("name")?.extract()
     }

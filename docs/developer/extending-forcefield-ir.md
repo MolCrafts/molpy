@@ -445,8 +445,8 @@ prices it.
   converted through LAMMPS's `lj` units by a unit expression, `real` → `real`
   included; the codec multiplies by one exact factor per dimension).
   `bond class2`, `pair buck` and `pair morse` have no pinned include; their
-  codecs are held by read → write → read in `ff::engine_codec_check`.
+  codecs are held by read → write → read in `io::forcefield_checks::engine_codec_check`.
 
 The engine codecs of extension styles (`fene`, `lj/smooth/linear`, a
 compound `urey_bradley` as OpenMM's `CustomCompoundBondForce`) are written,
-read back and priced by the core in `ff::engine_codec_check`.
+read back and priced by the core in `io::forcefield_checks::engine_codec_check`.
