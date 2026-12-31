@@ -27,9 +27,8 @@ scripts/check.sh docs
 ## Hooks and CI
 
 `scripts/check.sh` holds the checks and `.github/ci.toml` says when they run. A
-commit checks its own files, a push runs the Rust and Python suites it affects,
-and `master` runs everything on every platform. A pull request from a fork gets
-the push checks on Linux.
+commit checks its own files, a push runs every check it can break,
+to the end, and GitHub repeats them on Linux and macOS.
 **Never `git commit --no-verify` or `git push --no-verify`, and never merge a
 red pull request.** Releases are frozen until the molpy-unification API fold
 ([release process](docs/developer/release-process.md)).

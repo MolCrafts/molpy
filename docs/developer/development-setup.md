@@ -38,11 +38,10 @@ The package source is `molpy/python/molpy/`.
 `scripts/check.sh <name>` runs a check and `.github/ci.toml` says when it runs:
 
 - **Commit**: the hooks of `.pre-commit-config.yaml` format and lint the staged files.
-- **Push**: `molci push` runs the `push` checks whose files changed, for 5 minutes
-  at most. A failure stops the push. A check without its tool, or without time
-  left, is named and left to `master`.
-- **`master`**: every check on Linux, then on macOS and Windows. A pull request
-  from a fork gets the push checks on Linux.
+- **Push**: `molci push` runs every check whose files changed, to the end. A
+  failure or a missing tool stops the push. What passed is not repeated.
+- **`master`**: every check on Linux, then on macOS. A pull request into `master`
+  or from a fork gets every check on Linux.
 
 `molci check` runs every check here, and `molci check <name>` one of them. Checks
 given together, as in `scripts/check.sh python docs`, share one wheel.
@@ -51,15 +50,14 @@ given together, as in `scripts/check.sh python docs`, share one wheel.
 
 ## Developing across operating systems
 
-Use the pinned Rust toolchain and Python 3.12 for the local gates. On Windows,
-run the shell hooks in Git Bash with Python and uv on PATH; a WSL run proves
-Linux behavior only. `master` checks all three native OSes, one abi3 wheel per OS built on Python 3.12.
+Use the pinned Rust toolchain and Python 3.12 for the local gates.
+`master` checks Linux and macOS, with one abi3 wheel per OS built on Python 3.12.
+Nothing is tested on Windows.
 
 Write text with `encoding="utf-8"`, use `pathlib` for Python paths, and preserve
 LF endings through `.gitattributes`. Avoid filenames that differ only by case
 and assumptions about `/tmp`, executable suffixes or a venv's `bin` directory.
-Use `.venv/Scripts` and `.exe` on Windows. A container can align Linux tools,
-but cannot validate Windows or macOS native bindings.
+A container can align Linux tools, but cannot validate macOS native bindings.
 
 ## Documentation preview
 
