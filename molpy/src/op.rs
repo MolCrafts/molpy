@@ -714,6 +714,43 @@ fn py_quat_to_matrix<'py>(py: Python<'py>, q: [f64; 4]) -> PyResult<Bound<'py, P
     Ok(matrix_to_py(py, &matrix))
 }
 
+/// ``points`` (``(k, 3)``) turned by ``angle`` radians (right-handed) about
+/// ``axis``, pivoting on ``about`` (``None``: the origin) — the rigid motion
+/// a torsion or a molecule's reorientation applies to its atoms.
+///
+/// Raises:
+///     ValueError: ``points`` is not ``(k, 3)``, ``axis`` has no direction or
+///         ``angle`` is not finite.
+#[pyfunction(name = "rotate", signature = (points, axis, angle, about = None))]
+fn py_rotate<'py>(
+    py: Python<'py>,
+    points: ArrayArgDyn<'_, f64>,
+    axis: [f64; 3],
+    angle: f64,
+    about: Option<[f64; 3]>,
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let points = points_from_array(&points, "points")?;
+    if !angle.is_finite() {
+        return Err(PyValueError::new_err(format!(
+            "angle {angle} is not finite"
+        )));
+    }
+    let rotation = op::axis_angle(axis, angle)
+        .ok_or_else(|| PyValueError::new_err(format!("axis {axis:?} has no direction")))?;
+    let motion = op::rotation_about(rotation, about.unwrap_or([0.0; 3]));
+    let moved: Vec<Vec3> = points
+        .iter()
+        .map(|&p| op::transform_point(&motion, p))
+        .collect();
+    Ok(Array2::from_shape_fn((moved.len(), 3), |(i, d)| moved[i][d]).into_pyarray(py))
+}
+
+/// The IUPAC dihedral ``a``–``b``–``c``–``d`` in radians, in ``(−π, π]``.
+#[pyfunction(name = "dihedral")]
+fn py_dihedral(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
+    op::vec3::dihedral(a, b, c, d)
+}
+
 /// The rotation matrix by ``angle`` radians (right-handed) about ``axis``
 /// (Rodrigues' formula); only the direction of ``axis`` matters.
 ///
@@ -807,5 +844,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_rotvec_to_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(py_alignment_axis_angle, m)?)?;
     m.add_function(wrap_pyfunction!(py_rotation_axis_angle, m)?)?;
+    m.add_function(wrap_pyfunction!(py_rotate, m)?)?;
+    m.add_function(wrap_pyfunction!(py_dihedral, m)?)?;
     Ok(())
 }

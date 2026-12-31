@@ -1356,6 +1356,10 @@ class Topology:
     def distances(self, source: int) -> npt.NDArray[np.int64]:
         """Bond hops from ``source`` to each atom; ``-1`` across components.
         ``IndexError`` for a non-atom index."""
+    def make_whole(self, simbox: Box, xyz: ArrayF) -> ArrayF:
+        """``xyz`` with every bonded molecule whole (no bond spans the cell);
+        unbonded atoms keep their positions. ``ValueError`` unless
+        ``(n_atoms, 3)``."""
     def add_atoms(self, n: int) -> None: ...
     def add_bonds(self, pairs: Sequence[tuple[int, int]]) -> None:
         """Add each bond not already present (either orientation).
@@ -2590,6 +2594,21 @@ class op:
         ValueError
             ``rotation`` is not shape ``(3, 3)``.
         """
+    @staticmethod
+    def rotate(
+        points: ArrayF,
+        axis: npt.ArrayLike,
+        angle: float,
+        about: npt.ArrayLike | None = None,
+    ) -> ArrayF:
+        """``points`` (``(k, 3)``) turned by ``angle`` radians about ``axis``,
+        pivoting on ``about`` (``None``: the origin). ``ValueError`` for a
+        wrong shape, an axis with no direction or a non-finite angle."""
+    @staticmethod
+    def dihedral(
+        a: npt.ArrayLike, b: npt.ArrayLike, c: npt.ArrayLike, d: npt.ArrayLike
+    ) -> float:
+        """IUPAC dihedral ``a``–``b``–``c``–``d`` in radians, in ``(−π, π]``."""
 
 class SmartsMatch:
     """One SMARTS embedding: the molecule's atoms in query-atom order, and the
