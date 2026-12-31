@@ -874,27 +874,94 @@ dependencies = [
 name = "molcrafts-molrs"
 version = "0.20.1"
 dependencies = [
- "flate2",
+ "molcrafts-molrs-builder",
+ "molcrafts-molrs-compute",
+ "molcrafts-molrs-conformer",
+ "molcrafts-molrs-core",
+ "molcrafts-molrs-ff",
+ "molcrafts-molrs-io",
+ "molcrafts-molrs-md",
+ "molcrafts-molrs-optimize",
+ "molcrafts-molrs-perceive",
+]
+
+[[package]]
+name = "molcrafts-molrs-builder"
+version = "0.20.1"
+dependencies = [
+ "indexmap",
+ "molcrafts-molrs-core",
+ "molcrafts-molrs-ff",
+ "molcrafts-molrs-perceive",
+ "ndarray",
+ "rand",
+ "rand_distr",
+]
+
+[[package]]
+name = "molcrafts-molrs-compute"
+version = "0.20.1"
+dependencies = [
+ "libm",
+ "molcrafts-molrs-core",
+ "ndarray",
+ "num-complex",
+ "rand",
+ "rayon",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "smallvec",
+]
+
+[[package]]
+name = "molcrafts-molrs-conformer"
+version = "0.20.1"
+dependencies = [
+ "molcrafts-molrs-core",
+ "molcrafts-molrs-ff",
+ "molcrafts-molrs-optimize",
+ "molcrafts-molrs-perceive",
+ "ndarray",
+ "rand",
+ "rayon",
+]
+
+[[package]]
+name = "molcrafts-molrs-core"
+version = "0.20.1"
+dependencies = [
  "getrandom 0.4.4",
  "half",
  "indexmap",
- "inventory",
  "libm",
  "ndarray",
  "num-complex",
  "rand",
- "rand_distr",
  "rayon",
- "roxmltree",
- "rustfft",
- "ruzstd",
  "serde",
  "serde_json",
  "slotmap",
  "smallvec",
  "zarrs",
- "zarrs_zip",
- "zip",
+]
+
+[[package]]
+name = "molcrafts-molrs-ff"
+version = "0.20.1"
+dependencies = [
+ "indexmap",
+ "libm",
+ "molcrafts-molrs-core",
+ "molcrafts-molrs-perceive",
+ "ndarray",
+ "num-complex",
+ "rand",
+ "rayon",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "smallvec",
 ]
 
 [[package]]
@@ -903,6 +970,60 @@ version = "0.20.1"
 dependencies = [
  "molcrafts-molrs",
  "slotmap",
+]
+
+[[package]]
+name = "molcrafts-molrs-io"
+version = "0.20.1"
+dependencies = [
+ "flate2",
+ "half",
+ "indexmap",
+ "inventory",
+ "molcrafts-molrs-builder",
+ "molcrafts-molrs-core",
+ "molcrafts-molrs-ff",
+ "molcrafts-molrs-perceive",
+ "ndarray",
+ "num-complex",
+ "roxmltree",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "zarrs",
+ "zarrs_zip",
+ "zip",
+]
+
+[[package]]
+name = "molcrafts-molrs-md"
+version = "0.20.1"
+dependencies = [
+ "molcrafts-molrs-compute",
+ "molcrafts-molrs-core",
+ "molcrafts-molrs-ff",
+ "ndarray",
+ "rand",
+ "serde_json",
+]
+
+[[package]]
+name = "molcrafts-molrs-optimize"
+version = "0.20.1"
+dependencies = [
+ "molcrafts-molrs-core",
+ "molcrafts-molrs-ff",
+ "ndarray",
+]
+
+[[package]]
+name = "molcrafts-molrs-perceive"
+version = "0.20.1"
+dependencies = [
+ "indexmap",
+ "molcrafts-molrs-core",
+ "ndarray",
+ "rayon",
 ]
 
 [[package]]

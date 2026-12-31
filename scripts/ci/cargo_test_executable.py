@@ -1,10 +1,10 @@
-"""Print the test executable from Cargo's JSON message stream for llvm-cov."""
+"""Print the test executables from Cargo's JSON message stream for llvm-cov, one per line."""
 
 import json
 import sys
 
 if __name__ == "__main__":
-    executable = None
+    executables = []
     for line in sys.stdin:
         try:
             message = json.loads(line)
@@ -15,8 +15,8 @@ if __name__ == "__main__":
             and message.get("executable")
             and (message.get("profile") or {}).get("test")
         ):
-            executable = message["executable"]
+            executables.append(message["executable"])
 
-    if executable is None:
+    if not executables:
         sys.exit("no instrumented test executable")
-    print(executable)
+    print("\n".join(executables))

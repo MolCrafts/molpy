@@ -14,6 +14,11 @@ The registries trusted the former repositories, so each needs, once:
 
 - crates.io `molcrafts-molrs`: a trusted publisher for MolCrafts/molpy,
   workflow `release.yml`, environment `crates-io`;
+- crates.io, each part of the core (`molcrafts-molrs-core`, `-perceive`, `-compute`,
+  `-ff`, `-optimize`, `-builder`, `-stream`, `-io`, `-conformer`, `-md`): new crates.
+  crates.io configures trusted publishing only on a crate that exists, so the first
+  version is published by hand (`cargo publish --workspace`), then the same publisher
+  is added to each;
 - npm `@molcrafts/molwasm`: a new package. npm configures trusted
   publishing only on a package that exists, so its first version is
   published by hand, then the trusted publisher (MolCrafts/molpy,
@@ -27,7 +32,8 @@ The registries trusted the former repositories, so each needs, once:
 
 One version appears in:
 
-- `[workspace.package].version` in `Cargo.toml`, inherited by `crates/molrs/`;
+- `[workspace.package].version` in `Cargo.toml`, inherited by `crates/molrs/` and its parts, and the
+  versions of the parts in `[workspace.dependencies]`;
 - `version`, and the `molcrafts-molrs` / `molcrafts-molrs-ffi` dependency
   versions, in the standalone manifests `crates/molrs-ffi/`, `molpy/`,
   `molwasm/`, `molc/` and `molcxx/Cargo.toml`. molpy's wheel takes its
@@ -56,7 +62,7 @@ platform.
 
 `.github/workflows/release.yml` holds every channel:
 
-- crates.io: `molcrafts-molrs`;
+- crates.io: `molcrafts-molrs` and the parts that it re-exports;
 - npm: `@molcrafts/molwasm`;
 - PyPI: `molcrafts-molpy`, as desktop abi3 wheels and the Pyodide wheel;
 - the GitHub Release, carrying the C API archives.
@@ -64,7 +70,7 @@ platform.
 | run | what it does |
 | --- | --- |
 | `v*` tag on MolCrafts | `release / guard` (tag = `v` + the workspace version, on `master`; the exact commit's upstream master native/platform/result jobs succeeded), the builds, then every upload. No lint or test run of its own: the commit was proven before the tag |
-| dispatch (any branch, fork or upstream) | the dry run: the same guard, the builds, `cargo publish --dry-run` and `npm pack --dry-run`; no upload and no Release |
+| dispatch (any branch, fork or upstream) | the dry run: the same guard, the builds, `cargo publish --workspace --dry-run` and `npm pack --dry-run`; no upload and no Release |
 
 1. Finish the checks and review the release diff. Push it to `master` and
    wait for its `test.yml` run: the tag's guard reads it.

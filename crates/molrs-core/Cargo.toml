@@ -1,0 +1,36 @@
+[package]
+name = "molcrafts-molrs-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Part of molcrafts-molrs: data model (Frame, Block, MolGraph, SimBox), units and numerics"
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "molrs_core"
+
+[features]
+rayon = ["dep:rayon"]
+serde = ["ndarray/serde"]
+zarr = ["dep:zarrs"]
+
+[dependencies]
+half.workspace = true
+indexmap.workspace = true
+libm.workspace = true
+ndarray.workspace = true
+num-complex.workspace = true
+rand.workspace = true
+rayon = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+slotmap.workspace = true
+smallvec.workspace = true
+zarrs = { workspace = true, optional = true }
+
+# wasm32 has no OS random numbers: the `getrandom` of `rand` needs this backend in a browser.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom.workspace = true

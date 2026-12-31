@@ -3,7 +3,7 @@ fragment IR whose two ``*`` are ``$`` descriptors, and its refusals cross as
 ``SmilesError`` stamped ``"psmiles"``.
 
 The parsing rules themselves are pinned by the Rust unit tests in
-``crates/molrs/src/line_notation/psmiles.rs``; these tests prove only that
+``crates/molrs-perceive/src/line_notation/psmiles.rs``; these tests prove only that
 Python reaches them. Fixtures are inline strings.
 """
 

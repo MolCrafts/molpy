@@ -197,16 +197,12 @@ pub unsafe extern "C" fn molc_block_column_dtype(
         let bh = resolve_block!(registry, &block);
         let col_key = resolve_col_key!(registry, col_key_id);
         let result = registry.frames.with_block(&bh, |b| {
-            b.get(&col_key).map(|col| MolcDType::try_from(col.dtype()))
+            b.get(&col_key).map(|col| MolcDType::from(col.dtype()))
         });
         match result {
-            Ok(Some(Ok(dt))) => {
+            Ok(Some(dt)) => {
                 unsafe { *out = dt };
                 MolcStatus::Ok
-            }
-            Ok(Some(Err(msg))) => {
-                error::set_last_error(msg);
-                MolcStatus::TypeMismatch
             }
             Ok(None) => {
                 error::set_last_error(format!("column '{}' not found", col_key));
@@ -298,8 +294,6 @@ enum ReadFail {
     String,
     NonContiguous,
     TooSmall,
-    /// A dtype the C API has no code for.
-    Dtype(String),
 }
 
 fn fail_status(fail: ReadFail, key: &str) -> MolcStatus {
@@ -314,7 +308,6 @@ fn fail_status(fail: ReadFail, key: &str) -> MolcStatus {
             format!("column '{key}' is not contiguous"),
         ),
         ReadFail::TooSmall => (MolcStatus::InvalidArgument, "buffer too small".to_string()),
-        ReadFail::Dtype(msg) => (MolcStatus::TypeMismatch, format!("column '{key}': {msg}")),
     };
     error::set_last_error(msg);
     status
@@ -350,7 +343,7 @@ fn scalar_view(col: &Column) -> Result<(*const u8, usize, MolcDType), ReadFail> 
         let slice = arr.as_slice_memory_order().ok_or(ReadFail::NonContiguous)?;
         Ok((slice.as_ptr().cast(), slice.len()))
     }
-    let dtype = MolcDType::try_from(col.dtype()).map_err(ReadFail::Dtype)?;
+    let dtype = MolcDType::from(col.dtype());
     let (ptr, len) = dispatch_scalar!(dtype, view(col), string => Err(ReadFail::String))?;
     Ok((ptr, len, dtype))
 }
@@ -363,7 +356,7 @@ fn scalar_view_mut(col: &mut Column) -> Result<(*mut u8, usize, MolcDType), Read
             .ok_or(ReadFail::NonContiguous)?;
         Ok((slice.as_mut_ptr().cast(), slice.len()))
     }
-    let dtype = MolcDType::try_from(col.dtype()).map_err(ReadFail::Dtype)?;
+    let dtype = MolcDType::from(col.dtype());
     let (ptr, len) = dispatch_scalar!(dtype, view_mut(col), string => Err(ReadFail::String))?;
     Ok((ptr, len, dtype))
 }

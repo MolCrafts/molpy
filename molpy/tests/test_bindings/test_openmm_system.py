@@ -18,7 +18,10 @@ import molpy as mp
 import numpy as np
 import pytest
 
-FIXTURES = Path(__file__).resolve().parents[3] / "crates/molrs/src/ff/testdata/openmm"
+FIXTURES = (
+    Path(__file__).resolve().parents[3]
+    / "crates/molrs-io/src/io/forcefield_checks/testdata/openmm"
+)
 OFFSET = 50.0  # Å between copies
 
 

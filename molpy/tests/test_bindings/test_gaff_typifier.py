@@ -1,7 +1,7 @@
 """Python-binding coverage for ``GaffTypifier`` and ``ForceField.materialize_params``.
 
 The GAFF / GAFF2 matching itself (table rows, parmchk2's estimates, tleap's
-impropers) is owned by the Rust tests in ``crates/molrs/src/ff/typifier/gaff`` and
+impropers) is owned by the Rust tests in ``crates/molrs-ff/src/ff/typifier/gaff`` and
 checked there against an AmberTools-built prmtop; these tests prove the
 binding seam: construction, the ATD → GAFF composition, the output force
 field, and the per-row parameter columns. The two pinned numbers below are

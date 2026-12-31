@@ -824,7 +824,7 @@ class TestFrameSubset:
     """Seam of ``mp.core.Frame.subset``.
 
     Row gathering and relation renumbering are proven by
-    ``crates/molrs/src/core/frame.rs``; these check the return type, the row
+    ``crates/molrs-core/src/core/frame.rs``; these check the return type, the row
     normaliser (bool mask, int rows, negative wrap) and the error mapping.
     """
 

@@ -1,7 +1,7 @@
 """The polymer model of ``molpy.builder`` across the seam.
 
 Growth, sizes and system amounts are pinned by the Rust fragment tests in
-``crates/molrs/src/builder/polymer/``; these tests prove that Python
+``crates/molrs-builder/src/builder/polymer/``; these tests prove that Python
 constructs the model, samples it, gets its records and site graph back, and
 sees refusals as ``ValueError``. Templates are read from inline fragment
 bodies.

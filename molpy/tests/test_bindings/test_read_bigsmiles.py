@@ -3,7 +3,7 @@
 ``"bigsmiles"``.
 
 The grammar and the lowering are pinned by the Rust fragment tests in
-``crates/molrs/src/io/bigsmiles/``. Fixtures are inline strings.
+``crates/molrs-io/src/io/bigsmiles/``. Fixtures are inline strings.
 """
 
 from __future__ import annotations

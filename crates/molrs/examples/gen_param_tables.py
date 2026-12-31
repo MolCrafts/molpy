@@ -3,7 +3,7 @@
 
 molrs parses NO parameter text at runtime. This script reads the upstream tables
 from `$AMBERHOME` and emits typed Rust `const`s into
-`crates/molrs/src/ff/params/`. The emitted `.rs` is the single in-repo source
+`crates/molrs-ff/src/ff/params/`. The emitted `.rs` is the single in-repo source
 of truth: the raw `.DAT` / `.DEF` files are NOT vendored.
 
 Fourteen tables, from two upstream directories:
@@ -69,7 +69,7 @@ from pathlib import Path
 from typing import ClassVar
 
 REPO = Path(__file__).resolve().parents[3]
-OUT_DIR = REPO / "crates/molrs/src/ff/params"
+OUT_DIR = REPO / "crates/molrs-ff/src/ff/params"
 
 # Every emitted table opens by saying where it came from — which is the ONLY place
 # provenance belongs. It is not a directory name, and it is not the table's name:

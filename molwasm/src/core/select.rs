@@ -158,7 +158,7 @@ mod tests {
     use wasm_bindgen_test::*;
 
     /// The goldens every binding checks, owned by molrs.
-    const CASES: &str = include_str!("../../../crates/molrs/src/core/select/cases.json");
+    const CASES: &str = include_str!("../../../crates/molrs-core/src/core/select/cases.json");
     const UINT_COLUMNS: &[&str] = &["res_id", "mol_id", "atomi", "atomj"];
 
     fn get(object: &JsValue, key: &str) -> JsValue {

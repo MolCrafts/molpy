@@ -112,14 +112,10 @@ pub enum MolcDType {
     C128 = 12,
 }
 
-impl TryFrom<DType> for MolcDType {
-    type Error = String;
-
-    /// The C code of `dt`; a dtype this build of the C API has no code for
-    /// (molrs's `DType` is `non_exhaustive`) is an error naming it, never a
-    /// code standing in for it.
-    fn try_from(dt: DType) -> Result<Self, String> {
-        Ok(match dt {
+impl From<DType> for MolcDType {
+    /// The C code of `dt`. A new dtype of the core stops this from compiling until it has one.
+    fn from(dt: DType) -> Self {
+        match dt {
             DType::Float => Self::F64,
             DType::Int => Self::I32,
             DType::Bool => Self::Bool,
@@ -133,8 +129,7 @@ impl TryFrom<DType> for MolcDType {
             DType::U32 => Self::U32,
             DType::C64 => Self::C64,
             DType::C128 => Self::C128,
-            other => return Err(format!("the C API has no dtype code for {other:?}")),
-        })
+        }
     }
 }
 
@@ -187,11 +182,11 @@ mod tests {
 
     #[test]
     fn dtype_keeps_its_discriminants() {
-        assert_eq!(MolcDType::try_from(DType::Float).unwrap() as u8, 0);
-        assert_eq!(MolcDType::try_from(DType::Int).unwrap() as u8, 1);
-        assert_eq!(MolcDType::try_from(DType::Bool).unwrap() as u8, 2);
-        assert_eq!(MolcDType::try_from(DType::Uint).unwrap() as u8, 3);
-        assert_eq!(MolcDType::try_from(DType::String).unwrap() as u8, 4);
+        assert_eq!(MolcDType::from(DType::Float) as u8, 0);
+        assert_eq!(MolcDType::from(DType::Int) as u8, 1);
+        assert_eq!(MolcDType::from(DType::Bool) as u8, 2);
+        assert_eq!(MolcDType::from(DType::Uint) as u8, 3);
+        assert_eq!(MolcDType::from(DType::String) as u8, 4);
     }
 
     #[test]
@@ -199,7 +194,7 @@ mod tests {
         // The C constant is MOLC_D_TYPE_<name>: the variant's name must be
         // the core `DType::name()` for every dtype the core has.
         for dtype in DType::ALL {
-            let variant = format!("{:?}", MolcDType::try_from(dtype).unwrap()).to_lowercase();
+            let variant = format!("{:?}", MolcDType::from(dtype)).to_lowercase();
             assert_eq!(variant, dtype.name());
         }
     }

@@ -120,12 +120,12 @@ projection into the periodic subspace when nonperiodic cell vectors are oblique.
 ## Frozen evidence and default tests
 
 [mic-comparison-results.json](mic-comparison-results.json) records versions,
-counts, errors and counterexamples. `crates/molrs/src/core/simbox_oracle.json` contains
+counts, errors and counterexamples. `crates/molrs-core/src/core/simbox_oracle.json` contains
 114 MIC and 80 wrapping vector goldens with their input cells and tolerances.
 It includes both counterexamples above and an independently enumerated partial
 PBC counterexample.
 
-The comparison ran in a temporary, isolated Python environment. Per AGENTS.md,
+The comparison ran in a temporary, isolated Python environment. Per the skill `molpy-test`,
 scientific reference packages and the offline generator are not added to the
 default gate or committed as runtime test dependencies. Rust unit tests read
 only the frozen JSON, check the reduction inequalities, and check independent

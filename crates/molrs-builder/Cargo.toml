@@ -1,0 +1,32 @@
+[package]
+name = "molcrafts-molrs-builder"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Part of molcrafts-molrs: structure builders"
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "molrs_builder"
+
+[features]
+ff = ["dep:molrs-ff"]
+
+[dependencies]
+molrs-core = { workspace = true }
+molrs-perceive = { workspace = true }
+molrs-ff = { workspace = true, optional = true }
+indexmap.workspace = true
+ndarray.workspace = true
+rand.workspace = true
+rand_distr.workspace = true
+
+# With every feature, so that the tests of all parts share one build of each.
+[dev-dependencies]
+molrs-core = { workspace = true, features = ["rayon", "serde", "zarr"] }
+molrs-perceive = { workspace = true, features = ["rayon", "test-fixtures"] }
+molrs-ff = { workspace = true, features = ["rayon", "test-fixtures"] }
+molrs-compute = { workspace = true, features = ["rayon", "serde", "voronoi"] }
