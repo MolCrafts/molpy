@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run every ```python block of the manual, top to bottom per page.
 
-The manual is executable (AGENTS.md, "Documentation"): each page's python
+The manual is executable (skill molpy-docs): each page's python
 blocks run in order in one namespace, in a fresh interpreter whose working
 directory is an empty temporary directory, against the installed molpy, with
 the example scripts' directories (``molpy/examples``) on ``sys.path``. A

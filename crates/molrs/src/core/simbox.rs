@@ -2288,7 +2288,7 @@ mod tests {
         }
     }
     /// Frozen offline ASE 3.29.0 / freud-analysis 3.6.1 results. Scientific
-    /// software is deliberately absent from the default gate (AGENTS.md).
+    /// software is deliberately absent from the default gate (skill molpy-test).
     #[test]
     fn prepared_mic_matches_external_static_goldens() {
         let data: serde_json::Value =
