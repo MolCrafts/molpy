@@ -1,0 +1,37 @@
+[package]
+name = "molcrafts-molrs-ff"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Part of molcrafts-molrs: force fields: potentials, typifiers, parameters"
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "molrs_ff"
+
+[features]
+# What the tests of `ff` share with those of `molrs-io`. For dev-dependencies only.
+test-fixtures = ["molrs-perceive/test-fixtures"]
+rayon = ["dep:rayon", "molrs-core/rayon", "molrs-perceive/rayon"]
+
+[dependencies]
+molrs-core = { workspace = true }
+molrs-perceive = { workspace = true }
+indexmap.workspace = true
+libm.workspace = true
+ndarray.workspace = true
+num-complex.workspace = true
+rand.workspace = true
+rayon = { workspace = true, optional = true }
+rustfft.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true
+
+# With every feature, so that the tests of all parts share one build of each.
+[dev-dependencies]
+molrs-core = { workspace = true, features = ["rayon", "serde", "zarr"] }
+molrs-perceive = { workspace = true, features = ["rayon", "test-fixtures"] }

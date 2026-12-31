@@ -14,7 +14,7 @@ for the native binding/package gates; doctor checks prerequisites.
 
 ## Quick setup
 
-The repository holds the whole molpy project: the Rust core (`crates/molrs`,
+The repository holds the whole molpy project: the Rust core (`crates/molrs`, its parts `crates/molrs-*`,
 `crates/molrs-ffi`) and one directory per language binding — `molpy/`
 (Python), `molwasm/`, `molc/`, `molcxx/`. The Python binding is a maturin
 project: `molpy/Cargo.toml` + `molpy/src/` build the native module
@@ -91,6 +91,7 @@ scripts/check.sh python types             # molpy wheel, suite and stub check
 scripts/check.sh docs                     # this manual, --strict
 molci check                               # every check once
 cargo mrs-test                            # Rust core unit tests
+scripts/check.sh rust                     # only the parts of the core that the branch can break
 cd molpy && uv run --no-sync ruff format python tests   # auto-format Python
 ```
 

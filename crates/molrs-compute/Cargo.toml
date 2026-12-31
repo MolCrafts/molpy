@@ -1,0 +1,34 @@
+[package]
+name = "molcrafts-molrs-compute"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Part of molcrafts-molrs: trajectory analysis"
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "molrs_compute"
+
+[features]
+rayon = ["dep:rayon", "molrs-core/rayon"]
+serde = ["ndarray/serde", "molrs-core/serde"]
+voronoi = []
+
+[dependencies]
+molrs-core = { workspace = true }
+libm.workspace = true
+ndarray.workspace = true
+num-complex.workspace = true
+rand.workspace = true
+rayon = { workspace = true, optional = true }
+rustfft.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true
+
+# With every feature, so that the tests of all parts share one build of each.
+[dev-dependencies]
+molrs-core = { workspace = true, features = ["rayon", "serde", "zarr"] }

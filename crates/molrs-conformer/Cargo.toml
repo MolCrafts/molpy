@@ -1,0 +1,32 @@
+[package]
+name = "molcrafts-molrs-conformer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Part of molcrafts-molrs: 3D conformer generation"
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "molrs_conformer"
+
+[features]
+rayon = ["dep:rayon", "molrs-core/rayon", "molrs-perceive/rayon", "molrs-ff/rayon"]
+
+[dependencies]
+molrs-core = { workspace = true }
+molrs-perceive = { workspace = true }
+molrs-ff = { workspace = true }
+molrs-optimize = { workspace = true, features = ["ff"] }
+ndarray.workspace = true
+rand.workspace = true
+rayon = { workspace = true, optional = true }
+
+# With every feature, so that the tests of all parts share one build of each.
+[dev-dependencies]
+molrs-core = { workspace = true, features = ["rayon", "serde", "zarr"] }
+molrs-perceive = { workspace = true, features = ["rayon", "test-fixtures"] }
+molrs-ff = { workspace = true, features = ["rayon", "test-fixtures"] }
+molrs-optimize = { workspace = true, features = ["ff"] }

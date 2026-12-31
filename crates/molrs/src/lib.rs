@@ -1,8 +1,9 @@
 //! # molrs
 //!
-//! Unified molecular simulation toolkit. A single crate whose sub-systems are
-//! modules. Six are always compiled — `op`, `core`, `perceive`, `depict`,
-//! `simulation` and `optimize` (whose force-field optimizers need `ff`) — and the rest are
+//! Unified molecular simulation toolkit. Its sub-systems are crates of their own
+//! (`molcrafts-molrs-core`, `molcrafts-molrs-io`, ...), which this one re-exports as
+//! modules; depend on this one only. Seven are always there — `op`, `core`, `perceive`, `depict`,
+//! `surface`, `simulation` and `optimize` (whose force-field optimizers need `ff`) — and the rest are
 //! feature-gated: `builder`, `io`, `compute`, `ff`, `md`, `smiles`,
 //! `conformer`, and `stream`.
 //!
@@ -61,83 +62,21 @@
 
 #![warn(rustdoc::missing_crate_level_docs)]
 
-// Let in-crate paths refer to this crate by its public name `molrs::` (e.g.
-// `molrs::core::Frame`, `molrs::io::read_xyz`), matching how downstream code and
-// doctests spell them. The sub-system modules below use this alias for their
-// cross-module paths.
-extern crate self as molrs;
+pub use molrs_core::{core, op, props, simulation};
+pub use molrs_optimize::optimize;
+pub use molrs_perceive::{depict, perceive, surface};
 
-// Op is always compiled: the numeric base beneath core (vector, rigid-motion,
-// linear-algebra kernels). It names no other molrs module.
-pub mod op;
-
-// Core is always compiled: the data model (Frame, Block, Trajectory), the
-// molecular graph (MolGraph, Atomistic, Topology, Element), space (SimBox,
-// regions, neighbour search), numerics and units, all flat on `molrs::core`,
-// with the vocabularies `core::keys`, `core::schema` and `core::constants`.
-pub mod core;
-
-// Structure builders (graphene, nanotubes, self-avoiding walks, trace
-// assembly, …). Builders sit above `core` and produce frames / paths without
-// depending on feature-gated analysis or force fields; `full` includes them.
 #[cfg(feature = "builder")]
-pub mod builder;
-
-// Chemical perception: one layer above `core`, below `ff` / `conformer`.
-// Always compiled, except SMARTS (`perceive::smarts`), which parses its
-// patterns with the crate's line-notation grammar and so needs the `smiles`
-// feature.
-pub mod perceive;
-
-// Molecular surfaces as triangle meshes (voxel grids, marching cubes, hulls,
-// alpha shapes): one layer above `core`. Always compiled.
-pub mod surface;
-
-// The line notations' shared grammar (SMILES, SMARTS, SMILES fragment
-// bodies): one AST, scanner, parser, writer and error. Crate-private; its
-// public faces are `io::smiles` / `io::cgsmiles` and `perceive::smarts`, so
-// io and perceive build on it without depending on each other.
-#[cfg(feature = "smiles")]
-pub(crate) mod line_notation;
-
-#[cfg(feature = "io")]
-pub mod io;
-
+pub use molrs_builder::builder;
 #[cfg(feature = "compute")]
-pub mod compute;
-
-#[cfg(feature = "ff")]
-pub mod ff;
-
-// 2D depiction: drawing coordinates for a molecular graph. Always compiled
-// (core + perceive only), so every binding — molwasm included — has it.
-pub mod depict;
-
-// Geometry optimization; always compiled (its module docs say what needs `ff`).
-pub mod optimize;
-
-// The simulation protocol: what to run (stages, their algorithms, one unit
-// system), independent of the engine that runs it. Data over `core` only;
-// the engine codecs that write it are `io`'s. Always compiled.
-pub mod simulation;
-
-/// In-process MD. `md::MD` walks the LAMMPS phase list. Integrators,
-/// evaluators, and fixes are components mounted on that list. Energy kernels
-/// stay in [`ff::potential`] (the `md` feature enables `ff`).
-#[cfg(feature = "md")]
-pub mod md;
-
+pub use molrs_compute::compute;
 #[cfg(feature = "conformer")]
-pub mod conformer;
-
-// `serde::Serialize`/`Deserialize` for the core model (Frame/Block/Column/
-// SimBox). Impls only; no public items. Enabled by `serde` (and by `stream`).
-#[cfg(feature = "serde")]
-mod serialize;
-
-// Live `Frame` streaming: the transport encoding (MessagePack / JSON) over the
-// `serde`-serializable core model, plus the WebSocket server and control
-// commands that ride it. Kept out of `io` — and out of `full` — because it
-// pulls third-party runtime dependencies that `io` must not acquire.
+pub use molrs_conformer::conformer;
+#[cfg(feature = "ff")]
+pub use molrs_ff::ff;
+#[cfg(feature = "io")]
+pub use molrs_io::io;
+#[cfg(feature = "md")]
+pub use molrs_md::md;
 #[cfg(feature = "stream")]
-pub mod stream;
+pub use molrs_stream::stream;

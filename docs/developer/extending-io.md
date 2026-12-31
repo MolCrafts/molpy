@@ -17,7 +17,7 @@ belongs to one format lives in that format's submodule (`mp.io.smiles`,
 
 ## A new format goes into the Rust core
 
-Add the parser and writer to the Rust core (`crates/molrs/src/io/`) and bind them in the Python binding
+Add the parser and writer to the Rust core (`crates/molrs-io/src/io/`) and bind them in the Python binding
 (`molpy/src/io/`): a one-frame door at the top of `mp.io` (`read_<fmt>` /
 `write_<fmt>`), and the format's classes — multi-frame reader and writer,
 force-field reader and writer — in a `mp.io.<fmt>` submodule. A new function is listed in `molpy/python/molpy/io/__init__.py`'s import
@@ -102,6 +102,6 @@ see [Extending the Force Field](extending-forcefield.md#engines).
 
 ## Checklist
 
-- [ ] Parser and writer added to the Rust core (`molrs::io`, `crates/molrs/src/io/`) and bound in `molpy/src/io/`
+- [ ] Parser and writer added to the Rust core (`molrs::io`, `crates/molrs-io/src/io/`) and bound in `molpy/src/io/`
 - [ ] Round-trip tests (`write → read → compare`) in the Rust core; the binding's seam in `molpy/tests/test_bindings/`
 - [ ] Box stored on `frame.box`; exact-dtype metadata stored on `frame.meta`

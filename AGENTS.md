@@ -15,7 +15,8 @@ analysis. Atomiverse and other programs build on it; molpy never imports them.
 
 | Path | What | Published as |
 |---|---|---|
-| `crates/molrs/` | the Rust core, crate `molcrafts-molrs` (library `molrs`) | crates.io |
+| `crates/molrs-*/` | the Rust core, one crate per part: `core`, `perceive`, `compute`, `ff`, `optimize`, `builder`, `stream`, `io`, `conformer`, `md` | crates.io |
+| `crates/molrs/` | the crate that users name, `molcrafts-molrs` (library `molrs`): re-exports the parts | crates.io |
 | `crates/molrs-ffi/` | the ABI layer: handles and capsules, the only ABI contract | |
 | `molpy/` | Python: the pyo3 crate `molpy/src/` builds `molpy._core`; package in `molpy/python/molpy/`, tests in `molpy/tests/` | PyPI `molcrafts-molpy` |
 | `molwasm/` | WebAssembly | npm `@molcrafts/molwasm` |
@@ -29,8 +30,9 @@ There is no Python package `molrs`. Python imports `molpy`.
 ## Build and Test
 
 ```bash
-cargo mrs-test                         # unit tests of the core
-cargo mrs-test -- ff::potential        # one module, without a rebuild
+cargo mrs-test -p molcrafts-molrs-ff                 # unit tests of one part of the core
+cargo mrs-test -p molcrafts-molrs-ff -- potential    # some of them
+scripts/check.sh rust                  # clippy and tests of the parts that the branch can break
 scripts/check.sh python                # build the wheel, install it, run the Python suite
 uv --directory molpy run --no-sync pytest tests/test_io    # a part of it, after `python`
 scripts/check.sh docs                  # run and build the manual
@@ -38,6 +40,8 @@ scripts/check.sh docs                  # run and build the manual
 
 - Use the `cargo mrs-*` aliases of `.cargo/config.toml`. Another feature list compiles the
   whole core again.
+- A part of the core uses only the parts that its `Cargo.toml` names, and no two use each
+  other. `docs/developer/rust-core.md` has the order.
 - Run `pytest`, never `python -m pytest`: the suite must import the installed wheel.
 - While you work, run only the tests that your change can affect. The push runs the rest.
 - Never skip a test, weaken an assertion or add a special case to make a check pass. Either
@@ -104,7 +108,7 @@ uvx pre-commit install
 
 | Working on | Read |
 |---|---|
-| `crates/molrs/`, `molpy/python/molpy/`; public API, names, adding a feature | skill `molpy-source` |
+| `crates/molrs*/`, `molpy/python/molpy/`; public API, names, adding a feature | skill `molpy-source` |
 | `crates/molrs-ffi/`, `molpy/src/`, `molwasm/`, `molc/`, `molcxx/`, type stubs, capsules | skill `molpy-bindings`, after `molpy-source` |
 | Cargo manifests, `scripts/`, `.github/`, hooks, a red check | skill `molpy-build` |
 | unit tests in Rust, `molpy/tests/` | skill `molpy-test` |

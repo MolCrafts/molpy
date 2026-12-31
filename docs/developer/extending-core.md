@@ -39,7 +39,7 @@ intern live views on integer access and support column-style field reads
 
 No Python hook registers a new kind. A real new kind requires, in order:
 
-1. Define its storage and relation arity in the Rust core (`crates/molrs/src/core/`).
+1. Define its storage and relation arity in the Rust core (`crates/molrs-core/src/core/`).
 2. Teach native copy/merge/extract/topology and Frame projection about it.
 3. Expose a native view class and graph factory in the binding (`molpy/src/core/`).
 4. Export it from `molpy.core`: add it to the import from `molpy._core` and

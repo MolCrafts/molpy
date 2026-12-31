@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/molrs"]
+members = ["crates/molrs", "crates/molrs-*"]
 # The ABI layer (crates/molrs-ffi) and every language binding — molpy (Python),
 # molwasm, molc, molcxx — are standalone workspace roots with their own
 # `[workspace]`. Address them by `--manifest-path <dir>/Cargo.toml`, never `-p`.
@@ -16,6 +16,57 @@ license = "BSD-3-Clause"
 authors = ["MolCrafts"]
 repository = "https://github.com/MolCrafts/molpy"
 homepage = "https://github.com/MolCrafts/molpy"
+
+# The parts of the core. Each may use only the parts that its own manifest names; cargo
+# refuses a cycle. `molcrafts-molrs` re-exports them, and nothing else depends on them.
+[workspace.dependencies]
+molrs-core = { path = "crates/molrs-core", package = "molcrafts-molrs-core", version = "0.20.1", default-features = false }
+molrs-perceive = { path = "crates/molrs-perceive", package = "molcrafts-molrs-perceive", version = "0.20.1", default-features = false }
+molrs-compute = { path = "crates/molrs-compute", package = "molcrafts-molrs-compute", version = "0.20.1", default-features = false }
+molrs-ff = { path = "crates/molrs-ff", package = "molcrafts-molrs-ff", version = "0.20.1", default-features = false }
+molrs-optimize = { path = "crates/molrs-optimize", package = "molcrafts-molrs-optimize", version = "0.20.1", default-features = false }
+molrs-builder = { path = "crates/molrs-builder", package = "molcrafts-molrs-builder", version = "0.20.1", default-features = false }
+molrs-stream = { path = "crates/molrs-stream", package = "molcrafts-molrs-stream", version = "0.20.1", default-features = false }
+molrs-io = { path = "crates/molrs-io", package = "molcrafts-molrs-io", version = "0.20.1", default-features = false }
+molrs-conformer = { path = "crates/molrs-conformer", package = "molcrafts-molrs-conformer", version = "0.20.1", default-features = false }
+molrs-md = { path = "crates/molrs-md", package = "molcrafts-molrs-md", version = "0.20.1", default-features = false }
+
+flate2 = { version = "1.1", features = ["rust_backend"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+# Storage-width scalars for columns: a column that arrived as f32 or i64 leaves as the same width.
+half = { version = "2", default-features = false, features = ["num-traits", "std"] }
+# Insertion order of frame blocks, block columns and metadata. `serde`: the wire form keeps it.
+indexmap = { version = "2", features = ["serde"] }
+# Registers the ruzstd codec with zarrs.
+inventory = "0.3"
+# `lgamma` (Wigner, spherical harmonics) and `erf`/`erfc` (PME): none is in Rust's std.
+libm = "0.2"
+ndarray = "0.17"
+num-complex = "0.4"
+rand = "0.10"
+rand_distr = "0.6"
+rayon = "1.12"
+rmp-serde = "1"
+roxmltree = "0.21"
+rustfft = "6"
+# Pure-Rust zstd decoder, for builds without the C codecs (wasm32).
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+# `preserve_order`: the Zarr schema pin and group attributes are JSON objects whose key
+# order is the declared block / column / meta order.
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.11"
+slotmap = "1"
+smallvec = "1"
+tempfile = "3.0"
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tokio-tungstenite = "0.30"
+zarrs = { version = "0.23", default-features = false, features = ["ndarray"] }
+# `zip` writes the `.mrec.zip` that a closed directory store packs into, `zarrs_zip` reads
+# it. Only method 0 (stored) is ever written, so no compression backend is compiled.
+zarrs_zip = "0.5"
+zip = { version = "9", default-features = false }
 
 # Every binder root repeats these four keys verbatim (a standalone workspace
 # does not inherit them), so released wheels, C libs and the crate build alike.

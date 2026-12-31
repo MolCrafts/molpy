@@ -4,7 +4,7 @@ MolPy is a layered toolkit with explicit data flow and minimal magic. This page 
 
 ## Module responsibilities
 
-Each package has one job. The native classes are the Rust core's (`crates/molrs`),
+Each package has one job. The native classes are the Rust core's (`crates/molrs-*`),
 compiled into `molpy._core`, and Python keeps no parallel IR, I/O, geometry,
 units or regions. Every subsystem of the core has one molpy module of the
 same name — `core` (the stores, the graph hierarchy, the box, regions,

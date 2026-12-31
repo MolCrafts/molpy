@@ -15,8 +15,9 @@ compatibility: >-
 
 - **Always use the `cargo mrs-*` aliases** (`mrs-build`, `mrs-check`, `mrs-clippy`, `mrs-test`,
   `mrs-doctest`, `mrs-doc`). Another spelling of the features is another fingerprint and
-  compiles the whole core again; `full` alone also leaves out `zarr` and `filesystem`.
-- Only the filter after `--` may vary: `cargo mrs-test -- ff::potential` rebuilds nothing.
+  compiles the whole core again.
+- The core is one crate per part. Name the part: `cargo mrs-test -p molcrafts-molrs-ff`
+  compiles only `ff`. Without `-p` a command covers all of them.
 - Python runs in `molpy/.venv`: `uv --directory molpy run --no-sync ...`. The checks build one
   wheel, install it there and share it when their names are given together.
 - To see what users get, run `python -I`, which does not see the source tree.
@@ -29,7 +30,7 @@ compatibility: >-
 | `scripts/check.sh` | What it does |
 |---|---|
 | `repository` | one version everywhere, no platform module without `#[cfg]`, `uv.lock` up to date |
-| `rust`, `rustdoc` | clippy and unit tests of the core; its examples and documentation |
+| `rust`, `rustdoc` | clippy and unit tests of the core; its examples and documentation. Here only the parts that the branch changes and those that use them, on GitHub all |
 | `python` | wheel, type check with ty, Python suite; also on macOS |
 | `types` | mypy, and the stubs against the compiled module |
 | `binders` | clippy of every binding, tests of `crates/molrs-ffi` |
@@ -64,6 +65,9 @@ A skip, a longer time limit or a wider tolerance is not a fix.
 ## Gotchas
 
 - `cargo test <filter>` without the alias looks like the fast way and costs a full build.
+- `cargo mrs-doctest` finds no crate `molrs`; `scripts/check.sh rustdoc` passes it.
+- The release publishes every part. A new one needs its first version published by hand:
+  `docs/developer/release-process.md`.
 - A check in the push hook that is stopped by its time limit has not passed. The hook says
   which ones those are; GitHub runs them for `master`.
 - A new gate must be proven: break the code, watch it fail, restore.

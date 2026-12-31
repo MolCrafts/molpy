@@ -1,0 +1,32 @@
+[package]
+name = "molcrafts-molrs-stream"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Part of molcrafts-molrs: live frame streaming"
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "molrs_stream"
+
+[features]
+
+[dependencies]
+molrs-core = { workspace = true, features = ["serde"] }
+ndarray.workspace = true
+rmp-serde.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# WebSocket streaming is native only; on wasm32 this crate is the wire codec.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+futures-util.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+
+# With every feature, so that the tests of all parts share one build of each.
+[dev-dependencies]
+molrs-core = { workspace = true, features = ["rayon", "serde", "zarr"] }

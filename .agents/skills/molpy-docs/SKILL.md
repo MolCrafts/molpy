@@ -27,7 +27,7 @@ description: >-
 1. Find the page and its entry in `zensical.toml`. For a move, change the links to it too.
 2. Write code blocks with `import molpy as mp`. Keep each page independent of the others.
 3. Add a new public name to its page in `docs/api/`.
-4. Check with `scripts/check.sh docs`; for rustdoc also `cargo mrs-doctest`.
+4. Check with `scripts/check.sh docs`; for rustdoc also `scripts/check.sh rustdoc`.
 5. For a preview:
 
    ```bash

@@ -21,15 +21,39 @@ check_repository() {
     uv --directory molpy lock --check
 }
 
-check_rust() {
-    cargo --locked mrs-clippy -- -D warnings
-    cargo --locked mrs-test
+# The parts of the core that this branch can break; on GitHub, all of them.
+affected() {
+    read -ra PARTS <<< "$(python scripts/ci/affected.py)"
+    echo "parts of the core to check: ${PARTS[*]:-none}"
+    [ ${#PARTS[@]} -gt 0 ]
 }
 
-# --lib of mrs-test runs no rustdoc examples.
+check_rust() {
+    affected || return 0
+    cargo --locked mrs-clippy "${PARTS[@]}" -- -D warnings
+    cargo --locked mrs-test "${PARTS[@]}"
+}
+
+# The examples use the public crate `molrs`, which is built from the part that they
+# document. As a dependency of every part it would be compiled for every unit test too.
 check_rustdoc() {
-    cargo --locked mrs-doctest
-    RUSTDOCFLAGS="-D warnings" cargo --locked mrs-doc
+    affected || return 0
+    local target=${CARGO_TARGET_DIR:-$ROOT/target}/debug part
+    cargo --locked mrs-build --workspace
+    for part in "${PARTS[@]}"; do
+        case $part in --workspace | --package=molcrafts-molrs)
+            cargo --locked mrs-doctest --package=molcrafts-molrs ;;
+        esac
+    done
+    if [ "${PARTS[0]}" = --workspace ]; then PARTS+=(--exclude=molcrafts-molrs); fi
+    for part in "${!PARTS[@]}"; do
+        if [ "${PARTS[part]}" = --package=molcrafts-molrs ]; then unset "PARTS[part]"; fi
+    done
+    if [ ${#PARTS[@]} -gt 0 ]; then
+        RUSTDOCFLAGS="--extern molrs=$target/libmolrs.rlib -L dependency=$target/deps" \
+            cargo --locked mrs-doctest "${PARTS[@]}"
+    fi
+    RUSTDOCFLAGS="-D warnings" cargo --locked mrs-doc --workspace
 }
 
 # molpy's locked environment (molpy/uv.lock) with one wheel of the dev profile
@@ -138,10 +162,14 @@ check_conformance() {
 
 # What the release publishes, without publishing it.
 check_crate() {
-    cmp LICENSE crates/molrs/LICENSE
-    cargo package --list --locked --allow-dirty --manifest-path crates/molrs/Cargo.toml > "$WORK/contents"
-    grep -x LICENSE "$WORK/contents"
-    cargo publish --dry-run --locked --allow-dirty --manifest-path crates/molrs/Cargo.toml
+    local crate
+    for crate in crates/molrs crates/molrs-*; do
+        if [ "$crate" = crates/molrs-ffi ]; then continue; fi
+        cmp LICENSE "$crate/LICENSE"
+        cargo package --list --locked --allow-dirty --manifest-path "$crate/Cargo.toml" > "$WORK/contents"
+        grep -x LICENSE "$WORK/contents"
+    done
+    cargo publish --workspace --dry-run --locked --allow-dirty
 }
 
 check_wheel() {
@@ -152,17 +180,18 @@ check_wheel() {
 
 # For nightly.yml: the Rust suite with coverage, into .ci-out/.
 check_coverage() {
-    local host llvm exe
+    local host llvm exe programs=()
     mkdir -p .ci-out
     host=$(rustc -vV | awk '/^host: / { print $2 }')
     llvm=$(rustc --print sysroot)/lib/rustlib/$host/bin
     export RUSTFLAGS="-C instrument-coverage" CARGO_TERM_COLOR=never
     export LLVM_PROFILE_FILE="$WORK/molrs-%p-%m.profraw"
     cargo --locked mrs-test -- --color=never | tee .ci-out/cargo-test.log
-    exe=$(cargo --locked mrs-test --no-run --message-format=json | python scripts/ci/cargo_test_executable.py)
+    while read -r exe; do programs+=(--object "$exe"); done \
+        < <(cargo --locked mrs-test --no-run --message-format=json | python scripts/ci/cargo_test_executable.py)
     "$llvm/llvm-profdata" merge -sparse "$WORK"/*.profraw -o .ci-out/coverage.profdata
     "$llvm/llvm-cov" export -format=lcov -instr-profile=.ci-out/coverage.profdata \
-        "$exe" "$ROOT/crates/molrs" > .ci-out/lcov.info
+        "${programs[@]}" "$ROOT/crates" > .ci-out/lcov.info
 }
 
 [ $# -gt 0 ] || { sed -n '2,5p' "$0"; declare -F | sed -n 's/^declare -f check_/  /p'; exit 2; }

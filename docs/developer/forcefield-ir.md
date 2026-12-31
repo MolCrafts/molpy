@@ -1327,7 +1327,7 @@ only ([GROMACS topologies](#gromacs-topologies), [AMBER prmtop](#amber-prmtop)).
 
 One molecule per force-field family, read from its native format into the
 IR and written by the core to every format that can hold it
-(`ff::equivalence_check`):
+(`io::forcefield_checks::equivalence_check`):
 
 | Source | Family, molecule | Native format |
 |---|---|---|
@@ -1495,13 +1495,13 @@ reader refuses `ordering="smirnoff"`).
 - Every reader and writer against the IR: [Cross-format
   equivalence](#cross-format-equivalence) and [Completeness](#completeness).
 - Each style has a hand-value test against the LAMMPS manual's formula.
-- `ff::ir_invariance` holds the energies of GAFF-, OPLS-AA-,
+- `io::forcefield_checks::ir_invariance` holds the energies of GAFF-, OPLS-AA-,
   MMFF94- and UFF-typed acetanilide and of a GROMACS-, OpenMM- and
   LAMMPS-read hand molecule to pinned reference values, term by term, at
   1e-12 relative. The OpenMM improper equals the GROMACS-read value of the
   same improper and the hand value of OpenMM's formula; the OpenMM- and
   GROMACS-read Coulomb terms carry the engine's own constant.
-- The 1-4 mechanisms against each other (`ff::one_four_check`):
+- The 1-4 mechanisms against each other (`io::forcefield_checks::one_four_check`):
   `special_bonds` ½ equals per-pair scales ½ equals per-pair parameters
   ε/2, qᵢqⱼ/2; `w` = 1 equals per-pair rows of ε₁₄, σ₁₄; an override cell
   beats the weight and a null cell keeps it; forces are the gradient inside
@@ -1517,6 +1517,6 @@ reader refuses `ordering="smirnoff"`).
   charmm27, amber99sb-ildn and oplsaa fixtures written back by the GROMACS
   writer read as the same force field, and per-pair `[ pairs ]` parameters
   are refused by the LAMMPS writer by name.
-- OpenMM XML (`ff::openmm_check`): CHARMM36, AMBER ff14SB and OPLS-AA
+- OpenMM XML (`io::forcefield_checks::openmm_check`): CHARMM36, AMBER ff14SB and OPLS-AA
   fixtures read → write → read as the identity, and CHARMM's
   `dihedral charmm` form prices as its `one_four = "epsilon14"` form.

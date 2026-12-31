@@ -3,7 +3,7 @@ name: molpy-source
 description: >-
   Rules for molpy source code in Rust and Python: public API shape, names, data model, units,
   force-field conventions, and the steps to add a format, analysis or force-field style. Use
-  before writing or reviewing code in crates/molrs or molpy/python/molpy.
+  before writing or reviewing code in crates/molrs* or molpy/python/molpy.
 ---
 
 # molpy source conventions
@@ -13,7 +13,7 @@ For writing and for reviewing. Binding code also follows skill `molpy-bindings`.
 ## Hard rules
 
 - **Core first.** A kernel, parser, writer, typifier or topology algorithm goes into
-  `crates/molrs`. Python keeps what drives an external program, and nothing that only
+  `crates/molrs-*`. Python keeps what drives an external program, and nothing that only
   composes native calls: that is two calls at the call site, not a function.
 - **No swallowed error.** No `try`/`except`, and no dropped `Result` in Rust, except at an
   external boundary (file, subprocess, network, third-party library). There the error is
@@ -23,7 +23,7 @@ For writing and for reviewing. Binding code also follows skill `molpy-bindings`.
 - **Coordinates are the columns `x`, `y`, `z`.** Never a packed `xyz` column or key. `type` is a
   string label, `type_id` an unsigned index. Other names come from `mp.core.keys`; a reader
   translates the spelling of its format at the boundary.
-- **Parameters are committed Rust** under `crates/molrs/src/ff/params/`. Nothing parses
+- **Parameters are committed Rust** under `crates/molrs-ff/src/ff/params/`. Nothing parses
   parameter text at run time.
 - **Platform code stands behind `#[cfg]`** (check `repository`).
 - **Zero findings** of clippy, ruff, ty and mypy.

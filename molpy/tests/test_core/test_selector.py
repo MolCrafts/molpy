@@ -25,7 +25,8 @@ def _atoms() -> mp.Block:
 #: The selection goldens every molrs binding checks (Rust, WASM, Python).
 CASES = json.loads(
     (
-        Path(__file__).resolve().parents[3] / "crates/molrs/src/core/select/cases.json"
+        Path(__file__).resolve().parents[3]
+        / "crates/molrs-core/src/core/select/cases.json"
     ).read_text(encoding="utf-8")
 )
 _UINT_COLUMNS = {"res_id", "mol_id", "atomi", "atomj"}

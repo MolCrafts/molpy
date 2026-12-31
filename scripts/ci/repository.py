@@ -2,7 +2,8 @@
 """Facts about the sources that no compiler checks. Run from the repository root.
 
 - Every standalone binder manifest repeats ``[workspace.package].version`` in
-  ``[package]``, and every path dependency on a molrs crate pins it. A manifest
+  ``[package]``, and every path dependency on a molrs crate pins it, also those of
+  ``[workspace.dependencies]``. A manifest
   left behind would publish nothing new, since the registries skip an existing
   version, while the release reports success.
 - ``std::os::unix`` and ``std::os::windows`` stand behind a ``#[cfg]``. Without
@@ -24,7 +25,6 @@ MANIFESTS = (
     "molc/Cargo.toml",
     "molcxx/Cargo.toml",
 )
-CORE_PACKAGES = ("molcrafts-molrs", "molcrafts-molrs-ffi")
 OS_USE = re.compile(r"\bstd::os::(?:unix|windows)\b")
 
 
@@ -48,11 +48,14 @@ def versions() -> list[str]:
             found.append(f"{path}: [package].version is {own!r}, not {version!r}")
         for table in ("dependencies", "build-dependencies", "dev-dependencies"):
             for name, spec in manifest.get(table, {}).items():
-                if not isinstance(spec, dict) or spec.get("package", name) not in CORE_PACKAGES:
+                if not isinstance(spec, dict) or not spec.get("package", name).startswith("molcrafts-molrs"):
                     continue
                 if spec.get("version") != version:
                     pin = spec.get("version")
                     found.append(f"{path}: [{table}].{name} pins {pin!r}, not {version!r}")
+    for name, spec in load("Cargo.toml")["workspace"]["dependencies"].items():
+        if "path" in spec and spec["version"] != version:
+            found.append(f"Cargo.toml: {name} pins {spec['version']!r}, not {version!r}")
     return found
 
 

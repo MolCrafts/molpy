@@ -1,6 +1,6 @@
 """FFI seam of ``CloseContacts`` and ``RingPiercing``: arguments in, result
 arrays out, refusals as ``ValueError``. The geometry is proven by the unit
-tests in ``crates/molrs/src/compute/{contacts,piercing}/tests.rs``."""
+tests in ``crates/molrs-compute/src/compute/{contacts,piercing}/tests.rs``."""
 
 from __future__ import annotations
 

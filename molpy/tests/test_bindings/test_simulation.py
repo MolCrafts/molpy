@@ -1,7 +1,7 @@
 """The seam of ``molpy.simulation`` and the engine input writers.
 
-The Rust tests (``crates/molrs/src/simulation/tests.rs`` and each codec's
-``tests.rs`` under ``crates/molrs/src/io``) own the translations and the
+The Rust tests (``crates/molrs-core/src/simulation/tests.rs`` and each codec's
+``tests.rs`` under ``crates/molrs-io/src/io``) own the translations and the
 refusals; these prove the values cross, the writers write, and the errors
 map: a refusal to ``molpy.ff.ir.NoEngineFormError`` with its fields, a domain
 error to ``ValueError``.

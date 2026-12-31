@@ -126,7 +126,8 @@ page describes the full procedure.
 
 ## Directory organization
 
-- [`crates/molrs`](crates/molrs): The core library, crate `molcrafts-molrs`
+- [`crates/molrs`](crates/molrs): The core library, crate `molcrafts-molrs`, and
+  its parts `crates/molrs-*`
 - [`crates/molrs-ffi`](crates/molrs-ffi): Handles and capsules shared by the
   bindings; the only ABI layer
 - [`molpy`](molpy): Python package `molcrafts-molpy`, imported as `molpy`
