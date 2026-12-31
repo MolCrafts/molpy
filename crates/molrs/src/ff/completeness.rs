@@ -76,9 +76,13 @@ const NO_LMP_PAIR: &str =
 const CODEC_RT: &str = "ff/engine_codec_check.rs::every_builtin_codec_reads_back_what_it_writes";
 const CODEC_FILE: &str =
     "ff/engine_codec_check.rs::every_builtin_round_trips_through_an_include_at_the_same_energy";
-const CLASS2_X: &str =
-    "ff/engine_codec_check.rs::class2_cross_terms_are_written_at_zero_and_refused_otherwise";
+const CLASS2_X: &str = "io/lammps/coeff_sections.rs::class2_all_sections_roundtrip";
+const COULOMB_RT: &str =
+    "io/openmm_xml/writer.rs::stated_coulomb_prefactor_survives_xml_with_the_physical_charges";
+const OMM_COULOMB: &str = "a constant other than OpenMM's ONE_4PI_EPS0 is held by the writer's <Script>, which scales the charges of the System";
 const NO_ENGINE: &str = "ff/engine_codec_check.rs::engines_refuse_what_they_cannot_hold_by_name";
+const OMM_CROSS: &str =
+    "io/openmm_xml/writer.rs::an_expression_pair_cross_row_is_a_table_over_the_types";
 const OMM_REWRITE: &str =
     "ff/engine_codec_check.rs::the_openmm_rewrite_is_the_energy_in_openmm_units";
 const RUNTIME_LMP: &str =
@@ -137,7 +141,8 @@ const fn class2(kernel: &'static [&'static str], lammps: &'static [&'static str]
 }
 
 /// A pair style LAMMPS holds positionally (`pair_coeff i j` per row, no
-/// mixing): read, written and priced by `lmp run 0`.
+/// mixing): read, written and priced by `lmp run 0`; OpenMM's custom force
+/// takes its cross rows as tables.
 const fn positional_pair(kernel: &'static [&'static str]) -> [Cell; 9] {
     [
         Exact(kernel),
@@ -147,7 +152,10 @@ const fn positional_pair(kernel: &'static [&'static str]) -> [Cell; 9] {
         ]),
         Exact(&[CODEC_FILE]),
         Na("OpenMM has no tag of its form"),
-        Refused(NO_OMM_PAIR, &[NO_OMM]),
+        ExactWhere(
+            "the CustomNonbondedForce of its expression, its rows as type-pair tables; it does not mix, so a pair without a row is refused",
+            &[OMM_CROSS, NO_OMM],
+        ),
         Na("GROMACS has no directive of its form"),
         Refused(GMX_NONE, &[NO_ENGINE]),
         Na("AMBER's nonbonded is 12-6 Lennard-Jones"),
@@ -157,10 +165,9 @@ const fn positional_pair(kernel: &'static [&'static str]) -> [Cell; 9] {
 
 /// LAMMPS reads and writes it through its codec; the installed LAMMPS has
 /// no CLASS2 package, so no `lmp run 0` prices it.
-const CLASS2_LMP: &str = "through its codec (cross-term lines at zero, a non-zero one refused); not run by LAMMPS: the installed lmp has no CLASS2 package";
+const CLASS2_LMP: &str = "through the class2 codec, including named cross terms in source units";
 const GMX_NONE: &str = "GROMACS has no directive of its form (NoEngineForm)";
 const OMM_EXPR: &str = "the CustomBondForce / CustomAngleForce of its expression, rewritten exactly (held by OpenMM on bond fene, bond morse, angle class2)";
-const NO_OMM_PAIR: &str = "its parameters do not mix, so a pair's are a cross row's, which a CustomNonbondedForce has not";
 
 const MATRIX: &[Row] = &[
     // ── bonds ──
@@ -506,8 +513,12 @@ const MATRIX: &[Row] = &[
             ),
             Exact(&["io/openmm_xml/reader.rs::openmm_improper_reads_as_periodic_improper"]),
             ExactWhere(
-                "OpenMM orders the two outer atoms it finds first by element and index (its AMBER rule); a system whose stored order differs prices another dihedral",
-                &["io/openmm_xml/writer.rs::a_periodic_improper_round_trips_through_openmm_order"],
+                "a system's rows are priced in their own order (write_system); in a force field written alone, OpenMM orders the two outer atoms it finds first by element and index (its AMBER rule)",
+                &[
+                    "io/openmm_xml/writer.rs::a_periodic_improper_round_trips_through_openmm_order",
+                    "io/openmm_xml/writer/impropers.rs::a_periodic_improper_keeps_the_frame_order_wherever_its_centre_is",
+                    "io/openmm_xml/writer/impropers.rs::what_openmm_would_order_itself_is_stated_by_atom",
+                ],
             ),
             Exact(&["io/gromacs/top_reader.rs::dihedraltypes_funct_4_is_improper_periodic"]),
             Exact(&["io/gromacs/top_writer.rs::improper_periodic_is_dihedraltypes_code_4"]),
@@ -675,9 +686,9 @@ const MATRIX: &[Row] = &[
                 &[CODEC_FILE],
             ),
             Na("OpenMM has no lj/class2 tag"),
-            Refused(
-                "its kernel prices a row per pair (cross rows), which a CustomNonbondedForce has not",
-                &[NO_OMM],
+            ExactWhere(
+                "the CustomNonbondedForce of its expression, cross rows as type-pair tables",
+                &[OMM_CROSS],
             ),
             Na("GROMACS has no 9-6 Lennard-Jones"),
             Refused(GMX_NONE, &[NO_ENGINE]),
@@ -911,8 +922,8 @@ const MATRIX: &[Row] = &[
             Na(
                 "LAMMPS fixes qqr2e per units: priced at LAMMPS's (an AMBER field 3.5·10⁻⁵ above its own)",
             ),
-            Untested,
-            Na("OpenMM fixes ONE_4PI_EPS0: priced at OpenMM's"),
+            ExactWhere(OMM_COULOMB, &[COULOMB_RT]),
+            ExactWhere(OMM_COULOMB, &[COULOMB_RT]),
             Untested,
             Na("GROMACS fixes ONE_4PI_EPS0: priced at GROMACS's"),
             Exact(&["core/constants.rs::amber_coulomb_is_its_charge_factor_squared"]),

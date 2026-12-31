@@ -197,11 +197,9 @@ pub trait LammpsCodec: EngineCodec {
     /// One type's parameters from the numbers after its type field(s).
     fn read(&self, spec: &StyleSpec, values: &[&str]) -> Result<Params, String>;
 
-    /// The keywords of the further coefficient lines [`write`] emits.
-    ///
-    /// [`write`]: LammpsCodec::write
-    fn extra_keywords(&self) -> &'static [&'static str] {
-        &[]
+    /// Whether this style has a further coefficient line introduced by `keyword`.
+    fn accepts_extra(&self, _spec: &StyleSpec, _keyword: &str) -> bool {
+        false
     }
 
     /// A further coefficient line `<keyword> values…` of a type: `Ok` when
@@ -524,8 +522,13 @@ pub mod positional {
 
     /// `raw` as a number, an error naming `what` otherwise.
     pub fn number(what: &str, raw: &str) -> Result<F, String> {
-        raw.parse::<F>()
-            .map_err(|_| format!("{what} is not a number: {raw:?}"))
+        let value = raw
+            .parse::<F>()
+            .map_err(|_| format!("{what} is not a number: {raw:?}"))?;
+        if !value.is_finite() {
+            return Err(format!("{what} is not finite: {raw:?}"));
+        }
+        Ok(value)
     }
 
     /// The style-level keys a LAMMPS file never carries, which a writer

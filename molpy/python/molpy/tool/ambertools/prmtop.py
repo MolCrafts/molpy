@@ -382,7 +382,8 @@ class PrmtopTypifier(AmberTypifier):
     1-4 weights and its types, without the prmtop's atom-type row ids. The
     typed graph carries the file's special pairs: its exclusions and, where a
     1-4 scale differs from those weights, that scale. A GAFF prmtop therefore merges
-    with :class:`~molpy.ff.typifier.GaffTypifier`.
+    with :class:`~molpy.ff.typifier.GaffTypifier` or
+    :class:`~molpy.ff.typifier.Gaff2Typifier`.
     :class:`molpy.builder.AmberPolymerBuilder` assigns its chain's prmtop
     with it.
 

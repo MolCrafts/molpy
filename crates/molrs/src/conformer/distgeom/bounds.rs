@@ -8,8 +8,8 @@
 //!
 //! Scope: the organic main-group subset (H, C, N, O, F, S, Cl, Br, P, I) that
 //! `super::perceive` can type. The ring/fused-ring/macrocycle special cases of
-//! `set14Bounds` are ported for the common cases; the full bond-stereo (E/Z)
-//! and `useMacrocycle14config` branches are noted where partial (see `mod.rs`).
+//! `set14Bounds` are ported for common cases. A stereospecified double bond fixes
+//! every 1–4 path across its two endpoints in the declared reference order.
 
 // These lints are relaxed deliberately: this module is a line-by-line port of
 // RDKit's C++ bounds builder, and we keep the original control-flow structure
@@ -619,7 +619,27 @@ fn set_one_14(
     let mut du;
     let mut ptype = Path14Type::Other;
 
-    if let Some(rsize) = in_ring_size {
+    if let Some(trans) = p.stereo.trans([aid1, atm2, atm3, aid4]) {
+        // Each switch of the substituent at one end reverses cis/trans.
+        // Propagate the path flag to the 1–5 builder as well as its bounds.
+        let (target, paths) = if trans {
+            ptype = Path14Type::Trans;
+            (
+                compute14_dist_trans(bl1, bl2, bl3, ba12, ba23),
+                &mut comp.trans_paths,
+            )
+        } else {
+            ptype = Path14Type::Cis;
+            (
+                compute14_dist_cis(bl1, bl2, bl3, ba12, ba23),
+                &mut comp.cis_paths,
+            )
+        };
+        paths.insert((bid1, bid2, bid3));
+        paths.insert((bid3, bid2, bid1));
+        dl = target - GEN_DIST_TOL;
+        du = target + GEN_DIST_TOL;
+    } else if let Some(rsize) = in_ring_size {
         // _setInRing14Bounds: prefer cis for small sp2-sp2 in-ring paths.
         let mut prefer_cis = false;
         if rsize <= 8 && hyb2 == Hybridization::Sp2 && hyb3 == Hybridization::Sp2 {
@@ -654,8 +674,7 @@ fn set_one_14(
             du += GEN_DIST_TOL;
         }
     } else {
-        // _setChain14Bounds (no stereo / amide-trans forcing; ETKDG default
-        // lets amides roam cis↔trans).
+        // Chain path with no explicit double-bond configuration.
         let order2 = b2.order;
         if order2 >= 1.75 {
             // double middle bond

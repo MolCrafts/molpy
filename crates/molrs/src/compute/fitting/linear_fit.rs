@@ -11,6 +11,8 @@ use crate::compute::{Compute, ComputeError, TimeCorrelation};
 pub struct LinearFitResult {
     /// Fitted slope dC/dt. Units: `[C]/[t]`.
     pub slope: F,
+    /// Fitted change from the first to the last sample of the window.
+    pub fitted_change: F,
     /// Fitted intercept (the value of the line at `t = 0`). Units: `[C]`.
     pub intercept: F,
     /// Coefficient of determination r², dimensionless in `[0, 1]`; `1.0` for
@@ -20,6 +22,18 @@ pub struct LinearFitResult {
     pub fit_start: usize,
     /// Inclusive last lag index of the fitted window.
     pub fit_end: usize,
+}
+
+impl LinearFitResult {
+    /// Evaluate the fitted line at a new abscissa.
+    pub fn predict(&self, x: F) -> F {
+        self.slope.mul_add(x, self.intercept)
+    }
+
+    /// Three-dimensional Einstein coefficient in m²/s for an Å²/ps slope.
+    pub fn einstein_3d(&self) -> F {
+        self.slope * crate::core::unit_factors::ANGSTROM2_PER_PS_TO_M2_PER_S.get() / 6.
+    }
 }
 
 /// Ordinary-least-squares line through one channel of a correlation curve,
@@ -91,24 +105,22 @@ impl LinearFit {
         end: usize,
     ) -> Option<(F, F, F)> {
         let np = (end - start + 1) as F;
-        let (mut sx, mut sy, mut sxx, mut sxy) = (0.0, 0.0, 0.0, 0.0);
+        let x_mean = x[start..=end].iter().sum::<F>() / np;
+        let y_mean = y[start..=end].iter().sum::<F>() / np;
+        // Center before taking products: absolute simulation times can dwarf
+        // the span of a late fit window.
+        let mut variance = 0.0;
+        let mut covariance = 0.0;
         for i in start..=end {
-            let xi = x[i];
-            let yi = y[i];
-            sx += xi;
-            sy += yi;
-            sxx += xi * xi;
-            sxy += xi * yi;
+            let dx = x[i] - x_mean;
+            variance += dx * dx;
+            covariance += dx * (y[i] - y_mean);
         }
-        let denom = np * sxx - sx * sx;
-        if denom.abs() < F::EPSILON {
+        if variance == 0.0 {
             return None;
         }
-        let slope = (np * sxy - sx * sy) / denom;
-        let intercept = (sy - slope * sx) / np;
-
-        // r² = 1 − SS_res / SS_tot.
-        let y_mean = sy / np;
+        let slope = covariance / variance;
+        let intercept = y_mean - slope * x_mean;
         let mut ss_res = 0.0;
         let mut ss_tot = 0.0;
         for i in start..=end {
@@ -117,9 +129,10 @@ impl LinearFit {
             let dev = y[i] - y_mean;
             ss_tot += dev * dev;
         }
-        // Perfectly flat y (ss_tot == 0): the line is exact iff residuals vanish.
-        let r2 = if ss_tot.abs() < F::EPSILON {
-            if ss_res.abs() < F::EPSILON { 1.0 } else { 0.0 }
+        // Compare with a constant response in the original units. An
+        // absolute tolerance on the variance changes R² upon unit conversion.
+        let r2 = if ss_tot == 0. || y[start..=end].iter().all(|&v| v == y[start]) {
+            1.0
         } else {
             1.0 - ss_res / ss_tot
         };
@@ -148,6 +161,7 @@ impl Compute for LinearFit {
             })?;
         Ok(LinearFitResult {
             slope,
+            fitted_change: slope * (xs[fit_end] - xs[fit_start]),
             intercept,
             r2,
             fit_start,
@@ -190,6 +204,19 @@ mod tests {
 
     fn linspace(n: usize) -> Vec<F> {
         (0..n).map(|i| i as F).collect()
+    }
+
+    #[test]
+    fn small_units_preserve_residual_fraction() {
+        let fit = fit((0., 1.), &[0., 1., 2.], &[0., 1e-10, 0.]).unwrap();
+        assert!(fit.r2.abs() < 1e-12);
+        assert!((fit.predict(4.) - 1e-10 / 3.).abs() < 1e-24);
+    }
+    #[test]
+    fn small_trend_at_late_times() {
+        let fit = fit((0., 1.), &[1e12, 1e12 + 1., 1e12 + 2.], &[7., 8., 9.]).unwrap();
+        assert_eq!(fit.fitted_change, 2.);
+        assert_eq!(fit.slope, 1.);
     }
 
     #[test]

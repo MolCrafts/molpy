@@ -2,7 +2,7 @@
 //! `QlmTable`, `Steinhardt`, `Hexatic`, `SolidLiquid`,
 //! `ContinuousCoordination`, `Nematic` and `Cubatic`.
 
-use crate::array::ArrayArg2;
+use crate::array::{ArrayArg1, ArrayArg2};
 use molrs::compute::{
     Compute, ContinuousCoordination, ContinuousCoordinationInput, ContinuousCoordinationResult,
     Cubatic, CubaticInput, CubaticResult, Hexatic, HexaticInput, HexaticResult, Nematic,
@@ -14,13 +14,13 @@ use pyo3::prelude::*;
 use super::error::Result;
 use super::output::{ToPy, complex_array, list, py_result};
 use super::spec::described;
+use super::voronoi::PyVoronoiCells;
 use crate::core::neighborlist::PyNeighbors;
 
 /// Per-particle bond averages ``q_lm`` (or planar ``ψ_k``) of one order
 /// (``molrs::compute::QlmTable``).
 ///
-/// Read from ``SteinhardtResult.qlm(l)``; the input of ``SolidLiquid`` and
-/// ``ContinuousCoordination``.
+/// Read from ``SteinhardtResult.qlm(l)``; the input of ``SolidLiquid``.
 #[pyclass(module = "molpy.compute", name = "QlmTable", frozen)]
 pub(crate) struct PyQlmTable {
     pub(crate) inner: QlmTable,
@@ -149,7 +149,7 @@ py_result! {
     /// Continuous coordination per particle
     /// (``molrs::compute::ContinuousCoordinationResult``).
     PyContinuousCoordinationResult(ContinuousCoordinationResult) as "ContinuousCoordinationResult" {
-        l, coord
+        coord
     }
 }
 
@@ -159,8 +159,10 @@ py_result! {
 }
 
 py_result! {
-    /// The cubatic order and its director basis (``molrs::compute::CubaticResult``).
-    PyCubaticResult(CubaticResult) as "CubaticResult" { order, director_basis }
+    /// Cubatic order, fitted frame, fourth-rank tensors and particle scores (``molrs::compute::CubaticResult``).
+    PyCubaticResult(CubaticResult) as "CubaticResult" {
+        order, orientation, director_basis, global_tensor, cubatic_tensor, particle_order
+    }
 }
 
 /// Steinhardt bond-orientational order (``molrs::compute::Steinhardt``).
@@ -172,7 +174,7 @@ py_result! {
 /// average, wl, wl_normalize : bool, optional
 ///     Neighbour-averaged ``q_l``; also ``w_l``; normalize ``w_l``.
 ///
-/// ``compute(neighbors=)`` over a half-shell self-query ``Neighbors``.
+/// ``compute(neighbors=..., weights=None)``.
 #[pyclass(module = "molpy.compute", name = "Steinhardt", frozen)]
 pub(crate) struct PySteinhardt {
     inner: Steinhardt,
@@ -201,19 +203,28 @@ impl PySteinhardt {
         Ok(Self { inner })
     }
 
-    #[pyo3(signature = (*, neighbors))]
+    /// Average outgoing harmonics. Particles without usable bonds get NaN.
+    ///
+    /// Args:
+    ///     neighbors: Half-shell pairs or directed rows with displacement
+    ///         vectors. Both indices must use the same particle numbering.
+    ///         Supplied squared distances set the polar angle. Averaging
+    ///         includes every outgoing neighbor and propagates NaN.
+    ///     weights: Optional 1-D float64 array in pair order. Weights must be
+    ///         finite and nonnegative with positive total per particle with
+    ///         usable bonds. Defaults to unit weights.
+    #[pyo3(signature = (*, neighbors, weights = None))]
     fn compute(
         &self,
         py: Python<'_>,
         neighbors: PyRef<'_, PyNeighbors>,
+        weights: Option<ArrayArg1<'_, f64>>,
     ) -> Result<PySteinhardtResult> {
-        let out = {
-            let input = SteinhardtInput {
-                neighbors: &neighbors.inner,
-            };
-            py.detach(|| self.inner.compute(input))
-        }?;
-        Ok(out.into())
+        let input = SteinhardtInput {
+            neighbors: &neighbors.inner,
+            weights: weights.as_ref().map(|w| w.as_array()),
+        };
+        Ok(py.detach(|| self.inner.compute(input))?.into())
     }
 }
 
@@ -221,7 +232,7 @@ described!(PySteinhardt, Steinhardt);
 
 /// The k-atic bond order ``ψ_k`` of a 2-D system (``molrs::compute::Hexatic``).
 ///
-/// ``compute(neighbors=)``.
+/// ``compute(neighbors=..., weights=None)``.
 #[pyclass(module = "molpy.compute", name = "Hexatic", frozen)]
 pub(crate) struct PyHexatic {
     inner: Hexatic,
@@ -236,19 +247,26 @@ impl PyHexatic {
         })
     }
 
-    #[pyo3(signature = (*, neighbors))]
+    /// Average outgoing harmonics. Particles without usable bonds get NaN.
+    ///
+    /// Args:
+    ///     neighbors: Half-shell pairs or directed rows with displacement
+    ///         vectors. Both indices must use the same particle numbering.
+    ///     weights: Optional 1-D float64 array in pair order. Weights must be
+    ///         finite and nonnegative with positive total per particle with
+    ///         usable bonds. Defaults to unit weights.
+    #[pyo3(signature = (*, neighbors, weights = None))]
     fn compute(
         &self,
         py: Python<'_>,
         neighbors: PyRef<'_, PyNeighbors>,
+        weights: Option<ArrayArg1<'_, f64>>,
     ) -> Result<PyHexaticResult> {
-        let out = {
-            let input = HexaticInput {
-                neighbors: &neighbors.inner,
-            };
-            py.detach(|| self.inner.compute(input))
-        }?;
-        Ok(out.into())
+        let input = HexaticInput {
+            neighbors: &neighbors.inner,
+            weights: weights.as_ref().map(|w| w.as_array()),
+        };
+        Ok(py.detach(|| self.inner.compute(input))?.into())
     }
 }
 
@@ -260,8 +278,12 @@ described!(PyHexatic, Hexatic);
 /// Parameters
 /// ----------
 /// q_threshold : float, optional
+///     A finite bond score must exceed this threshold (default 0.7). Undefined
+///     scores never count. A finite zero norm gives a score of zero.
 /// n_threshold : int, optional
 /// normalize_q : bool, optional
+///     Divide the real dot product by both harmonic norms (default True).
+///     Set to False to use the raw dot product.
 ///
 /// ``compute(qlm=, neighbors=)`` with a ``QlmTable``.
 #[pyclass(module = "molpy.compute", name = "SolidLiquid", frozen)]
@@ -311,9 +333,12 @@ impl PySolidLiquid {
 
 described!(PySolidLiquid, SolidLiquid);
 
-/// Continuous coordination number (``molrs::compute::ContinuousCoordination``).
+/// Continuous coordination from Voronoi facet pyramids.
 ///
-/// ``compute(qlm=, neighbors=)`` with a ``QlmTable``.
+/// Args:
+///     powers: Finite powers in output order (default [2]).
+///     compute_log: Append the logarithmic index (default True).
+///     compute_exp: Append the exponential index (default True).
 #[pyclass(module = "molpy.compute", name = "ContinuousCoordination", frozen)]
 pub(crate) struct PyContinuousCoordination {
     inner: ContinuousCoordination,
@@ -322,23 +347,27 @@ pub(crate) struct PyContinuousCoordination {
 #[pymethods]
 impl PyContinuousCoordination {
     #[new]
-    fn new(power: f64) -> Result<Self> {
+    #[pyo3(signature = (*, powers=None, compute_log=None, compute_exp=None))]
+    fn new(
+        powers: Option<Vec<f64>>,
+        compute_log: Option<bool>,
+        compute_exp: Option<bool>,
+    ) -> Result<Self> {
         Ok(Self {
-            inner: ContinuousCoordination::new(power)?,
+            inner: ContinuousCoordination::new(powers, compute_log, compute_exp)?,
         })
     }
 
-    #[pyo3(signature = (*, qlm, neighbors))]
+    /// Compute one row per cell, counting each periodic image separately.
+    #[pyo3(signature = (*, cells))]
     fn compute(
         &self,
         py: Python<'_>,
-        qlm: PyRef<'_, PyQlmTable>,
-        neighbors: PyRef<'_, PyNeighbors>,
+        cells: PyRef<'_, PyVoronoiCells>,
     ) -> Result<PyContinuousCoordinationResult> {
         let out = {
             let input = ContinuousCoordinationInput {
-                qlm: &qlm.inner,
-                neighbors: &neighbors.inner,
+                cells: &cells.inner,
             };
             py.detach(|| self.inner.compute(input))
         }?;
@@ -379,7 +408,7 @@ impl PyNematic {
 
 described!(PyNematic, Nematic);
 
-/// Cubatic order of ``(N, 3)`` directors by simulated annealing
+/// Cubatic order of ``(N, 4)`` scalar-first quaternions by simulated annealing
 /// (``molrs::compute::Cubatic``).
 ///
 /// Parameters
@@ -387,7 +416,7 @@ described!(PyNematic, Nematic);
 /// seed, n_steps, n_chains : int, optional
 /// initial_temp, cooling_rate, min_temp : float, optional
 ///
-/// ``compute(directors=)``.
+/// ``compute(orientations=)``.
 #[pyclass(module = "molpy.compute", name = "Cubatic", frozen)]
 pub(crate) struct PyCubatic {
     inner: Cubatic,
@@ -435,11 +464,12 @@ impl PyCubatic {
         Ok(Self { inner })
     }
 
-    #[pyo3(signature = (*, directors))]
-    fn compute(&self, py: Python<'_>, directors: ArrayArg2<'_, f64>) -> Result<PyCubaticResult> {
+    /// Fit a cubic frame to nonzero quaternion rows (w, x, y, z).
+    #[pyo3(signature = (*, orientations))]
+    fn compute(&self, py: Python<'_>, orientations: ArrayArg2<'_, f64>) -> Result<PyCubaticResult> {
         let out = {
             let input = CubaticInput {
-                directors: directors.as_array(),
+                orientations: orientations.as_array(),
             };
             py.detach(|| self.inner.compute(input))
         }?;

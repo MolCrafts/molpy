@@ -115,15 +115,25 @@ again = mp.io.read_gro(Path("paracetamol.gro"))
 
 <code class="molpy-module__name">mp.engine</code>
 
-A typed system handed to GROMACS, LAMMPS or OpenMM as ready inputs.
+One simulation protocol, written as GROMACS, LAMMPS or OpenMM inputs.
 
 </div>
 
 ```python
 frame.box = mp.Box.cube(40.0)  # Å
 
+bath = mp.simulation.Dynamics(
+    "nvt",
+    50_000,
+    1.0,  # fs
+    thermostat=mp.simulation.Thermostat.Langevin(
+        temperature=300.0, friction=0.01, seed=1
+    ),
+)
 gromacs = mp.engine.GromacsEngine(check_executable=False)
-files = gromacs.generate_inputs(frame, ff, "paracetamol_md")
+files = gromacs.generate_inputs(
+    frame, ff, mp.simulation.Simulation("real", [bath]), "paracetamol_md"
+)
 ```
 
 </div>

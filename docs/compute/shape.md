@@ -274,3 +274,45 @@ ill-defined, and no code can fix that.
 - [Cluster](cluster.md) — produces the aggregates measured here
 - [Decomposition](decomposition.md) — reducing many shape descriptors at once
 - [Order](order.md) · [API reference](../api/compute.md)
+
+## Polymer persistence length
+
+A polymer retains some memory of its direction as you move along its
+backbone. To measure that memory, compare the unit tangents of bonds
+separated by $k$ steps along the chain. For $F$ frames of $P$ chains
+with $B$ bonds each, the mean dot product $C_k$ includes every one of
+the $FP(B-k)$ pairs at that separation. Pairs never span two chains.
+
+Supply disjoint, equally long lists of atom indices in backbone order.
+Each must trace an open path of at least two bonds. Either direction
+works. Bonds to unselected side groups are allowed. Give whole, unwrapped
+chains in Å because the analysis takes coordinate differences directly.
+The initial frame fixes the topology and atom count.
+
+Here the second bond turns by 60 degrees, so the correlation at one
+step is one half. Stretching the second frame preserves that angle.
+
+```python
+import numpy as np
+import molpy as mp
+
+positions = np.array([[0., 0., 0.], [1., 0., 0.], [1.5, np.sqrt(3) / 2, 0.]])
+acc = mp.compute.PersistenceLength().accumulator()
+acc.push(positions=positions, chains=[[0, 1, 2]], bonds=[[0, 1], [1, 2]])
+acc.push(positions=2 * positions)
+result = acc.finish()
+np.testing.assert_array_equal(result.counts, [4, 2])
+np.testing.assert_allclose(result.correlation, [1, 0.5])
+length, fitted = result.fit()
+np.testing.assert_allclose(length, 1 / np.log(2))
+```
+
+The mean backbone bond length on the first accepted frame sets
+`result.spacing`. The contour distances in `result.distances` are
+$x_k = k$ times that spacing. Both distances and persistence length are
+in Å. The fit minimizes the sum of squared differences between $C_k$
+and $\exp(-x_k/\ell_p)$, weighting every lag equally and including
+nonpositive values. Inspect the fitted curve alongside the observations
+to judge whether a single decay length describes the chain. If the fit
+cannot resolve a finite positive length, as for a perfectly straight
+chain, `fit()` raises `ValueError`. The measured curve remains available.

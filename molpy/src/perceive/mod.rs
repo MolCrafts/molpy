@@ -25,6 +25,7 @@
 
 mod rings;
 mod smarts;
+mod valence;
 
 use pyo3::prelude::*;
 
@@ -237,9 +238,17 @@ fn assign_rings_py(mol: &Bound<'_, PyAtomistic>) -> PyResult<()> {
 /// *kekulized*; one that does not is *perceived* from its integer bond
 /// numbers, rings, valences and electron counts, and any assignment it already
 /// stated is kept. Hydrogens are neither added nor required.
-#[pyfunction(name = "assign_aromaticity")]
-fn assign_aromaticity_py(mol: &Bound<'_, PyAtomistic>) -> PyResult<()> {
-    assign_in_place(mol, assign_aromaticity)
+///
+/// With ``reperceive=True``, localize declared bonds first and recompute
+/// *all* aromatic flags. This handles mixtures of lowercase and alternating
+/// single/double notation and rejects an impossible Kekulé assignment.
+#[pyfunction(name = "assign_aromaticity", signature = (mol, *, reperceive=false))]
+fn assign_aromaticity_py(mol: &Bound<'_, PyAtomistic>, reperceive: bool) -> PyResult<()> {
+    if reperceive {
+        assign_in_place(mol, molrs::perceive::reassign_aromaticity)
+    } else {
+        assign_in_place(mol, assign_aromaticity)
+    }
 }
 
 /// Add the hydrogens implied by each heavy atom's open valence.
@@ -259,10 +268,41 @@ fn add_hydrogens_py(py: Python<'_>, mol: &PyAtomistic) -> PyResult<Py<PyAtomisti
     mol.derive(py, out)
 }
 
+/// Remove terminal hydrogens, retaining port handles and stereo references.
+/// A new graph is returned. Explicit isotope or map labels on removed hydrogens
+/// are discarded.
+#[pyfunction]
+fn remove_hydrogens(py: Python<'_>, mol: &PyAtomistic) -> PyResult<Py<PyAtomistic>> {
+    let out = molrs::perceive::remove_hydrogens(mol.core()).map_err(molrs_error_to_pyerr)?;
+    mol.derive(py, out)
+}
+
+/// Check the declared tetrahedral and E/Z descriptors without changing them.
+///
+/// Args:
+///     mol: Molecular graph with explicit stereo labels.
+///     positions: Optional float64 positions in atom-table order in Å. Accepts
+///         shape (atoms, 3) or (frames, atoms, 3). Defaults to the graph's positions.
+///
+/// Raises:
+///     ValueError: A specified site has missing, degenerate or contradictory coordinates.
+#[pyfunction(signature=(mol,positions=None))]
+fn validate_stereo(
+    mol: &PyAtomistic,
+    positions: Option<crate::array::ArrayArgDyn<'_, f64>>,
+) -> PyResult<()> {
+    match positions {
+        None => molrs::perceive::validate_stereo(mol.core()),
+        Some(p) => molrs::perceive::validate_stereo_positions(mol.core(), p.as_array()),
+    }
+    .map_err(molrs_error_to_pyerr)
+}
+
 /// Perceive stereochemistry from 3-D coordinates and write it onto ``mol``,
 /// in place: a ``stereo`` prop appears only where a real descriptor was
 /// perceived — ``"CW"`` / ``"CCW"`` on atoms, ``"E"`` / ``"Z"`` /
-/// ``"either"`` on bonds.
+/// ``"either"`` on bonds. Equivalent branches are ignored, even when
+/// their external map numbers differ. Isotope labels can distinguish them.
 #[pyfunction(name = "assign_stereo")]
 fn assign_stereo_py(mol: &Bound<'_, PyAtomistic>) -> PyResult<()> {
     assign_in_place(mol, assign_stereo)
@@ -320,6 +360,14 @@ fn assign_bcc_bond_types_py(
 #[pyfunction(name = "assign_bond_orders")]
 fn assign_bond_orders_py(mol: &Bound<'_, PyAtomistic>) -> PyResult<()> {
     assign_in_place(mol, assign_bond_orders)
+}
+
+/// Infer localized bond orders and formal charges from connected,
+/// explicit-H organic connectivity. The assignment must be closed-shell
+/// and have the requested total charge. Failures leave the graph unchanged.
+#[pyfunction(signature = (mol, *, charge))]
+fn assign_lewis_structure(mol: &Bound<'_, PyAtomistic>, charge: i32) -> PyResult<()> {
+    assign_in_place(mol, |m| molrs::perceive::assign_lewis_structure(m, charge))
 }
 
 /// Assign a localized (Kekulé) ``bond_number`` to every aromatic bond of
@@ -470,23 +518,88 @@ impl PySubgraphMatcher {
     }
 }
 
+/// Estimate a non-periodic bond graph from distances in Å and a positive
+/// multiplier of sums of covalent radii. The molecule is not modified.
+#[pyfunction]
+fn perceive_connectivity(
+    mol: &PyAtomistic,
+    scale: f64,
+) -> PyResult<crate::core::topology::PyTopology> {
+    let inner =
+        molrs::perceive::perceive_connectivity(mol.core(), scale).map_err(molrs_error_to_pyerr)?;
+    Ok(crate::core::topology::PyTopology { inner })
+}
+
+/// Select a known number of bonds by increasing covalent distance ratio.
+///
+/// Args:
+///     mol: Finite molecule with Cartesian coordinates in ångströms.
+///     n_bonds: Number of distinct atom pairs to select.
+///
+/// Returns:
+///     A topology in atom-row order. Equal ratios favor the earlier pair.
+///
+/// Raises:
+///     ValueError: Too many bonds, invalid coordinates or missing radii.
+#[pyfunction]
+fn perceive_connectivity_by_count(
+    mol: &PyAtomistic,
+    n_bonds: usize,
+) -> PyResult<crate::core::topology::PyTopology> {
+    let inner = molrs::perceive::perceive_connectivity_by_count(mol.core(), n_bonds)
+        .map_err(molrs_error_to_pyerr)?;
+    Ok(crate::core::topology::PyTopology { inner })
+}
+
+/// Exact whole-molecule atom correspondences in query row order.
+/// Each entry in a correspondence is a target row, starting at zero.
+#[pyfunction]
+#[pyo3(signature=(query,target,*,stereo=true,max_matches=1))]
+fn perceive_atom_mappings(
+    query: &PyAtomistic,
+    target: &PyAtomistic,
+    stereo: bool,
+    max_matches: usize,
+) -> Vec<Vec<usize>> {
+    molrs::perceive::perceive_atom_mappings(query.core(), target.core(), stereo, max_matches)
+}
+
+/// First atom row of each exact molecular symmetry orbit. By default,
+/// automorphisms preserve tetrahedral and E/Z references.
+#[pyfunction]
+#[pyo3(signature=(mol,*,stereo=true))]
+fn perceive_atom_orbits(mol: &PyAtomistic, stereo: bool) -> PyResult<Vec<usize>> {
+    molrs::perceive::perceive_atom_orbits(mol.core(), stereo).map_err(molrs_error_to_pyerr)
+}
+
 /// Register `molpy.perceive`.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    valence::register(m)?;
     for f in [
+        wrap_pyfunction!(perceive_connectivity, m)?,
+        wrap_pyfunction!(perceive_connectivity_by_count, m)?,
+        wrap_pyfunction!(perceive_atom_mappings, m)?,
+        wrap_pyfunction!(perceive_atom_orbits, m)?,
         wrap_pyfunction!(assign_rings_py, m)?,
         wrap_pyfunction!(assign_aromaticity_py, m)?,
         wrap_pyfunction!(add_hydrogens_py, m)?,
         wrap_pyfunction!(assign_stereo_py, m)?,
+        wrap_pyfunction!(validate_stereo, m)?,
         wrap_pyfunction!(assign_rotatable_bonds_py, m)?,
         wrap_pyfunction!(assign_bcc_bond_types_py, m)?,
         wrap_pyfunction!(perceive_rotatable_bonds_py, m)?,
         wrap_pyfunction!(assign_bond_orders_py, m)?,
+        wrap_pyfunction!(assign_lewis_structure, m)?,
         wrap_pyfunction!(assign_kekule_bond_orders_py, m)?,
         wrap_pyfunction!(assign_equivalence_classes_py, m)?,
         wrap_pyfunction!(assign_symmetry_classes_py, m)?,
         wrap_pyfunction!(assign_small_rings_py, m)?,
         wrap_pyfunction!(perceive_linear_dihedrals_py, m)?,
         wrap_pyfunction!(rings::perceive_rings_py, m)?,
+        wrap_pyfunction!(rings::perceive_relevant_rings, m)?,
+        wrap_pyfunction!(rings::perceive_scaffold, m)?,
+        wrap_pyfunction!(rings::perceive_scaffold_signature, m)?,
+        wrap_pyfunction!(remove_hydrogens, m)?,
     ] {
         crate::add_function(m, "molpy.perceive", f)?;
     }

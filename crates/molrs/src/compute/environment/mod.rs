@@ -28,4 +28,6 @@ pub use environment_match::{EnvironmentMatch, EnvironmentMatchInput, Environment
 pub use local_bond_projection::{
     LocalBondProjection, LocalBondProjectionInput, LocalBondProjectionResult,
 };
-pub use local_descriptors::{LocalDescriptors, LocalDescriptorsInput, LocalDescriptorsResult};
+pub use local_descriptors::{
+    LocalDescriptorMode, LocalDescriptors, LocalDescriptorsInput, LocalDescriptorsResult,
+};

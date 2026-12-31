@@ -2,8 +2,8 @@
 //! `molrs::compute::{rdf, density, diffraction}`.
 //!
 //! `Rdf` is a frame-form compute: `compute` takes an array of per-frame
-//! `{ pairs }` objects and folds them one at a time, so every frame is
-//! normalised by its own box (the one its `Neighbors` table carries).
+//! `{ pairs }` objects and folds them one at a time, using the mean volume
+//! of the boxes carried by the neighbor tables.
 //!
 //! ```js
 //! const nl = new NeighborList(6.0);
@@ -85,6 +85,37 @@ impl Rdf {
         let mut accumulator = self.inner.accumulator();
         for frame in records(frames, "Rdf")? {
             let pairs = Fields::new(&frame, "Rdf")?.neighbors("pairs")?;
+            accumulator.push(&*pairs)?;
+        }
+        Ok(accumulator.finish()?.into())
+    }
+}
+
+output! {
+    /// Per-site counts, radial distributions and mean cumulative counts.
+    SiteRdfResult => mc::SiteRdfResult
+}
+
+/// Radial distributions by directed (query, reference) site pair.
+#[wasm_bindgen]
+pub struct SiteRdf {
+    inner: mc::SiteRdf,
+}
+
+#[wasm_bindgen]
+impl SiteRdf {
+    #[wasm_bindgen(constructor)]
+    pub fn new(n_bins: usize, r_max: F, r_min: F) -> Result<SiteRdf, JsError> {
+        Ok(Self {
+            inner: mc::SiteRdf::new(n_bins, r_max, r_min)?,
+        })
+    }
+
+    /// One directed cross-query table per frame, with stable site order.
+    pub fn compute(&self, frames: &JsValue) -> Result<SiteRdfResult, JsError> {
+        let mut accumulator = self.inner.accumulator();
+        for frame in records(frames, "SiteRdf")? {
+            let pairs = Fields::new(&frame, "SiteRdf")?.neighbors("pairs")?;
             accumulator.push(&*pairs)?;
         }
         Ok(accumulator.finish()?.into())
@@ -229,12 +260,14 @@ impl StaticStructureFactorDebye {
         Ok(Self { inner })
     }
 
-    /// `{ positions }`.
+    /// `{ positions, simbox? }`. A box enables minimum images along periodic axes.
     pub fn compute(&self, data: &JsValue) -> Result<StaticStructureFactorDebyeResult, JsError> {
         let data = Fields::new(data, "StaticStructureFactorDebye")?;
         let positions = data.matrix("positions", Some(3))?;
+        let simbox = data.opt_simbox("simbox")?;
         let input = mc::StaticStructureFactorDebyeInput {
             positions: positions.view(),
+            simbox: simbox.as_ref(),
         };
         Ok(self.inner.compute(input)?.into())
     }
@@ -320,9 +353,42 @@ impl DiffractionPattern {
     }
 }
 
+output! {
+    /// A series of bulk densities in g/cm³.
+    MassDensityResult => mc::MassDensityResult
+}
+/// Bulk density from particle masses in g/mol and volumes in nm³.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct MassDensity {
+    inner: mc::MassDensity,
+}
+#[wasm_bindgen]
+impl MassDensity {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> MassDensity {
+        Self::default()
+    }
+    /// `{ masses, volumes }`.
+    pub fn compute(&self, data: &JsValue) -> Result<MassDensityResult, JsError> {
+        let data = Fields::new(data, "MassDensity")?;
+        let masses = data.reals("masses")?;
+        let volumes = data.reals("volumes")?;
+        Ok(self
+            .inner
+            .compute(mc::MassDensityInput {
+                masses: masses.view(),
+                volumes: volumes.view(),
+            })?
+            .into())
+    }
+}
+
 described!(
     Rdf => mc::Rdf,
+    SiteRdf => mc::SiteRdf,
     CorrelationFunction => mc::CorrelationFunction,
+    MassDensity => mc::MassDensity,
     LocalDensity => mc::LocalDensity,
     GaussianDensity => mc::GaussianDensity,
     SphereVoxelization => mc::SphereVoxelization,

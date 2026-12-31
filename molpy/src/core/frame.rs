@@ -631,8 +631,33 @@ pub struct PyFrame {
     pub(crate) inner: FrameRef,
 }
 
+/// A Python argument borrowing the provider's current native Frame.
+pub(crate) struct FrameArg<'py>(PyRef<'py, PyFrame>);
+
+impl<'a, 'py> FromPyObject<'a, 'py> for FrameArg<'py> {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        let native = crate::protocol::native::<PyFrame>(&obj, "__molpy_frame__")?;
+        Ok(Self(native.try_borrow()?))
+    }
+}
+
+impl std::ops::Deref for FrameArg<'_> {
+    type Target = PyFrame;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 #[pymethods]
 impl PyFrame {
+    /// Borrow this frame for a consumer of the frame protocol.
+    fn __molpy_frame__(slf: &Bound<'_, Self>) -> Py<Self> {
+        slf.clone().unbind()
+    }
+
     /// Create a frame from blocks, metadata and a box (all optional).
     ///
     /// Copying an existing frame is :meth:`copy`, not ``Frame(frame)``.

@@ -9,12 +9,12 @@
 //! frame as a whole file. Every reader emits the canonical column names
 //! (`molpy.core.keys`); the format's own spelling never reaches Python.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use molrs::io::amber::{PrepAtom, PrepResidue};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyBytes, PyDict};
 use serde_json::Value as JsonValue;
 
 use super::source::{PySink, PySource};
@@ -255,7 +255,7 @@ frame_writer!(
     write_cif => molrs::io::write_cif
 );
 frame_reader!(
-    /// Read the first record of an MDL SDF / molfile (V2000). Every record:
+    /// Read the first record of an MDL SDF / molfile (V2000 or molecular V3000). Every record:
     /// :class:`molpy.io.sdf.SdfReader`.
     ///
     /// Parameters
@@ -269,6 +269,12 @@ frame_reader!(
     ///     ``atoms`` (``element``, ``id``, ``x``/``y``/``z``) and, when the
     ///     record has any, ``bonds``.
     read_sdf => molrs::io::read_sdf
+);
+frame_writer!(
+    /// Write one molecular V2000 record to a path or bytearray.
+    /// Coordinates are ångströms. An element or atomic number column is
+    /// required, and any bond must carry a bond class.
+    write_sdf => molrs::io::write_sdf
 );
 frame_reader!(
     /// Read an XSF (XCrySDen Structure File).
@@ -569,6 +575,9 @@ frame_writer!(
 ///     …), as LAMMPS's ``atom_style`` governs ``read_data``. Without it the
 ///     section's ``# style`` comment decides, and without that the column
 ///     count.
+/// atom_sections : dict[str, list[str]], optional
+///     Names of fix-defined sections and their ordered scalar float fields.
+///     Each section must supply one row per atom ID.
 ///
 /// Returns
 /// -------
@@ -577,31 +586,39 @@ frame_writer!(
 /// Raises
 /// ------
 /// OSError
-///     If the file cannot be opened or parsed, or ``atom_style`` is not an
+///     If the file cannot be opened.
+/// ValueError
+///     If the file cannot be parsed, or ``atom_style`` is not an
 ///     atom style.
 #[pyfunction]
-#[pyo3(signature = (source, atom_style = None))]
-pub fn read_lammps_data(source: PySource<'_>, atom_style: Option<&str>) -> PyResult<PyFrame> {
+#[pyo3(signature = (source, atom_style = None, *, atom_sections = None))]
+pub fn read_lammps_data(
+    source: PySource<'_>,
+    atom_style: Option<&str>,
+    atom_sections: Option<BTreeMap<String, Vec<String>>>,
+) -> PyResult<PyFrame> {
     use molrs::io::lammps::LammpsDataReader;
     use molrs::io::reader::{FrameReader, ReadSeek};
     let frame = source
-        .read(|src| match atom_style {
-            None => molrs::io::read_lammps_data(src),
-            Some(style) => {
-                let input: Box<dyn ReadSeek + '_> = match src {
-                    molrs::io::Source::Path(path) => molrs::io::reader::open_seekable(path)?,
-                    molrs::io::Source::Bytes(bytes) => Box::new(std::io::Cursor::new(bytes)),
-                };
-                LammpsDataReader::new(input)
-                    .with_atom_style(style)?
-                    .read()?
-                    .ok_or_else(|| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            "no frame in the LAMMPS data file",
-                        )
-                    })
+        .read(|src| {
+            let input: Box<dyn ReadSeek + '_> = match src {
+                molrs::io::Source::Path(path) => molrs::io::reader::open_seekable(path)?,
+                molrs::io::Source::Bytes(bytes) => Box::new(std::io::Cursor::new(bytes)),
+            };
+            let mut reader = LammpsDataReader::new(input);
+            if let Some(style) = atom_style {
+                reader = reader.with_atom_style(style)?;
             }
+            for (name, columns) in atom_sections.unwrap_or_default() {
+                let keys: Vec<_> = columns.iter().map(String::as_str).collect();
+                reader = reader.with_atom_section(&name, &keys)?;
+            }
+            reader.read()?.ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "no frame in the LAMMPS data file",
+                )
+            })
         })
         .map_err(io_error_to_pyerr)?;
     PyFrame::from_core_frame(frame)
@@ -624,9 +641,13 @@ pub fn read_lammps_data(source: PySource<'_>, atom_style: Option<&str>) -> PyRes
 /// frame : Frame
 ///     The frame to write.
 /// type_labels : dict[str, list[str]], optional
-///     Extra type labels per block (``{"atoms": [...], "bonds": [...]}``),
-///     declared in the file even when no row uses them; ids stay dense and
-///     follow the sorted labels. ``frame`` itself is not modified.
+///     Type labels per block, including unused types. String-typed blocks
+///     merge and sort labels. For a block with numeric type IDs only, supply
+///     all labels in ID order starting at one. Leaves the input unchanged.
+/// atom_sections : dict[str, list[str]], optional
+///     Additional sections for LAMMPS fixes. Each row starts with the atom ID
+///     followed by the requested custom float columns in order, in their
+///     stored units. Standard columns such as charge cannot be reused here.
 ///
 /// Raises
 /// ------
@@ -637,13 +658,14 @@ pub fn read_lammps_data(source: PySource<'_>, atom_style: Option<&str>) -> PyRes
 /// OSError
 ///     If the frame cannot be written.
 #[pyfunction]
-#[pyo3(signature = (sink, frame, *, type_labels = None, atom_style = None, units = None))]
+#[pyo3(signature = (sink, frame, *, type_labels = None, atom_style = None, units = None, atom_sections = None))]
 pub fn write_lammps_data(
     sink: PySink<'_>,
     frame: &PyFrame,
     type_labels: Option<BTreeMap<String, Vec<String>>>,
     atom_style: Option<String>,
     units: Option<String>,
+    atom_sections: Option<BTreeMap<String, Vec<String>>>,
 ) -> PyResult<()> {
     if let Some(ref units) = units {
         molrs::io::lammps::parse_lammps_units_style(units).map_err(PyValueError::new_err)?;
@@ -653,9 +675,13 @@ pub fn write_lammps_data(
         sink.put(
             |s| {
                 use molrs::io::writer::FrameWriter;
-                molrs::io::lammps::LammpsDataWriter::create(s)?
-                    .with_options(options)
-                    .write(f)
+                let mut writer =
+                    molrs::io::lammps::LammpsDataWriter::create(s)?.with_options(options);
+                for (name, columns) in atom_sections.unwrap_or_default() {
+                    let keys: Vec<_> = columns.iter().map(String::as_str).collect();
+                    writer = writer.with_atom_section(&name, &keys)?;
+                }
+                writer.write(f)
             },
             io_error_to_pyerr,
         )
@@ -877,8 +903,118 @@ fn py_to_prep_residue(residue: &Bound<'_, PyAny>) -> PyResult<PrepResidue> {
     })
 }
 
+/// Literal single-atom assignments in the active LAMMPS unit style.
+///
+/// Args:
+///     atom_id: Positive numeric atom ID.
+///
+/// Raises:
+///     ValueError: The ID is zero or exceeds the signed 64-bit engine range.
+#[pyclass(module = "molpy.io.lammps", name = "LammpsAtomSet", frozen)]
+struct PyLammpsAtomSet {
+    inner: molrs::io::lammps::LammpsAtomSet,
+}
+
+#[pymethods]
+impl PyLammpsAtomSet {
+    #[new]
+    fn new(atom_id: u64) -> PyResult<Self> {
+        let inner =
+            molrs::io::lammps::LammpsAtomSet::new(atom_id).map_err(crate::error::py_value_err)?;
+        Ok(Self { inner })
+    }
+
+    /// Render a single charge assignment without a trailing newline.
+    ///
+    /// Args:
+    ///     charge: Finite atomic charge.
+    ///
+    /// Returns:
+    ///     A complete ``set atom`` command.
+    fn charge(&self, charge: f64) -> PyResult<String> {
+        self.inner
+            .charge(charge)
+            .map_err(crate::error::py_value_err)
+    }
+
+    /// Render a Cartesian position assignment without a trailing newline.
+    ///
+    /// Args:
+    ///     xyz: Three finite coordinates in x, y, z order.
+    ///
+    /// Returns:
+    ///     A complete ``set atom`` command.
+    fn position(&self, xyz: [f64; 3]) -> PyResult<String> {
+        self.inner.position(xyz).map_err(crate::error::py_value_err)
+    }
+}
+
+/// Edit a LAMMPS data file line by line, preserving bytes outside charge tokens.
+///
+/// Args:
+///     charges: Finite replacement charge for each positive atom ID.
+///     atom_style: Expected explicit style, `full` or `amoeba`. Types must be numeric.
+///
+/// Keep the output private until `finish` succeeds. A failed edit cannot resume.
+#[pyclass(module = "molpy.io.lammps", name = "LammpsChargeEditor")]
+struct PyLammpsChargeEditor {
+    inner: Option<molrs::io::lammps::LammpsChargeEditor>,
+}
+
+#[pymethods]
+impl PyLammpsChargeEditor {
+    #[new]
+    #[pyo3(signature=(charges, *, atom_style="full"))]
+    fn new(charges: HashMap<i32, f64>, atom_style: &str) -> PyResult<Self> {
+        let editor = molrs::io::lammps::LammpsChargeEditor::new(charges, atom_style)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(Self {
+            inner: Some(editor),
+        })
+    }
+
+    /// Process one source line, including its original terminator.
+    ///
+    /// Args:
+    ///     line: Bytes of a single line from a binary input stream.
+    ///
+    /// Returns:
+    ///     The edited line, or the original bytes outside atom rows.
+    fn rewrite<'py>(&mut self, py: Python<'py>, line: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+        let writer = self
+            .inner
+            .as_mut()
+            .ok_or_else(|| PyValueError::new_err("charge edit is closed"))?;
+        let edited = writer
+            .rewrite(line)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(PyBytes::new(py, &edited))
+    }
+
+    /// Validate coverage and close the editor.
+    ///
+    /// Returns:
+    ///     The original atoms and bonds in source row order. Other sections pass
+    ///     through unchanged and are omitted from this frame.
+    ///
+    /// Raises:
+    ///     ValueError: Counts, identities or bond references do not match, or the edit is closed.
+    fn finish(&mut self) -> PyResult<PyFrame> {
+        let writer = self
+            .inner
+            .take()
+            .ok_or_else(|| PyValueError::new_err("charge edit is closed"))?;
+        let frame = writer
+            .finish()
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        PyFrame::from_core_frame(frame)
+    }
+}
+
 /// Register this module's doors flat on the native module, as `molpy.io`'s.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyLammpsAtomSet>()?;
+    m.add_class::<PyLammpsChargeEditor>()?;
     for door in [
         wrap_pyfunction!(read_pdb, m)?,
         wrap_pyfunction!(write_pdb, m)?,
@@ -891,6 +1027,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(read_cif, m)?,
         wrap_pyfunction!(write_cif, m)?,
         wrap_pyfunction!(read_sdf, m)?,
+        wrap_pyfunction!(write_sdf, m)?,
         wrap_pyfunction!(read_xsf, m)?,
         wrap_pyfunction!(write_xsf, m)?,
         wrap_pyfunction!(read_cp2k_input, m)?,

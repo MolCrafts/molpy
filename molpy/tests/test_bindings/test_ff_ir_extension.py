@@ -448,7 +448,7 @@ def typed_energy_forces(
     forces = np.column_stack(
         [np.asarray(work["atoms"][key]) for key in ("fx", "fy", "fz")]
     )
-    return float(work.meta["energy"]), forces
+    return float(work.meta["potential_energy"]), forces
 
 
 def test_a_python_pair_style_writes_as_lj_smooth_linear_and_prices_alike_at_both_doors() -> (

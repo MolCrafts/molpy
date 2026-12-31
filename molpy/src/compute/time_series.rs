@@ -7,13 +7,19 @@
 
 use crate::array::{ArrayArg1, ArrayArg2, ArrayArg3};
 use molrs::compute::{
-    Accumulate, Compute, Correlator, CorrelatorAccumulator, CorrelatorFrame, CorrelatorInput,
-    CurrentAcf, CurrentAcfInput, Derivative, DerivativeInput, DipoleAcf, DipoleAcfInput,
-    EnergyDrift, EnergyDriftAccumulator, EnergyDriftResult, EnergyDriftSample, LagKernel, Msd,
-    OneSidedSpectrum, OnsagerCorrelation, OnsagerInput, ReorientationAcf, ReorientationAcfInput,
-    RotationalAutocorrelation, RotationalAutocorrelationInput, Spectrum, SpectrumInput, Stream,
-    Survival, SurvivalInput, TimeCorrelation, Ttcf, TtcfInput, Unwrap, UnwrapInput, Vacf,
+    Accumulate, BinaryTransport, BinaryTransportInput, BinaryTransportResult, Compute, Correlator,
+    CorrelatorAccumulator, CorrelatorFrame, CorrelatorInput, CurrentAcf, CurrentAcfInput,
+    Derivative, DerivativeInput, DipoleAcf, DipoleAcfInput, DisplacementShells,
+    DisplacementShellsInput, DisplacementShellsResult, EnergyDrift, EnergyDriftAccumulator,
+    EnergyDriftResult, EnergyDriftSample, LagKernel, Msd, OneSidedSpectrum, OnsagerCorrelation,
+    OnsagerInput, OriginMoments, OriginMomentsInput, OriginMomentsResult, ReorientationAcf,
+    ReorientationAcfInput, RotationalAutocorrelation, RotationalAutocorrelationInput, RouseModes,
+    RouseModesInput, RouseModesResult, Spectrum, SpectrumInput, StateTransitions,
+    StateTransitionsInput, StateTransitionsResult, Stream, Survival, SurvivalInput,
+    TimeCorrelation, TorsionStates, TorsionStatesInput, TorsionStatesResult, Ttcf, TtcfInput,
+    Unwrap, UnwrapAccumulator, UnwrapInput, Vacf,
 };
+use molrs::compute::{ElapsedMsd, ElapsedMsdAccumulator, ElapsedMsdFrame, ElapsedMsdResult};
 use numpy::{IntoPyArray, PyArray2, PyArray3};
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
@@ -36,6 +42,10 @@ py_result! {
 
 #[pymethods]
 impl PyTimeCorrelation {
+    /// Difference of two identically sampled curves.
+    fn difference(&self, other: &Self) -> Result<Self> {
+        Ok(self.inner.difference(&other.inner)?.into())
+    }
     #[new]
     fn new(lag_times: ArrayArg1<'_, f64>, values: ArrayArg2<'_, f64>) -> Self {
         Self {
@@ -54,6 +64,24 @@ impl PyTimeCorrelation {
     #[getter]
     fn n_channels(&self) -> usize {
         self.inner.n_channels()
+    }
+
+    /// Divide each channel by its nonzero first sample.
+    fn normalized(&self) -> Result<Self> {
+        Ok(self.inner.normalized()?.into())
+    }
+    /// Take natural logs of positive times and values for a power-law fit.
+    fn log_log(&self) -> Result<Self> {
+        Ok(self.inner.log_log()?.into())
+    }
+    /// First sampled e-fold lag, or None if the observation window ends first.
+    fn decay_crossing(&self, channel: usize) -> Result<Option<f64>> {
+        Ok(self.inner.decay_crossing(channel)?)
+    }
+
+    /// First lag at or below 1/e of the initial value. Raises on right censoring.
+    fn decay_time(&self, channel: usize) -> Result<f64> {
+        Ok(self.inner.decay_time(channel)?)
     }
 
     /// Pickle as ``TimeCorrelation(lag_times, values)``.
@@ -779,6 +807,13 @@ impl PyUnwrap {
         }
     }
 
+    /// Start an independent continuous trajectory.
+    fn accumulator(&self) -> PyUnwrapAccumulator {
+        PyUnwrapAccumulator {
+            inner: self.inner.accumulator(),
+        }
+    }
+
     #[pyo3(signature = (*, positions, images = None, boxes))]
     fn compute<'py>(
         &self,
@@ -801,6 +836,42 @@ impl PyUnwrap {
 }
 
 described!(PyUnwrap, Unwrap);
+
+/// Streaming unwrapping with one previous sample per item.
+#[pyclass(module = "molpy.compute", name = "UnwrapAccumulator")]
+pub(crate) struct PyUnwrapAccumulator {
+    inner: UnwrapAccumulator,
+}
+
+#[pymethods]
+impl PyUnwrapAccumulator {
+    /// Return this frame's continuous coordinates.
+    ///
+    /// Args:
+    ///     positions: Wrapped (N, 3) coordinates.
+    ///     simbox: Current cell for the minimum image of each Cartesian
+    ///         step. Accumulated displacements retain their original scale.
+    ///     images: Optional (N, 3) int32 image flags for an absolute position.
+    ///
+    /// Returns:
+    ///     A new (N, 3) array. The first unflagged sample starts at its
+    ///     input coordinates when there is no preceding frame.
+    #[pyo3(signature = (positions, *, simbox, images=None))]
+    fn push<'py>(
+        &mut self,
+        py: Python<'py>,
+        positions: ArrayArg2<'py, f64>,
+        simbox: PyRef<'py, PyBox>,
+        images: Option<ArrayArg2<'py, i32>>,
+    ) -> Result<Bound<'py, PyArray2<f64>>> {
+        let out = self.inner.push(
+            positions.as_array(),
+            &simbox.inner,
+            images.as_ref().map(|i| i.as_array()),
+        )?;
+        Ok(out.into_pyarray(py))
+    }
+}
 
 /// The one-sided Fourier transform of a real signal
 /// (``molrs::compute::Spectrum``).
@@ -847,6 +918,73 @@ impl PySpectrum {
 }
 
 described!(PySpectrum, Spectrum);
+
+py_result! {
+    /// Sorted ``lag_times``, origin ``counts``, particle ``mean`` and ``per_item``
+    /// MSDs (lags by particles). Zero lag counts one self-pair per frame.
+    PyElapsedMsdResult(ElapsedMsdResult) as "ElapsedMsdResult" { lag_times, counts, mean, per_item }
+}
+
+/// All-origin MSD at every exact elapsed time, retaining all frames.
+#[pyclass(module = "molpy.compute", name = "ElapsedMsd", frozen)]
+struct PyElapsedMsd {
+    inner: ElapsedMsd,
+}
+
+#[pymethods]
+impl PyElapsedMsd {
+    #[new]
+    fn new() -> Self {
+        Self { inner: ElapsedMsd }
+    }
+
+    /// Start an independent trajectory.
+    fn accumulator(&self) -> PyElapsedMsdAccumulator {
+        PyElapsedMsdAccumulator {
+            inner: self.inner.accumulator(),
+        }
+    }
+}
+
+/// Accumulates squared displacements by elapsed time.
+#[pyclass(module = "molpy.compute", name = "ElapsedMsdAccumulator")]
+struct PyElapsedMsdAccumulator {
+    inner: ElapsedMsdAccumulator,
+}
+
+#[pymethods]
+impl PyElapsedMsdAccumulator {
+    /// Add one observation.
+    ///
+    /// Args:
+    ///     a: Continuous positions of shape (N, D) in stable particle order.
+    ///     time: Finite, strictly increasing physical timestamp.
+    ///     simbox: Optional box for detecting wrapped steps in 3D.
+    ///
+    /// Raises:
+    ///     ValueError: Invalid positions, time, elapsed interval or wrapped step.
+    #[pyo3(signature = (a, *, time, simbox = None))]
+    fn push(
+        &mut self,
+        a: ArrayArg2<'_, f64>,
+        time: f64,
+        simbox: Option<PyRef<'_, PyBox>>,
+    ) -> Result<()> {
+        self.inner.push(ElapsedMsdFrame {
+            a: a.as_array(),
+            time,
+            simbox: simbox.as_ref().map(|b| &b.inner),
+        })?;
+        Ok(())
+    }
+
+    /// Read both curves without consuming the trajectory. Requires at least one frame.
+    fn finish(&self) -> Result<PyElapsedMsdResult> {
+        Ok(self.inner.finish()?.into())
+    }
+}
+
+described!(PyElapsedMsd, ElapsedMsd);
 
 py_result! {
     /// The drift of a conserved energy (``molrs::compute::EnergyDriftResult``):
@@ -920,13 +1058,338 @@ impl PyEnergyDriftAccumulator {
 
 described!(PyEnergyDrift, EnergyDrift);
 
+py_result! {
+    /// Diffusion and collective terms in m²/s, sigma and sigma_ne in mS/cm.
+    PyBinaryTransportResult(BinaryTransportResult) as "BinaryTransportResult" { d_plus, d_minus, pp, mm, pm, self_pp, self_mm, distinct_pp, distinct_mm, sigma, sigma_ne, t_plus }
+}
+/// Einstein transport of a 1:1 salt with charge magnitude in elementary charges.
+#[pyclass(module = "molpy.compute", name = "BinaryTransport", frozen)]
+struct PyBinaryTransport {
+    inner: BinaryTransport,
+}
+#[pymethods]
+impl PyBinaryTransport {
+    #[new]
+    fn new(charge: f64) -> Result<Self> {
+        Ok(Self {
+            inner: BinaryTransport::new(charge)?,
+        })
+    }
+    /// Supply the selected lag window in ps with self +, self -, ++, --, +-
+    /// displacement channels in Å², volume in nm³ and temperature in K.
+    #[pyo3(signature=(*,correlation,pairs,volume,temperature))]
+    fn compute(
+        &self,
+        correlation: &PyTimeCorrelation,
+        pairs: usize,
+        volume: f64,
+        temperature: f64,
+    ) -> Result<PyBinaryTransportResult> {
+        Ok(self
+            .inner
+            .compute(BinaryTransportInput {
+                correlation: &correlation.inner,
+                pairs,
+                volume,
+                temperature,
+            })?
+            .into())
+    }
+}
+described!(PyBinaryTransport, BinaryTransport);
+
+py_result! {
+    /// Cosine modes of contiguous equal-length linear chains.
+    PyRouseModesResult(RouseModesResult) as "RouseModesResult" {amplitudes}
+}
+/// Cosine modes of contiguous equal-length linear chains.
+#[pyclass(module = "molpy.compute", name = "RouseModes", frozen)]
+struct PyRouseModes {
+    inner: RouseModes,
+}
+#[pymethods]
+impl PyRouseModes {
+    #[new]
+    fn new(beads: usize, modes: usize) -> Result<Self> {
+        Ok(Self {
+            inner: RouseModes::new(beads, modes)?,
+        })
+    }
+    /// Cosine modes of contiguous equal-length linear chains.
+    ///
+    /// Args:
+    ///     positions: Whole chain coordinates, frames × (chains · beads) × 3.
+    ///
+    /// Returns:
+    ///     RouseModesResult with amplitudes.
+    #[pyo3(signature=(*,positions))]
+    fn compute(&self, positions: crate::array::ArrayArg3<'_, f64>) -> Result<PyRouseModesResult> {
+        Ok(self
+            .inner
+            .compute(RouseModesInput {
+                positions: positions.as_array(),
+            })?
+            .into())
+    }
+}
+described!(PyRouseModes, RouseModes);
+
+py_result! {
+    /// Lagged vector moments grouped by the label at each time origin.
+    PyOriginMomentsResult(OriginMomentsResult) as "OriginMomentsResult" {counts,product,normalized,msd,fourth,alpha2}
+}
+/// Lagged vector moments grouped by the label at each time origin.
+#[pyclass(module = "molpy.compute", name = "OriginMoments", frozen)]
+struct PyOriginMoments {
+    inner: OriginMoments,
+}
+#[pymethods]
+impl PyOriginMoments {
+    #[new]
+    fn new(n_groups: usize, stride: usize) -> Result<Self> {
+        Ok(Self {
+            inner: OriginMoments::new(n_groups, stride)?,
+        })
+    }
+    /// Lagged vector moments grouped by the label at each time origin.
+    ///
+    /// Args:
+    ///     vectors: Frames × items × components, unwrapped for displacements.
+    ///     groups: Frame-by-item integer labels starting at zero.
+    ///     lags: Requested lags in frames.
+    ///
+    /// Returns:
+    ///     OriginMomentsResult with counts, product, normalized, msd, fourth, alpha2.
+    #[pyo3(signature=(*,vectors,groups,lags))]
+    fn compute(
+        &self,
+        vectors: crate::array::ArrayArg3<'_, f64>,
+        groups: crate::array::ArrayArg2<'_, f64>,
+        lags: Vec<usize>,
+    ) -> Result<PyOriginMomentsResult> {
+        Ok(self
+            .inner
+            .compute(OriginMomentsInput {
+                vectors: vectors.as_array(),
+                groups: groups.as_array(),
+                lags: &lags,
+            })?
+            .into())
+    }
+}
+described!(PyOriginMoments, OriginMoments);
+
+py_result! {
+    /// Signed rotamers, unit-circle coordinates and adjacent simultaneous jumps.
+    PyTorsionStatesResult(TorsionStatesResult) as "TorsionStatesResult" {states,binary,rotors,fractions,joint_jump,independent_jump,neighbor_given_jump}
+}
+/// Signed rotamers, unit-circle coordinates and adjacent simultaneous jumps.
+#[pyclass(module = "molpy.compute", name = "TorsionStates", frozen)]
+struct PyTorsionStates {
+    inner: TorsionStates,
+}
+#[pymethods]
+impl PyTorsionStates {
+    #[new]
+    fn new(trans_cutoff: f64, chain_length: usize) -> Result<Self> {
+        Ok(Self {
+            inner: TorsionStates::new(trans_cutoff, chain_length)?,
+        })
+    }
+    /// Signed rotamers, unit-circle coordinates and adjacent simultaneous jumps.
+    ///
+    /// Args:
+    ///     angles: Frames × ordered torsions, radians in [−π, π].
+    ///
+    /// Returns:
+    ///     TorsionStatesResult with states, binary, rotors, fractions, joint_jump, independent_jump, neighbor_given_jump.
+    #[pyo3(signature=(*,angles))]
+    fn compute(&self, angles: crate::array::ArrayArg2<'_, f64>) -> Result<PyTorsionStatesResult> {
+        Ok(self
+            .inner
+            .compute(TorsionStatesInput {
+                angles: angles.as_array(),
+            })?
+            .into())
+    }
+}
+described!(PyTorsionStates, TorsionStates);
+
+py_result! {
+    /// Lagged transition kinetics and Chapman–Kolmogorov diagnostics.
+    PyStateTransitionsResult(StateTransitionsResult) as "StateTransitionsResult" {counts,probabilities,conditional,jump_probability,exit_rate,lifetime,rate,eigenvalues,implied,its_change,ck2,ck4,direct2,direct4}
+}
+/// Lagged transition kinetics and Chapman–Kolmogorov diagnostics.
+#[pyclass(module = "molpy.compute", name = "StateTransitions", frozen)]
+struct PyStateTransitions {
+    inner: StateTransitions,
+}
+#[pymethods]
+impl PyStateTransitions {
+    /// Split current labels by elapsed samples in the current residence class.
+    fn residence_groups<'py>(
+        &self,
+        py: Python<'py>,
+        groups: ArrayArg2<'_, f64>,
+        classes: Vec<usize>,
+        thresholds: Vec<usize>,
+    ) -> Result<Bound<'py, PyAny>> {
+        Ok(self
+            .inner
+            .residence_groups(groups.as_array(), &classes, &thresholds)?
+            .to_py(py)?)
+    }
+    #[new]
+    fn new(n_states: usize, n_groups: usize) -> Result<Self> {
+        Ok(Self {
+            inner: StateTransitions::new(n_states, n_groups)?,
+        })
+    }
+    /// Lagged transition kinetics and Chapman–Kolmogorov diagnostics.
+    ///
+    /// Args:
+    ///     states: Frames × items, integer conformational labels from zero.
+    ///     groups: Matching environmental labels from zero.
+    ///     lag: Positive lag in samples, with four lags available.
+    ///     dt: Time per sample.
+    ///
+    /// Returns:
+    ///     StateTransitionsResult with counts, probabilities, conditional, jump_probability, exit_rate, lifetime, rate, eigenvalues, implied, its_change, ck2, ck4, direct2, direct4.
+    #[pyo3(signature=(*,states,groups,lag,dt))]
+    fn compute(
+        &self,
+        states: crate::array::ArrayArg2<'_, f64>,
+        groups: crate::array::ArrayArg2<'_, f64>,
+        lag: usize,
+        dt: f64,
+    ) -> Result<PyStateTransitionsResult> {
+        Ok(self
+            .inner
+            .compute(StateTransitionsInput {
+                states: states.as_array(),
+                groups: groups.as_array(),
+                lag,
+                dt,
+            })?
+            .into())
+    }
+}
+described!(PyStateTransitions, StateTransitions);
+
+#[pymethods]
+impl PyStateTransitionsResult {
+    /// Number of eligible origins per state.
+    #[getter]
+    fn origin_counts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.inner.origin_counts().to_py(py)
+    }
+    /// Normalize a pooled count matrix row by row.
+    #[staticmethod]
+    fn pooled<'py>(py: Python<'py>, counts: ArrayArg2<'_, f64>) -> Result<Bound<'py, PyAny>> {
+        Ok(StateTransitionsResult::pooled(counts.as_array())?.to_py(py)?)
+    }
+
+    /// Weighted row total variation against a reference kernel.
+    fn distance(&self, reference: ArrayArg2<'_, f64>) -> Result<f64> {
+        Ok(self.inner.distance(reference.as_array())?)
+    }
+}
+
+py_result! {
+    /// Distinct displacement dot products by initial radial or chain separation.
+    PyDisplacementShellsResult(DisplacementShellsResult) as "DisplacementShellsResult" {edges,half_box,counts,correlation,cumulative,tail,tail_pairs,tail_mean,full,origins}
+}
+/// Distinct displacement dot products by initial radial or chain separation.
+#[pyclass(module = "molpy.compute", name = "DisplacementShells", frozen)]
+struct PyDisplacementShells {
+    inner: DisplacementShells,
+}
+#[pymethods]
+impl PyDisplacementShells {
+    #[new]
+    fn new(n_bins: usize, stride: usize, self_query: bool, chain_length: usize) -> Result<Self> {
+        Ok(Self {
+            inner: DisplacementShells::new(n_bins, stride, self_query, chain_length)?,
+        })
+    }
+    /// Distinct displacement dot products by initial radial or chain separation.
+    ///
+    /// Args:
+    ///     a: Unwrapped first population in a common frame.
+    ///     b: Unwrapped second population in that frame.
+    ///     initial_a: Physical first-population coordinates for initial distances.
+    ///     initial_b: Physical second-population coordinates for initial distances.
+    ///     boxes: One periodic cell per sample.
+    ///     lags: Lags in frames.
+    ///
+    /// Returns:
+    ///     DisplacementShellsResult with edges, half_box, counts, correlation, cumulative, tail, full, origins.
+    #[pyo3(signature=(*,a,b,initial_a,initial_b,boxes,lags))]
+    fn compute(
+        &self,
+        a: crate::array::ArrayArg3<'_, f64>,
+        b: crate::array::ArrayArg3<'_, f64>,
+        initial_a: crate::array::ArrayArg3<'_, f64>,
+        initial_b: crate::array::ArrayArg3<'_, f64>,
+        boxes: Vec<PyRef<'_, crate::core::simbox::PyBox>>,
+        lags: Vec<usize>,
+    ) -> Result<PyDisplacementShellsResult> {
+        let boxes = args::boxes(&boxes);
+        Ok(self
+            .inner
+            .compute(DisplacementShellsInput {
+                a: a.as_array(),
+                b: b.as_array(),
+                initial_a: initial_a.as_array(),
+                initial_b: initial_b.as_array(),
+                boxes: &boxes,
+                lags: &lags,
+            })?
+            .into())
+    }
+}
+described!(PyDisplacementShells, DisplacementShells);
+
+#[pymethods]
+impl PyDisplacementShellsResult {
+    /// Convert one per-pair value per lag to a predicted sum outside each cutoff.
+    fn uniform_tail<'py>(
+        &self,
+        py: Python<'py>,
+        background: ArrayArg1<'_, f64>,
+    ) -> Result<Bound<'py, PyAny>> {
+        Ok(self.inner.uniform_tail(background.as_array())?.to_py(py)?)
+    }
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyDisplacementShells>()?;
+    m.add_class::<PyDisplacementShellsResult>()?;
+
+    m.add_class::<PyStateTransitions>()?;
+    m.add_class::<PyStateTransitionsResult>()?;
+
+    m.add_class::<PyTorsionStates>()?;
+    m.add_class::<PyTorsionStatesResult>()?;
+
+    m.add_class::<PyOriginMoments>()?;
+    m.add_class::<PyOriginMomentsResult>()?;
+
+    m.add_class::<PyRouseModes>()?;
+    m.add_class::<PyRouseModesResult>()?;
+
+    m.add_class::<PyBinaryTransport>()?;
+    m.add_class::<PyBinaryTransportResult>()?;
+
     m.add_class::<PyTimeCorrelation>()?;
     m.add_class::<PyEnergyDriftResult>()?;
     m.add_class::<PyEnergyDrift>()?;
     m.add_class::<PyEnergyDriftAccumulator>()?;
     m.add_class::<PyOneSidedSpectrum>()?;
     m.add_class::<PyCorrelator>()?;
+    m.add_class::<PyElapsedMsd>()?;
+    m.add_class::<PyElapsedMsdAccumulator>()?;
+    m.add_class::<PyElapsedMsdResult>()?;
     m.add_class::<PyMsd>()?;
     m.add_class::<PyVacf>()?;
     m.add_class::<PyCorrelatorAccumulator>()?;
@@ -939,6 +1402,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySurvival>()?;
     m.add_class::<PyDerivative>()?;
     m.add_class::<PyUnwrap>()?;
+    m.add_class::<PyUnwrapAccumulator>()?;
     m.add_class::<PySpectrum>()?;
     Ok(())
 }

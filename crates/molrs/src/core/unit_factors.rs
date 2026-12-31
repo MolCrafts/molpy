@@ -44,3 +44,13 @@ pub static KCAL_ANGSTROM2_TO_KJ_NM2: UnitFactor = UnitFactor::new("kcal/angstrom
 pub static KCAL_ANGSTROM_TO_KJ_NM: UnitFactor = UnitFactor::new("kcal*angstrom", "kJ*nm");
 /// kJ·nm → kcal·Å: a Coulomb constant, kJ·nm·mol⁻¹·e⁻² → kcal·Å·mol⁻¹·e⁻².
 pub static KJ_NM_TO_KCAL_ANGSTROM: UnitFactor = UnitFactor::new("kJ*nm", "kcal*angstrom");
+
+/// Bulk density from topology masses (g/mol) and GROMACS volumes (nm³).
+pub static MOLAR_MASS_PER_NM3_TO_G_PER_CM3: UnitFactor =
+    UnitFactor::new("gram_per_mole / nanometer ** 3", "gram / centimeter ** 3");
+/// Diffusivity in Å²/ps to m²/s.
+pub static ANGSTROM2_PER_PS_TO_M2_PER_S: UnitFactor = UnitFactor::new("angstrom^2/ps", "m^2/s");
+/// Volume in nm³ to m³.
+pub static NM3_TO_M3: UnitFactor = UnitFactor::new("nm^3", "m^3");
+/// Conductivity S/m to mS/cm. The voltage denominator is unchanged.
+pub static S_PER_M_TO_MS_PER_CM: UnitFactor = UnitFactor::new("ampere/m", "milliampere/cm");

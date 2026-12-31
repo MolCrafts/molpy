@@ -1,6 +1,6 @@
-//! Rotatable bond detection and downstream atom BFS.
+//! Rotatable bond detection and the atoms each bond turns.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 
 use crate::core::Atomistic;
 use crate::core::BondOrder;
@@ -113,40 +113,15 @@ fn scan_rotatable(
     (ids, topo, rotatable)
 }
 
-/// BFS over `topo` from `k`, never crossing back through `j`. Returns the k-side
-/// atom indices (including `k`).
-fn downstream_indices(topo: &Topology, j: usize, k: usize) -> Vec<usize> {
-    let mut visited = HashSet::new();
-    visited.insert(j); // block traversal back through j
-    visited.insert(k);
-
-    let mut queue = VecDeque::new();
-    queue.push_back(k);
-
-    let mut result = vec![k];
-
-    while let Some(current) = queue.pop_front() {
-        for neighbor in topo.neighbors(current) {
-            if visited.insert(neighbor) {
-                result.push(neighbor);
-                queue.push_back(neighbor);
-            }
-        }
-    }
-
-    result
-}
-
-/// BFS to find all atoms downstream of bond (j, k) on the k-side.
-///
-/// Starting from `k`, traverses all connected atoms without crossing back
-/// through `j`. Returns atom rows (the order of [`Atomistic::atom_ids`]),
-/// not `NodeId`s.
+/// The atoms on the k-side of bond (j, k), `k` included: [`Topology::side`]
+/// by `NodeId`. Returns atom rows (the order of [`Atomistic::atom_ids`]),
+/// ascending, not `NodeId`s.
 ///
 /// # Errors
 ///
 /// [`MolRsError::NotFound`](crate::core::MolRsError) when `j` or `k` is not
-/// a live atom of `graph`.
+/// a live atom of `graph`; [`MolRsError::Validation`](crate::core::MolRsError)
+/// when the two are not bonded or the bond lies in a ring.
 pub fn downstream_atoms(
     j: NodeId,
     k: NodeId,
@@ -157,7 +132,7 @@ pub fn downstream_atoms(
         rows.row(atom)
             .ok_or_else(|| crate::core::MolRsError::not_found("atom", format!("{atom:?}")))
     };
-    Ok(downstream_indices(&graph.topology(), row(j)?, row(k)?))
+    graph.topology().side(row(j)?, row(k)?)
 }
 
 /// Detect the rotatable bonds of a molecular graph, each with the atoms that
@@ -181,7 +156,9 @@ pub fn perceive_rotatable_bonds(
         .map(|(j, k)| RotatableBond {
             j,
             k,
-            downstream: downstream_indices(&topo, j, k),
+            downstream: topo
+                .side(j, k)
+                .expect("a rotatable bond joins two atoms outside any ring"),
         })
         .collect()
 }

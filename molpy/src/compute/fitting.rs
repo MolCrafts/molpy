@@ -24,16 +24,16 @@ py_result! {
 py_result! {
     /// A least-squares line ``slope · t + intercept``
     /// (``molrs::compute::LinearFitResult``) with its ``r2``, fitted over the
-    /// lags ``[fit_start, fit_end)``.
+    /// lags ``[fit_start, fit_end]``.
     PyLinearFitResult(LinearFitResult) as "LinearFitResult" {
-        slope, intercept, r2, fit_start, fit_end
+        slope, intercept, fitted_change, r2, fit_start, fit_end
     }
 }
 
 py_result! {
     /// The mean ``value`` (and its ``std``) of a curve over a window of
     /// ``n_samples`` lags (``molrs::compute::PlateauResult``).
-    PyPlateauResult(PlateauResult) as "PlateauResult" { value, n_samples, std }
+    PyPlateauResult(PlateauResult) as "PlateauResult" { value, sum, n_samples, std, sample_std }
 }
 
 /// The running trapezoid integral of one channel of a correlation
@@ -206,6 +206,30 @@ impl PyPlateau {
 }
 
 described!(PyPlateau, Plateau);
+
+#[pymethods]
+impl PyLinearFitResult {
+    /// Evaluate the fitted line at a new abscissa.
+    fn predict(&self, x: f64) -> f64 {
+        self.inner.predict(x)
+    }
+    /// Einstein coefficient in m²/s for a 3D displacement slope in Å²/ps.
+    fn einstein_3d(&self) -> f64 {
+        self.inner.einstein_3d()
+    }
+}
+
+#[pymethods]
+impl PyPlateauResult {
+    /// Root mean square across the window.
+    fn rms(&self) -> f64 {
+        self.inner.rms()
+    }
+    /// Return the difference in means and pooled independent block spread.
+    fn contrast(&self, other: &Self) -> (f64, f64) {
+        self.inner.contrast(&other.inner)
+    }
+}
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyDebyeFitResult>()?;

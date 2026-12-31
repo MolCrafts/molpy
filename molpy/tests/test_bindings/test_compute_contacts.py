@@ -62,3 +62,14 @@ def test_a_bond_beside_a_ring_does_not() -> None:
 def test_ring_piercing_refuses_a_fraction_that_is_not_positive() -> None:
     with pytest.raises(ValueError):
         RingPiercing(radius_fraction=0.0)
+
+
+def test_contacts_feed_trapezoid():
+    c = mp.compute
+    acc = c.ContactSurvival(2, 1).accumulator()
+    for d2 in [1.0, 4.0]:
+        acc.push(mp.core.Neighbors(False, 1, 1, [0], [0], [d2]), dt=2)
+    curve = acc.finish()
+    np.testing.assert_array_equal(curve.channel(0), [1, 0])
+    area = c.CumulativeTrapezoid().compute(correlation=curve, channel=0)
+    assert area.values[-1, 0] == 1

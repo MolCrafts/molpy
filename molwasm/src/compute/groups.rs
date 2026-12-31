@@ -20,7 +20,7 @@ use wasm_bindgen::prelude::*;
 
 use super::config::Given;
 use super::handle::{described, output};
-use super::wire::Fields;
+use super::wire::{self, Fields};
 
 output! {
     /// Connected components: `cluster_idx` (−1 for an item in no cluster),
@@ -70,9 +70,20 @@ output! {
 }
 
 output! {
-    /// Principal components: `coords` (items × components) and `variance`.
+    /// Training `coords`, `variance`, `total_variance`, column `axes`, `mean` and `scale`.
     /// A `FeatureMatrix`.
     PcaResult => mc::PcaResult
+}
+
+#[wasm_bindgen]
+impl PcaResult {
+    /// Project `{ features }` with the fitted mean, scale and axes.
+    pub fn transform(&self, data: &JsValue) -> Result<JsValue, JsError> {
+        let features = Fields::new(data, "PcaResult.transform")?.features("features")?;
+        wire::to_js(&self.inner.transform(mc::PcaInput {
+            features: features.as_dyn(),
+        })?)
+    }
 }
 
 output! {
@@ -207,7 +218,10 @@ impl CloseContacts {
 }
 
 /// The flat `(i, j)` pairs of field `key`, as the core's `[usize; 2]` rows.
-fn index_pairs(data: &Fields<'_>, key: &str) -> Result<Vec<[usize; 2]>, mc::ComputeError> {
+pub(super) fn index_pairs(
+    data: &Fields<'_>,
+    key: &str,
+) -> Result<Vec<[usize; 2]>, mc::ComputeError> {
     Ok(data
         .tuples(key, 2)?
         .rows()
@@ -324,9 +338,10 @@ pub struct Pca {
 #[wasm_bindgen]
 impl Pca {
     #[wasm_bindgen(constructor)]
-    pub fn new(n_components: usize) -> Result<Pca, JsError> {
+    pub fn new(n_components: usize, standardize: Option<bool>) -> Result<Pca, JsError> {
         Ok(Self {
-            inner: mc::Pca::new(n_components)?,
+            inner: mc::Pca::new(n_components)?
+                .given(standardize, |c, v| Ok(c.with_standardize(v)))?,
         })
     }
 

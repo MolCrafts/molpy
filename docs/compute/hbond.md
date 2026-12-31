@@ -15,7 +15,7 @@ The standard criterion puts two conditions on a donor–hydrogen–acceptor trip
 $D{-}H\cdots A$:
 
 $$
-r_{DA} < r_c, \qquad \theta_{DHA} > \theta_c ,
+r_{DA} \le r_c, \qquad \theta_{DHA} \ge \theta_c ,
 $$
 
 close enough, and straight enough. The Luzar–Chandler values, $r_c = 3.5$ Å and
@@ -56,9 +56,51 @@ need the two-threshold treatment on [Persist](persist.md).
 ($r_c$, 3.5 Å), `angle_cutoff` ($\theta_c$, 150°) and `dist_kind`, which says
 which distance the cutoff applies to — `"donor_acceptor"` (the default) or
 `"hydrogen_acceptor"`. The chemistry is data, passed to `compute`: an array of
-`(D, H)` index pairs and an array of acceptor indices. It does not guess which
-atoms are donors — that is your topology's job, and being made to state it is a
-feature.
+`(D, H)` index pairs and an array of acceptor indices. You can supply
+both explicitly or infer them once for a fixed topology.
+
+### Choosing sites from a topology
+
+For a force field with partial charges, a useful starting point is a mass
+strictly between 0.9 and 1.1 Da and charge above 0.3 e for hydrogens,
+and charge below −0.5 e for acceptors. Check these guesses against the
+chemistry of your force field. Equal mass bounds select nothing.
+
+By default each atom is tested independently. To select whole categories
+as in MDAnalysis, encode each distinct (residue name, atom name) pair as
+a uint64 ID. If either label is unavailable, encode atom types instead.
+One matching atom includes its entire category, even members outside the
+thresholds. Here both hydrogens belong to the same category.
+
+```python
+import numpy as np
+import molpy as mp
+
+resnames = ["SOL", "SOL", "SOL", "ION"]
+names = ["O", "H", "H", "O"]
+labels = np.column_stack((resnames, names))
+_, ids = np.unique(labels, axis=0, return_inverse=True)
+categories = ids.reshape(-1).astype(np.uint64)
+masses = np.array([16., 1., 1., 16.])
+charges = np.array([-0.7, 0.4, 0.3, -0.6])
+graph = mp.core.Topology(4)
+graph.add_bonds([[0, 1], [0, 2]])
+h = mp.compute.HBonds.guess_hydrogens(masses, charges, categories=categories)
+donors = mp.compute.HBonds.donor_hydrogen_pairs(graph, h)
+acceptors = mp.compute.HBonds.guess_acceptors(charges, categories=categories)
+print(donors.tolist(), acceptors.tolist())  # [[0, 1], [0, 2]] [0, 3]
+```
+
+Each selected hydrogen contributes one row in input order, paired with its
+lowest-index bonded neighbour. An isolated hydrogen or a topology without
+bonds raises `ValueError`. With bonds present, an empty hydrogen selection
+gives a `(0, 2)` array. Call `compute` only when both selections are nonempty.
+
+### Searching a frame
+
+The detector includes equality at both cutoffs. For the MDAnalysis 2.11
+default geometry, use `dist_cutoff=3.0` and keep only records with
+`bond.distance > 1.0` and `bond.angle > 150.0` (Å and degrees).
 
 The candidates come from the core neighbour search, one table per frame: the
 donor sites are the query points — the donor heavy atoms, or the hydrogens

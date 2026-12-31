@@ -2,16 +2,16 @@
 //!
 //! | JS | molrs |
 //! |----|-------|
-//! | `PdbStream` | `PdbIndexBuilder` + `read_pdb` (the chunk-fed PDB reader) |
+//! | `PdbStream` | `PdbIndexBuilder` + `read_pdb_model` (the chunk-fed PDB reader; its `decoderState` is the header records every `MODEL` needs) |
 //! | `readPdb`, `writePdb` | `read_pdb`, `write_pdb` |
 
-use molrs::io::pdb::PdbIndexBuilder;
+use molrs::io::pdb::{PdbIndexBuilder, read_pdb_model};
 use wasm_bindgen::prelude::*;
 
 impl_wasm_traj_stream! {
     name    = PdbStream,
     indexer = PdbIndexBuilder::new(),
-    parse   = |bytes, _ctx| molrs::io::read_pdb(bytes),
+    parse   = |bytes, header| read_pdb_model(header.unwrap_or_default(), bytes),
 }
 
 read_door!(

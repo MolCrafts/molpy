@@ -21,9 +21,9 @@
 //! | form | style | energy | image condition |
 //! |---|---|---|---|
 //! | [`PeriodicForm`] | `dihedral periodic` (LAMMPS `fourier`) | Σₘ kₘ[1 + cos(nₘφ − γₘ)] | none: every series (a periodicity-0 term holds the constant) |
-//! | [`CharmmForm`] | `dihedral charmm` | k[1 + cos(nφ − d)] | one order, `√(aₙ² + bₙ²) = |a₀|` |
+//! | [`CharmmForm`] | `dihedral charmm` | k[1 + cos(nφ − d)] | one order, `√(aₙ² + bₙ²) = abs(a₀)` |
 //! | [`CosineTermForm`] | `improper periodic` | k[1 + cos(nφ − γ)] | as charmm |
-//! | [`SignedCosineForm`] | `dihedral harmonic`, `improper cvff` | k[1 + d cos nφ] | one order, `bₙ = 0`, `|aₙ| = |a₀|` |
+//! | [`SignedCosineForm`] | `dihedral harmonic`, `improper cvff` | k[1 + d cos nφ] | one order, `bₙ = 0`, `abs(aₙ) = abs(a₀)` |
 //! | [`OplsForm`] | `dihedral opls` | ½Σ kₙ[1 ∓ cos nφ] | `bₙ = 0`, n ≤ 4, `a₀ = a₁ − a₂ + a₃ − a₄` |
 //! | [`Class2Form`] | `dihedral class2` (torsion part) | Σₙ₌₁³ kₙ[1 − cos(nφ − φₙ)] | n ≤ 3, `a₀ = Σ ±√(aₙ² + bₙ²)` |
 //! | [`MultiHarmonicForm`] | `dihedral multi/harmonic` | Σₙ₌₁⁵ Aₙ cosⁿ⁻¹φ | `bₙ = 0`, n ≤ 4 |

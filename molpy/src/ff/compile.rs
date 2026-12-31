@@ -21,8 +21,8 @@ use molrs::ff::forcefield::ForceField;
 use molrs::ff::ir::{ParamKind, Params, StyleSpec};
 use molrs::op::F;
 
-use crate::core::frame::PyFrame;
-use crate::ff::forcefield::PyForceField;
+use crate::core::frame::FrameArg;
+use crate::ff::forcefield::ForceFieldArg;
 use crate::ff::ir;
 use crate::ff::potential::{PyPotentials, PyWeightedTerms};
 use crate::ff::style_registry::column;
@@ -278,7 +278,7 @@ impl PyPotentialCompiler {
     ///     The force field to compile. Copied; later edits do not reach this
     ///     compiler.
     #[new]
-    fn new(forcefield: PyRef<'_, PyForceField>) -> Self {
+    fn new(forcefield: ForceFieldArg<'_>) -> Self {
         Self {
             ff: forcefield.inner.clone(),
         }
@@ -300,7 +300,7 @@ impl PyPotentialCompiler {
     ///
     /// Parameters
     /// ----------
-    /// frame : Frame
+    /// frame : FrameLike
     ///     Typed molecular data.
     ///
     /// Returns
@@ -310,14 +310,14 @@ impl PyPotentialCompiler {
     /// Raises
     /// ------
     /// TypeError
-    ///     If ``frame`` is not a :class:`Frame` (``None`` included).
+    ///     If ``frame`` supplies no native Frame.
     /// ValueError
     ///     If a style has no registered kernel, a type label is unknown, the
     ///     frame's bonds name a pair no ``pairs`` row does (generate them with
     ///     the angles and dihedrals), a pair style priced from every pair
     ///     meets a periodic frame (use :meth:`compile_typed`), or a style that
     ///     reads the box (``coul/long/pme``) meets a frame without one.
-    fn compile(&self, frame: &PyFrame) -> PyResult<PyPotentials> {
+    fn compile(&self, frame: FrameArg<'_>) -> PyResult<PyPotentials> {
         crate::ff::style_registry::clear_kernel_err();
         let potentials = frame
             .with_frame(|core| PotentialCompiler::new(&self.ff).compile(core))?
@@ -349,7 +349,7 @@ impl PyPotentialCompiler {
     ///
     /// Parameters
     /// ----------
-    /// frame : Frame
+    /// frame : FrameLike
     ///     Typed molecular data.
     ///
     /// Returns
@@ -361,7 +361,7 @@ impl PyPotentialCompiler {
     /// ValueError
     ///     If a style cannot be built, or a pair style has no
     ///     neighbour-driven form.
-    fn compile_typed(&self, frame: &PyFrame) -> PyResult<PyWeightedTerms> {
+    fn compile_typed(&self, frame: FrameArg<'_>) -> PyResult<PyWeightedTerms> {
         crate::ff::style_registry::clear_kernel_err();
         let members = frame
             .with_frame(|core| PotentialCompiler::new(&self.ff).compile_typed(core))?

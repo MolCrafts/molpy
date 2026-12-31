@@ -37,15 +37,16 @@
 //! (barrier, analog, penalty) and every prmtop improper (atoms, order,
 //! barrier) agree.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use crate::core::NeighborKinds;
-use molrs::core::Atomistic;
 use molrs::core::NodeId;
 
 use crate::ff::ir::Params;
 use crate::ff::params::{ParmTable, ParmchkTable, ParmchkType};
-use crate::ff::typifier::Provenance;
+use crate::ff::typifier::estimate::{Estimate, Gap};
+use crate::ff::typifier::{BondedTerm, Provenance};
+
+use super::parmchk::as_printed;
 
 /// parmchk2's improper default: `1.1 kcal/mol`, phase 180°, periodicity 2.
 ///
@@ -76,7 +77,7 @@ pub(super) struct ImproperTerm {
 /// One improper parameter row: four type slots (`X` a wildcard), the cosine
 /// term, and the estimate that produced it (frcmod rows only).
 #[derive(Debug, Clone)]
-struct Row {
+pub(super) struct Row {
     names: [String; 4],
     force: f64,
     phase: f64,
@@ -85,6 +86,43 @@ struct Row {
 }
 
 impl Row {
+    /// The frcmod row for the improper of `types`.
+    ///
+    /// # Errors
+    ///
+    /// An estimate without `k`, `phase` or `periodicity`.
+    pub(super) fn frcmod(types: &[String; 4], estimate: &Estimate) -> Result<Self, String> {
+        let number = |key: &str| {
+            estimate
+                .params
+                .get(key)
+                .and_then(|v| v.as_num())
+                .ok_or_else(|| format!("the improper estimate of {} has no {key}", types.join("-")))
+        };
+        Ok(Self {
+            names: types.clone(),
+            force: number("k")?,
+            phase: number("phase")?,
+            periodicity: number("periodicity")?,
+            estimate: estimate.provenance.clone(),
+        })
+    }
+
+    /// The cosine term as parameters, at the precision parmchk2 prints it
+    /// (`%11.1lf%15.1lf%12.1lf`).
+    pub(super) fn printed(&self) -> Params {
+        Params::from_iter([
+            ("k", as_printed(self.force, 1)),
+            ("periodicity", as_printed(self.periodicity, 1)),
+            ("phase", as_printed(self.phase, 1)),
+        ])
+    }
+
+    /// How parmchk2 found it; `None` for a copy of a wildcard row covering it.
+    pub(super) fn provenance(&self) -> Option<Provenance> {
+        self.estimate.clone()
+    }
+
     fn wildcards(&self) -> usize {
         self.names.iter().filter(|n| *n == X).count()
     }
@@ -94,26 +132,48 @@ impl Row {
     }
 }
 
-/// The impropers of `graph` under `table`, as antechamber's parmchk2 and tleap
-/// would build them. `type_of` gives every atom's GAFF type.
-pub(super) fn impropers(
-    graph: &Atomistic,
-    table: ParmTable,
-    parmchk: &ParmchkTable,
-    type_of: &HashMap<NodeId, &'static str>,
-) -> Vec<ImproperTerm> {
-    let order: Vec<NodeId> = graph.atoms().map(|(id, _)| id).collect();
-    let index: HashMap<NodeId, usize> = order.iter().enumerate().map(|(i, &a)| (a, i)).collect();
-    let neighbours: Vec<Vec<NodeId>> = order
-        .iter()
-        .map(|&a| {
-            graph
-                .neighbors(a, NeighborKinds::BONDS)
-                .map(|(n, _)| n)
-                .collect()
-        })
-        .collect();
-    let written: Vec<Row> = table
+/// The atoms of a molecule as antechamber numbers them, their neighbours in
+/// bond order, and their GAFF types.
+pub(super) struct Walk<'a> {
+    pub order: &'a [NodeId],
+    pub neighbours: &'a [Vec<NodeId>],
+    pub type_of: &'a HashMap<NodeId, &'static str>,
+}
+
+/// One improper `PARMCHK.DAT` expects: the types of its atoms, centre third.
+struct Site {
+    /// The peripherals in the atoms' bond order.
+    unsorted: [&'static str; 4],
+    /// The peripherals sorted: the improper's name.
+    names: [&'static str; 4],
+}
+
+impl Walk<'_> {
+    /// Every atom whose type is flagged as an improper centre, in atom order,
+    /// with its first three neighbours.
+    fn sites(&self, parmchk: &ParmchkTable) -> impl Iterator<Item = Site> {
+        self.order
+            .iter()
+            .zip(self.neighbours)
+            .filter(|(atom, around)| {
+                around.len() >= 3 && parmchk.get(self.type_of[*atom]).is_some_and(|b| b.improper)
+            })
+            .map(|(atom, around)| {
+                let centre = self.type_of[atom];
+                let [a, b, d] = [0, 1, 2].map(|i| self.type_of[&around[i]]);
+                let mut sorted = [a, b, d];
+                sorted.sort_unstable();
+                Site {
+                    unsorted: [a, b, centre, d],
+                    names: [sorted[0], sorted[1], centre, sorted[2]],
+                }
+            })
+    }
+}
+
+/// The table's rows as written.
+fn written(table: ParmTable) -> Vec<Row> {
+    table
         .impropers
         .iter()
         .map(|row| Row {
@@ -124,14 +184,52 @@ pub(super) fn impropers(
             periodicity: f64::from(row.periodicity),
             estimate: None,
         })
-        .collect();
+        .collect()
+}
 
-    let frcmod = Parmchk2 {
+/// The impropers `PARMCHK.DAT` expects and `table` has no row of their own
+/// types for, each once: the types (peripherals sorted, centre third), and
+/// whether tleap would find a wildcard row for them.
+pub(super) fn gaps(walk: &Walk, table: ParmTable, parmchk: &ParmchkTable) -> Vec<Gap> {
+    let rows: Vec<Stored> = written(table).iter().map(stored).collect();
+    let mut seen = HashSet::new();
+    walk.sites(parmchk)
+        .filter(|site| seen.insert(site.names))
+        .filter_map(|site| {
+            let covering: Vec<&Stored> = rows.iter().filter(|r| r.matches(&site.names)).collect();
+            let exact = covering.iter().any(|row| row.generality() == 0);
+            (!exact).then(|| Gap {
+                term: BondedTerm::Improper(site.names.map(str::to_owned)),
+                wildcard: !covering.is_empty(),
+            })
+        })
+        .collect()
+}
+
+/// parmchk2's frcmod improper rows for the molecule: one per improper the
+/// table has no row of its own types for, by its types.
+pub(super) fn parmchk2(
+    walk: &Walk,
+    table: ParmTable,
+    parmchk: &ParmchkTable,
+) -> HashMap<[&'static str; 4], Row> {
+    Parmchk2 {
         parmchk,
-        rows: written.iter().map(normalised).collect(),
+        rows: written(table).iter().map(normalised).collect(),
     }
-    .estimate(&order, &neighbours, type_of);
-    tleap(&order, &neighbours, &index, type_of, &frcmod, &written)
+    .estimate(walk)
+}
+
+/// The impropers tleap builds for the molecule from the rows `frcmod` and
+/// `table`.
+pub(super) fn impropers(walk: &Walk, frcmod: &[Row], table: ParmTable) -> Vec<ImproperTerm> {
+    let index: HashMap<NodeId, usize> = walk
+        .order
+        .iter()
+        .enumerate()
+        .map(|(i, &a)| (a, i))
+        .collect();
+    tleap(walk, &index, frcmod, &written(table))
 }
 
 // ---------------------------------------------------------------------------
@@ -249,63 +347,45 @@ impl Parmchk2<'_> {
         row.wildcards() > 0 && (0..4).all(|i| row.names[i] == X || row.names[i] == names[i])
     }
 
-    /// The frcmod improper rows of the molecule: one per estimated quartet, in
-    /// the order parmchk2 writes them.
-    fn estimate(
-        mut self,
-        order: &[NodeId],
-        neighbours: &[Vec<NodeId>],
-        type_of: &HashMap<NodeId, &'static str>,
-    ) -> Vec<Row> {
-        let table_rows = self.rows.len();
-        for (atom, around) in order.iter().zip(neighbours) {
-            let centre = type_of[atom];
-            if around.len() < 3 || !self.block(centre).is_some_and(|b| b.improper) {
-                continue;
-            }
-            // parmchk2's slots: the first three neighbours, the centre third.
-            let unsorted = [
-                type_of[&around[0]],
-                type_of[&around[1]],
-                centre,
-                type_of[&around[2]],
-            ];
-            let mut sorted = [unsorted[0], unsorted[1], unsorted[3]];
-            sorted.sort_unstable();
-            let names = [sorted[0], sorted[1], centre, sorted[2]];
-
+    /// The frcmod improper rows of the molecule.
+    fn estimate(mut self, walk: &Walk) -> HashMap<[&'static str; 4], Row> {
+        let mut out = HashMap::new();
+        for Site { unsorted, names } in walk.sites(self.parmchk) {
             // Step 1: a row (table or already estimated) for exactly these names.
             if self.rows.iter().any(|row| row.names == names) {
                 continue;
             }
-            let (force, phase, periodicity, provenance) =
+            let (force, phase, periodicity, estimate) =
                 match self.search(&self.rows, unsorted, names) {
                     Some((row, provenance)) => (row.force, row.phase, row.periodicity, provenance),
                     None => {
                         let (k, phase, n) = DEFAULT_IMPROPER;
-                        (k, phase, f64::from(n), Provenance::wildcard(0.0, ""))
+                        let default = Provenance::wildcard(0.0, "");
+                        (k, phase, f64::from(n), Some(default))
                     }
                 };
-            self.rows.push(Row {
+            let row = Row {
                 names: names.map(str::to_owned),
                 force,
                 phase,
                 periodicity,
-                estimate: Some(provenance),
-            });
+                estimate,
+            };
+            self.rows.push(row.clone());
+            out.insert(names, row);
         }
-        self.rows.split_off(table_rows)
+        out
     }
 
     /// Steps 2–6 of `chk_improper` for one improper: the row they settle on
-    /// and how, over `rows` — the table's and those estimated so far.
+    /// and how (`None` for a wildcard row covering it), over `rows` — the table's and those estimated so far.
     /// `unsorted` is in the atoms' bond order, `names` sorted.
     fn search<'r>(
         &self,
         rows: &'r [Row],
         unsorted: [&'static str; 4],
         names: [&str; 4],
-    ) -> Option<(&'r Row, Provenance)> {
+    ) -> Option<(&'r Row, Option<Provenance>)> {
         let w = &self.parmchk.weights;
         let equa = unsorted.map(|t| self.equivalents(t));
 
@@ -321,14 +401,16 @@ impl Parmchk2<'_> {
                             .iter()
                             .find(|r| r.wildcards() == 0 && r.names == [e1, e2, e3, e4])
                         {
-                            return Some((row, Provenance::analogy(0.0, row.label())));
+                            return Some((row, Some(Provenance::analogy(0.0, row.label()))));
                         }
                     }
                 }
             }
         }
 
-        // Step 3: a wildcard row over the sorted names, cheapest first.
+        // Step 3: a wildcard row over the sorted names, cheapest first. It
+        // covers the improper, so its numbers are parameters: parmchk2 only
+        // writes them out under the improper's own types.
         let mut best: Option<(&Row, f64)> = None;
         for row in rows.iter().filter(|r| Self::general_match(r, names)) {
             let score = self.wildcard_score(row);
@@ -336,8 +418,8 @@ impl Parmchk2<'_> {
                 best = Some((row, score));
             }
         }
-        if let Some((row, score)) = best {
-            return Some((row, Provenance::wildcard(score, row.label())));
+        if let Some((row, _)) = best {
+            return Some((row, None));
         }
 
         // Step 4: a wildcard row over equivalent types; the first row matching a
@@ -364,7 +446,7 @@ impl Parmchk2<'_> {
             }
         }
         if let Some((row, score)) = best {
-            return Some((row, Provenance::analogy(score, row.label())));
+            return Some((row, Some(Provenance::analogy(score, row.label()))));
         }
 
         let corr = unsorted.map(|t| self.correspondents(t));
@@ -406,7 +488,7 @@ impl Parmchk2<'_> {
             }
         }
         if let Some((row, score)) = best {
-            return Some((row, Provenance::analogy(score, row.label())));
+            return Some((row, Some(Provenance::analogy(score, row.label()))));
         }
 
         // Step 6: a wildcard row over corresponding types; the centre's score
@@ -435,7 +517,7 @@ impl Parmchk2<'_> {
                 }
             }
         }
-        best.map(|(row, score)| (row, Provenance::analogy(score, row.label())))
+        best.map(|(row, score)| (row, Some(Provenance::analogy(score, row.label()))))
     }
 }
 
@@ -608,10 +690,8 @@ fn order_atoms(
 /// tleap's impropers: every triple of neighbours of every atom with three or
 /// more, wherever the unit's terms, the frcmod or the table has a row.
 fn tleap(
-    order: &[NodeId],
-    neighbours: &[Vec<NodeId>],
+    walk: &Walk,
     index: &HashMap<NodeId, usize>,
-    type_of: &HashMap<NodeId, &'static str>,
     frcmod: &[Row],
     table: &[Row],
 ) -> Vec<ImproperTerm> {
@@ -619,13 +699,13 @@ fn tleap(
     let table: Vec<Stored> = table.iter().map(stored).collect();
     let mut unit: Vec<Stored> = Vec::new();
     let mut out = Vec::new();
-    for (&centre, around) in order.iter().zip(neighbours) {
+    for (&centre, around) in walk.order.iter().zip(walk.neighbours) {
         let n = around.len();
         for i0 in 0..n {
             for i1 in i0 + 1..n {
                 for i2 in i1 + 1..n {
                     let atoms = [around[i0], around[i1], centre, around[i2]];
-                    let types = atoms.map(|a| type_of[&a]);
+                    let types = atoms.map(|a| walk.type_of[&a]);
                     let mut q = [types[0], types[1], types[3]];
                     q.sort_unstable();
                     let query = [q[0], q[1], types[2], q[2]];

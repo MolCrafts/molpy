@@ -4,13 +4,13 @@ use molrs::core::Neighbors;
 use molrs::op::F;
 use ndarray::{Array2, ArrayView1, ArrayView2, s};
 
-use super::bond_average::{BondAverage, QlmTable, SphericalHarmonic};
+use super::bond_average::{BondBasis, QlmTable, SphericalHarmonic};
 use crate::compute::{Compute, ComputeError, FeatureMatrix};
 
 /// Steinhardt order-parameter calculator.
 ///
 /// Configuration: the ℓ values and the variant flags. Data: one snapshot's
-/// half-shell neighbor table, carrying the `disp` column (Å); see *Required
+/// neighbor table, carrying the `disp` column (Å); see *Required
 /// neighbor columns* below. Many snapshots go through
 /// [`Batch`](crate::compute::Batch).
 ///
@@ -29,12 +29,20 @@ use crate::compute::{Compute, ComputeError, FeatureMatrix};
 ///   with an optional normalization
 ///   `ŵ_ℓ(i) = w_ℓ(i) / ( Σ_m |q_ℓm(i)|² )^{3/2}`.
 ///
+/// With weights, the first average uses each bond weight divided by the
+/// sum over nonzero bonds. The neighbourhood average still gives each
+/// neighbour and the central particle equal weight.
+///
 /// # Conventions
 ///
 /// - Self-query [`Neighbors`]: each pair `(i, j)` with `i < j` carries the
 ///   vector `r_j − r_i`. The average visits each pair once and updates both
 ///   particles, exploiting `Y_ℓm(−r̂) = (−1)^ℓ Y_ℓm(r̂)`. The particle count
 ///   is the table's `SelfQuery { n_points }`.
+/// - Directed pairs contribute only to the query particle in both passes.
+///   Both indices must use the same particle numbering and counts must agree.
+///   Without usable outgoing bonds the harmonics and invariants are NaN.
+///   Averaging propagates NaN from any outgoing neighbour.
 /// - `Y_ℓm` follows the Condon-Shortley + physics-normalization convention
 ///   (see [`molrs::core::ylm_all`]).
 ///
@@ -47,8 +55,9 @@ use crate::compute::{Compute, ComputeError, FeatureMatrix};
 /// alone are not enough: a `DIST_SQ` or `INDICES_ONLY` table stores no
 /// directions, and reads back `None` rather than zeros, so `compute` answers
 /// [`ComputeError::BadShape`] naming the missing column instead of indexing an
-/// empty view. A cross-query table is `BadShape` too: it would credit every
-/// bond twice.
+/// empty view. When present, `dist_sq` supplies the squared length for
+/// the polar angle. It must be finite, nonnegative and positive for nonzero
+/// displacements. Otherwise the displacement norm supplies the length.
 ///
 /// # References
 ///
@@ -66,8 +75,11 @@ pub struct Steinhardt {
 /// The data a [`Steinhardt`] analyses.
 #[derive(Debug, Clone, Copy)]
 pub struct SteinhardtInput<'a> {
-    /// One snapshot's half-shell self-query table with the `disp` column.
+    /// Half-shell or directed pairs with `disp` and one shared particle numbering.
     pub neighbors: &'a Neighbors,
+    /// One finite, nonnegative weight per row. Defaults
+    /// to ones. Each particle with usable bonds needs positive total weight.
+    pub weights: Option<ArrayView1<'a, F>>,
 }
 
 impl Steinhardt {
@@ -133,13 +145,14 @@ impl Compute for Steinhardt {
     type Output = SteinhardtResult;
 
     /// # Errors
-    /// [`ComputeError::BadShape`] for a table without `disp` or a cross-query
-    /// table.
+    /// [`ComputeError::BadShape`] for a table without `disp` or unequal point
+    /// counts. Invalid weights give [`ComputeError::DimensionMismatch`],
+    /// [`ComputeError::NonFinite`] or [`ComputeError::OutOfRange`].
     fn compute(&self, input: SteinhardtInput<'_>) -> Result<SteinhardtResult, ComputeError> {
         let nlist = input.neighbors;
         let mut tables = Vec::with_capacity(self.l.len());
         for &l in &self.l {
-            let raw = BondAverage::new(SphericalHarmonic { l }).compute(nlist)?;
+            let raw = SphericalHarmonic::new(l).average(nlist, input.weights)?;
             tables.push(if self.average {
                 raw.neighbor_average(nlist)?
             } else {
@@ -185,9 +198,7 @@ pub struct SteinhardtResult {
 
 impl SteinhardtResult {
     /// The `q_ℓm` table of degree `l`; `None` when `l` was not configured.
-    /// This is the table [`SolidLiquid`](crate::compute::SolidLiquid) and
-    /// [`ContinuousCoordination`](crate::compute::ContinuousCoordination)
-    /// read, so the harmonics are evaluated once.
+    /// This is the table [`SolidLiquid`](crate::compute::SolidLiquid) reads, so the harmonics are evaluated once.
     pub fn qlm(&self, l: u32) -> Option<&QlmTable> {
         self.l
             .iter()
@@ -231,6 +242,7 @@ crate::compute::spec::compute_spec! {
     }
     inputs {
         neighbors: Neighbors;
+        weights: Scalars, optional;
     }
 }
 
@@ -265,20 +277,39 @@ mod tests {
     }
 
     fn run(s: &Steinhardt, nl: &Neighbors) -> SteinhardtResult {
-        s.compute(SteinhardtInput { neighbors: nl }).unwrap()
+        s.compute(SteinhardtInput {
+            neighbors: nl,
+            weights: None,
+        })
+        .unwrap()
     }
 
     // -- 1) Trivial single-pair --------------------------------------------------
 
     #[test]
-    fn ql_isolated_particle_is_zero() {
-        // Single particle: no neighbors → q_ℓ = 0
+    fn isolated_particle_invariants_are_undefined() {
         let frame = frame_with(&[[5.0, 5.0, 5.0]], 10.0, [false; 3]);
         let nl = nlist_from_frame(&frame, 1.0);
-        let s = Steinhardt::new(&[4, 6]).unwrap();
-        let r = run(&s, &nl);
-        assert_eq!(r.ql()[[0, 0]], 0.0);
-        assert_eq!(r.ql()[[0, 1]], 0.0);
+        for normalize in [false, true] {
+            let s = Steinhardt::new(&[1, 4, 6])
+                .unwrap()
+                .with_wl(true)
+                .with_wl_normalize(normalize);
+            let r = run(&s, &nl);
+            assert_eq!(r.ql().dim(), (1, 3));
+            assert_eq!(r.wl().unwrap().dim(), (1, 3));
+            assert_eq!(r.tables.len(), 3);
+            assert!(r.ql().iter().all(|v| v.is_nan()));
+            assert!(r.wl().unwrap().iter().all(|v| v.is_nan()));
+            for table in r.tables {
+                assert!(
+                    table
+                        .values()
+                        .iter()
+                        .all(|v| v.re.is_nan() && v.im.is_nan())
+                );
+            }
+        }
     }
 
     // -- 2) Identical environments must give identical q_ℓ ----------------------
@@ -488,9 +519,7 @@ mod tests {
     fn qlm_table_is_the_bond_average() {
         let frame = octahedron(20.0);
         let nl = nlist_from_frame(&frame, 1.2);
-        let qlm_raw = BondAverage::new(SphericalHarmonic { l: 6 })
-            .compute(&nl)
-            .unwrap();
+        let qlm_raw = crate::compute::order::bond_average::q6(&nl);
 
         // Plain (non-averaged) Steinhardt exposes the same q_lm.
         let s = Steinhardt::new(&[6]).unwrap();
@@ -545,6 +574,7 @@ mod tests {
             .unwrap()
             .compute(SteinhardtInput {
                 neighbors: &nl_lean,
+                weights: None,
             })
             .unwrap_err();
         assert!(
@@ -600,7 +630,10 @@ mod tests {
 
         let err = Steinhardt::new(&[6])
             .unwrap()
-            .compute(SteinhardtInput { neighbors: &nl })
+            .compute(SteinhardtInput {
+                neighbors: &nl,
+                weights: None,
+            })
             .unwrap_err();
         assert!(
             matches!(err, ComputeError::BadShape { .. }),
@@ -619,8 +652,14 @@ mod tests {
         let s = Steinhardt::new(&[6]).unwrap();
         let r = Batch(s)
             .compute(vec![
-                SteinhardtInput { neighbors: &nl1 },
-                SteinhardtInput { neighbors: &nl2 },
+                SteinhardtInput {
+                    neighbors: &nl1,
+                    weights: None,
+                },
+                SteinhardtInput {
+                    neighbors: &nl2,
+                    weights: None,
+                },
             ])
             .unwrap();
         assert_eq!(r.len(), 2);
@@ -780,94 +819,38 @@ mod tests {
         );
     }
 
-    // -- 16) Query mode: a cross-query table is not a Steinhardt input --------
-
-    /// Edge: a **cross-query** [`Neighbors`] table must be refused with
-    /// [`ComputeError::BadShape`], not consumed.
-    ///
-    /// The bond average visits each row once and updates *both* endpoints, using
-    /// `Y_ℓm(−r̂) = (−1)^ℓ Y_ℓm(r̂)` for the `j` side. That double update is only
-    /// correct for a half-shell [`QueryMode::SelfQuery`], where each unordered
-    /// pair appears exactly once. On a full-shell or cross table every pair is
-    /// present in both orderings, so:
-    ///
-    /// * `neighbor_count` is doubled — `q_ℓm` survives by luck only because the
-    ///   numerator doubles with it;
-    /// * the averaged (Lechner-Dellago) variant does **not** survive:
-    ///   the neighbour average counts `1 + 2·N_i` neighbours instead of `1 + N_i`, so
-    ///   `q̄_ℓ` is silently wrong rather than absent;
-    /// * a genuine cross-query also indexes two *different* point sets, so `j`
-    ///   need not even be a particle of `frame`.
-    ///
-    /// The table below is well-formed in every other respect (FULL storage,
-    /// finite displacements, in-range indices), so the mode is the only thing
-    /// left to refuse. The guard belongs in the bond average, the one place
-    /// `q_ℓm` is built, so every order parameter inherits it.
     #[test]
-    fn steinhardt_cross_query_table_is_bad_shape() {
+    fn directed_average_reads_original_outgoing_neighbors_even_at_zero_weight() {
         use molrs::core::{NeighborColumns, NeighborPair, QueryMode};
-
-        // Same six bonds as `steinhardt_indices_only_neighbors_is_bad_shape`:
-        // centre 0 to its neighbours 1..=6 at unit distance along ±x, ±y, ±z.
-        let bonds: [[F; 3]; 6] = [
-            [1.0, 0.0, 0.0],
-            [-1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, -1.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [0.0, 0.0, -1.0],
+        let pairs = [
+            (0, 1, [1., 0., 0.]),
+            (1, 2, [0., 1., 0.]),
+            (0, 3, [0., 0., 1.]),
+            (3, 0, [0., 0., -1.]),
         ];
-        // Full shell: both orderings of every bond, as a cross-query reports
-        // them. `disp` stays r_j − r_i, so the reversed row carries −disp.
-        let mut pairs: Vec<NeighborPair> = Vec::with_capacity(2 * bonds.len());
-        for (k, disp) in bonds.iter().enumerate() {
-            let j = (k + 1) as u32;
-            pairs.push(NeighborPair {
-                i: 0,
-                j,
-                dist_sq: 1.0,
-                disp: *disp,
-            });
-            pairs.push(NeighborPair {
-                i: j,
-                j: 0,
-                dist_sq: 1.0,
-                disp: [-disp[0], -disp[1], -disp[2]],
-            });
-        }
         let nl = Neighbors::from_pairs(
-            pairs,
+            pairs.into_iter().map(|(i, j, disp)| NeighborPair {
+                i,
+                j,
+                disp,
+                dist_sq: 1.,
+            }),
             NeighborColumns::FULL,
             QueryMode::CrossQuery {
-                n_query_points: 7,
-                n_points: 7,
+                n_points: 4,
+                n_query_points: 4,
             },
         );
-        assert_eq!(nl.n_pairs(), 12, "the guard must see a non-empty table");
-        assert!(
-            nl.disp().is_some() && nl.dist_sq().is_some(),
-            "no column is missing here — the query mode must be what is refused"
-        );
-
-        // Deliberately not `expect_err`: the Ok payload is the whole q_ℓm
-        // buffer, and dumping it buries the one thing the failure says.
-        let Err(err) = BondAverage::new(SphericalHarmonic { l: 6 }).compute(&nl) else {
-            panic!("the bond average must refuse a cross-query table outright, but returned Ok");
+        let input = SteinhardtInput {
+            neighbors: &nl,
+            weights: Some(ArrayView1::from(&[1., 1., 0., 1.])),
         };
-        assert!(
-            matches!(err, ComputeError::BadShape { .. }),
-            "cross-query Neighbors must be BadShape; got {err:?}"
-        );
-
-        let Err(err) = Steinhardt::new(&[6])
-            .unwrap()
-            .compute(SteinhardtInput { neighbors: &nl })
-        else {
-            panic!("Steinhardt::compute must inherit the bond average's cross-query guard");
-        };
-        assert!(
-            matches!(err, ComputeError::BadShape { .. }),
-            "cross-query Neighbors must be BadShape; got {err:?}"
-        );
+        let s = Steinhardt::new(&[4]).unwrap().with_average(true);
+        let q = s.compute(input).unwrap();
+        // At 0 the three orthogonal directions have equal votes, P4(0) = 3/8.
+        assert!((q.ql()[[0, 0]].powi(2) - 7. / 12.).abs() < 1e-14);
+        assert!(q.ql()[[1, 0]].is_nan());
+        assert!(q.ql()[[2, 0]].is_nan());
+        assert!((q.ql()[[3, 0]].powi(2) - 11. / 16.).abs() < 1e-14);
     }
 }

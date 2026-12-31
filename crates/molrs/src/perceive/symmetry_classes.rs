@@ -8,7 +8,7 @@
 //! hydrogens of a methyl group. A force field that must give such atoms one
 //! parameter averages over these classes.
 //!
-//! Each atom starts from its element, its degree, a declared implicit
+//! Each atom starts from its element, isotope, degree, a declared implicit
 //! hydrogen count and the number of its bonds that lie in a ring. Every seed is
 //! invariant under the molecule's automorphisms, so no seed can split a true
 //! symmetry class. The number of SSSR rings through an atom is *not* such an
@@ -19,58 +19,219 @@
 //! Colours are ranks of the signatures, never hashes, so two classes never
 //! merge by collision.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::core::{Atomistic, MolRsError, keys};
+use crate::core::{Atomistic, MolRsError, Topology, keys};
 
-use super::rings::{perceive_rings, saturating_i32};
+use super::rings::{ring_bond_mask, saturating_i32};
 use super::valence::atomic_number;
 
 /// Every atom's class, in atom-table order: the row of the class's first member.
 ///
 /// Two atoms share a value iff they fall in one class, and the value is a row of
-/// the atom table, so it is itself an atom of the class.
+/// the atom table, so it is itself an atom of the class. Isotope labels
+/// distinguish sites and their neighborhoods. Atom map numbers, formal
+/// charges, stereochemistry and bond orders do not participate.
 pub fn perceive_symmetry_classes(mol: &Atomistic) -> Vec<usize> {
-    let rows = mol.atom_table();
-    let ids: Vec<_> = mol.atom_ids().collect();
-    let n = ids.len();
-    let mut adjacency = vec![Vec::new(); n];
-    for (_, bond) in mol.bonds() {
-        if let (Some(i), Some(j)) = (rows.row(bond.nodes[0]), rows.row(bond.nodes[1])) {
-            adjacency[i].push(j);
-            adjacency[j].push(i);
+    refine(mol, false)
+}
+
+/// Dense, row-independent ranks for selecting reference atoms on a molecular graph.
+///
+/// Start with the explicit degree, atomic number, isotope and declared hydrogen
+/// count. Refine tied groups by the ranks of their neighbours in descending
+/// order, processing the highest pending group first. Break remaining ties
+/// by the number of incident ring bonds and propagate any new distinctions.
+/// This preserves the ties of [`perceive_symmetry_classes`] without using
+/// row numbers to order the groups. Charges, bond classes, atom maps,
+/// stereochemistry and coordinates do not enter the ordering.
+///
+/// The returned ranks start at zero. Unlike the first rows returned by
+/// [`perceive_symmetry_classes`], they can be compared across a renumbering.
+/// As with other colour refinements, equality alone does not prove an
+/// automorphism.
+///
+/// ```
+/// # #[cfg(feature = "smiles")] {
+/// use molrs::io::smiles::SmilesIr;
+/// use molrs::perceive::perceive_symmetry_ranks;
+/// let mol = SmilesIr::parse("CC(=O)[O-]").unwrap().to_atomistic().unwrap();
+/// assert_eq!(perceive_symmetry_ranks(&mol), [0, 2, 1, 1]);
+/// # }
+/// ```
+pub fn perceive_symmetry_ranks(mol: &Atomistic) -> Vec<usize> {
+    let n = mol.n_atoms();
+    let topology = mol.topology();
+    let adjacent: Vec<_> = (0..n).map(|i| topology.neighbors(i)).collect();
+    let mut seeds = BTreeMap::new();
+    for (i, (_, atom)) in mol.atoms().enumerate() {
+        let seed = (
+            adjacent[i].len(),
+            atomic_number(&atom),
+            atom.get_int(keys::ISOTOPE).unwrap_or(0),
+            atom.get_int(keys::H_COUNT).unwrap_or(0),
+        );
+        seeds.entry(seed).or_insert_with(Vec::new).push(i);
+    }
+    // Each class owns a contiguous interval as wide as its population. A
+    // split subdivides this interval without changing any other class's rank.
+    let mut classes = vec![Vec::new(); n];
+    let mut label = vec![0; n];
+    let mut pending = BTreeSet::new();
+    let mut start = 0;
+    for members in seeds.into_values() {
+        for &i in &members {
+            label[i] = start;
+        }
+        if members.len() > 1 {
+            pending.insert(start);
+        }
+        classes[start] = members;
+        start += classes[start].len();
+    }
+    propagate_ranks(
+        &adjacent,
+        &mut classes,
+        &mut label,
+        &vec![0; n],
+        &mut pending,
+    );
+    // Degree and neighbour ranks alone cannot always tell a path inside
+    // a ring from a linker. Use cyclic edges only to refine residual ties,
+    // preserving comparisons already settled by the neighbourhood.
+    let cyclic = ring_bond_counts(&topology);
+    for (first, group) in classes.iter().enumerate() {
+        if group.iter().any(|&i| cyclic[i] != cyclic[group[0]]) {
+            pending.insert(first);
         }
     }
-    let rings = perceive_rings(mol);
-    let mut ring_bonds = vec![0_usize; n];
-    for (bond_id, bond) in mol.bonds() {
-        if rings.is_bond_in_ring(bond_id) {
-            for node in bond.nodes {
-                if let Some(row) = rows.row(node) {
-                    ring_bonds[row] += 1;
+    propagate_ranks(&adjacent, &mut classes, &mut label, &cyclic, &mut pending);
+    for (rank, members) in classes.iter().filter(|group| !group.is_empty()).enumerate() {
+        for &i in members {
+            label[i] = rank;
+        }
+    }
+    label
+}
+
+fn ring_bond_counts(topology: &Topology) -> Vec<usize> {
+    let mut counts = vec![0; topology.n_atoms()];
+    for ([a, b], cyclic) in topology.bonds().into_iter().zip(ring_bond_mask(topology)) {
+        if cyclic {
+            counts[a] += 1;
+            counts[b] += 1;
+        }
+    }
+    counts
+}
+
+fn propagate_ranks(
+    adjacent: &[Vec<usize>],
+    classes: &mut [Vec<usize>],
+    label: &mut [usize],
+    cyclic: &[usize],
+    pending: &mut BTreeSet<usize>,
+) {
+    while let Some(first) = pending.pop_last() {
+        let mut split = BTreeMap::new();
+        for &i in &classes[first] {
+            let mut around: Vec<_> = adjacent[i].iter().map(|&j| label[j]).collect();
+            around.sort_unstable_by(|a, b| b.cmp(a));
+            split
+                .entry((cyclic[i], around))
+                .or_insert_with(Vec::new)
+                .push(i);
+        }
+        if split.len() == 1 {
+            continue;
+        }
+        let mut start = first;
+        for members in split.into_values() {
+            for &i in &members {
+                label[i] = start;
+            }
+            classes[start] = members;
+            start += classes[start].len();
+        }
+        // Only neighbours of atoms whose label changed need another pass.
+        for members in &classes[first + 1..start] {
+            for &i in members {
+                for &j in &adjacent[i] {
+                    if classes[label[j]].len() > 1 {
+                        pending.insert(label[j]);
+                    }
                 }
             }
         }
     }
-    let seeds: Vec<(u8, usize, i32, usize)> = mol
+}
+
+/// Refine the colour classes of a graph including bond classes and formal
+/// charges. Each value is the first atom-table row in its class.
+///
+/// This separates, for example, the differently charged oxygens of a
+/// localized carboxylate. An aromatic bond uses its class, so a choice
+/// between alternating Kekulé structures cannot split a ring. Atom maps,
+/// coordinates and stereochemical labels are ignored. As with
+/// [`perceive_symmetry_classes`], colour refinement is not an automorphism
+/// search.
+pub fn perceive_chemical_classes(mol: &Atomistic) -> Vec<usize> {
+    refine(mol, true)
+}
+
+fn refine(mol: &Atomistic, chemistry: bool) -> Vec<usize> {
+    let colours = colours(mol, chemistry);
+    let mut first: BTreeMap<usize, usize> = BTreeMap::new();
+    (0..colours.len())
+        .map(|i| *first.entry(colours[i]).or_insert(i))
+        .collect()
+}
+
+pub(super) fn colours(mol: &Atomistic, chemistry: bool) -> Vec<usize> {
+    let rows = mol.atom_table();
+    let ids: Vec<_> = mol.atom_ids().collect();
+    let n = ids.len();
+    let mut adjacency = vec![Vec::new(); n];
+    for (id, bond) in mol.bonds() {
+        if let (Some(i), Some(j)) = (rows.row(bond.nodes[0]), rows.row(bond.nodes[1])) {
+            let order = if chemistry {
+                mol.bond_type(id).expect("a live bond").code()
+            } else {
+                0
+            };
+            adjacency[i].push((order, j));
+            adjacency[j].push((order, i));
+        }
+    }
+    let ring_bonds = ring_bond_counts(&mol.topology());
+    let seeds: Vec<_> = mol
         .atoms()
         .enumerate()
-        .map(|(row, (_, atom))| {
-            let declared_h = atom.get_int(keys::H_COUNT).unwrap_or(0);
+        .map(|(row, (id, atom))| {
+            let declared_h = if chemistry {
+                super::valence::n_implicit_hydrogens(mol, id).map_or(-1, |n| n as i32)
+            } else {
+                atom.get_int(keys::H_COUNT).unwrap_or(0)
+            };
             (
                 atomic_number(&atom),
                 adjacency[row].len(),
                 declared_h,
                 ring_bonds[row],
+                if chemistry { atom.formal_charge() } else { 0 },
+                atom.get_int(keys::ISOTOPE).unwrap_or(0),
             )
         })
         .collect();
     let mut colours = ranks(&seeds);
     let mut n_classes = count(&colours);
     loop {
-        let signatures: Vec<(usize, Vec<usize>)> = (0..n)
+        let signatures: Vec<_> = (0..n)
             .map(|i| {
-                let mut around: Vec<usize> = adjacency[i].iter().map(|&j| colours[j]).collect();
+                let mut around: Vec<_> = adjacency[i]
+                    .iter()
+                    .map(|&(order, j)| (order, colours[j]))
+                    .collect();
                 around.sort_unstable();
                 (colours[i], around)
             })
@@ -83,10 +244,7 @@ pub fn perceive_symmetry_classes(mol: &Atomistic) -> Vec<usize> {
         }
         n_classes = refined_classes;
     }
-    let mut first: BTreeMap<usize, usize> = BTreeMap::new();
-    (0..n)
-        .map(|i| *first.entry(colours[i]).or_insert(i))
-        .collect()
+    colours
 }
 
 /// Perceive symmetry classes and write them onto `mol`, in place: every atom
@@ -127,6 +285,26 @@ mod tests {
     use crate::core::{Element, NodeId, Props};
     use crate::props;
 
+    #[test]
+    #[cfg(feature = "smiles")]
+    fn chemical_classes_distinguish_localized_bond_orders_but_ignore_maps() {
+        let mol = crate::io::smiles::SmilesIr::parse("CC(=O)[O-]")
+            .unwrap()
+            .to_atomistic()
+            .unwrap();
+        let bare = perceive_symmetry_classes(&mol);
+        let chemical = perceive_chemical_classes(&mol);
+        assert_eq!(bare[2], bare[3]);
+        assert_ne!(chemical[2], chemical[3]);
+        let ring = crate::io::smiles::SmilesIr::parse("[cH:1]1[cH:2]cccc1")
+            .unwrap()
+            .to_atomistic()
+            .unwrap();
+        let classes = perceive_chemical_classes(&super::super::add_hydrogens(&ring).unwrap());
+        assert_eq!(&classes[..6], &[0; 6]);
+        assert_eq!(&classes[6..], &[6; 6]);
+    }
+
     fn atom(el: Element) -> Props {
         props! { keys::ATOMIC_NUMBER => el }
     }
@@ -143,6 +321,39 @@ mod tests {
                 .unwrap();
         }
         (mol, ids)
+    }
+
+    #[test]
+    fn symmetry_ranks_propagate_across_ties_and_ignore_row_order() {
+        use Element::{C, F, O};
+        let chain = [(0, 1, 1), (1, 2, 1), (2, 3, 1), (3, 4, 1), (4, 5, 1)];
+        let (forward, _) = molecule(&[F, C, C, C, C, O], &chain);
+        let (backward, _) = molecule(&[O, C, C, C, C, F], &chain);
+        let (symmetric, _) = molecule(&[F, C, C, C, C, F], &chain);
+        assert_eq!(perceive_symmetry_ranks(&forward), [1, 3, 5, 4, 2, 0]);
+        assert_eq!(perceive_symmetry_ranks(&backward), [0, 2, 4, 5, 3, 1]);
+        assert_eq!(perceive_symmetry_ranks(&symmetric), [0, 1, 2, 2, 1, 0]);
+        assert!(perceive_symmetry_ranks(&Atomistic::new()).is_empty());
+    }
+
+    #[test]
+    fn symmetry_ranks_separate_ring_atoms_from_an_equally_coordinated_linker() {
+        // Two triangles connected by a path with two inner vertices.
+        // Each two-coordinate carbon sees one two- and one three-coordinate
+        // neighbour. Ring membership distinguishes the linker.
+        let bonds = [
+            (0, 1, 1),
+            (1, 2, 1),
+            (2, 0, 1),
+            (2, 3, 1),
+            (3, 4, 1),
+            (4, 5, 1),
+            (5, 6, 1),
+            (6, 7, 1),
+            (7, 5, 1),
+        ];
+        let (mol, _) = molecule(&[Element::C; 8], &bonds);
+        assert_eq!(perceive_symmetry_ranks(&mol), [1, 1, 2, 0, 0, 2, 1, 1]);
     }
 
     #[test]
@@ -169,6 +380,20 @@ mod tests {
         );
         mol.set_atom(ids[3], keys::FORMAL_CHARGE, -1_i32).unwrap();
         assert_eq!(perceive_symmetry_classes(&mol), vec![0, 1, 2, 2, 4, 4, 4]);
+    }
+
+    #[test]
+    fn isotope_labels_split_the_attached_groups_but_maps_do_not() {
+        let (mut mol, ids) = molecule(
+            &[Element::H, Element::C, Element::C, Element::H],
+            &[(0, 1, 1), (1, 2, 1), (2, 3, 1)],
+        );
+        mol.set_atom(ids[0], keys::ATOM_MAP, 1_i32).unwrap();
+        assert_eq!(perceive_symmetry_classes(&mol), [0, 1, 1, 0]);
+        mol.set_atom(ids[0], keys::ISOTOPE, 2_i32).unwrap();
+        assert_eq!(perceive_symmetry_classes(&mol), [0, 1, 2, 3]);
+        mol.set_atom(ids[3], keys::ISOTOPE, 2_i32).unwrap();
+        assert_eq!(perceive_symmetry_classes(&mol), [0, 1, 1, 0]);
     }
 
     #[test]

@@ -11,17 +11,22 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::core::bond_order::carries_ez;
-use crate::core::{Graph, GraphAccess, MolGraph, MolRsError, NodeId, RelationId, keys};
+use crate::core::{
+    Atomistic, BondOrder, Graph, GraphAccess, MolGraph, MolRsError, NeighborKinds, NodeId,
+    RelationId, keys,
+};
 
 /// One site of the tetrahedral reference order.
 ///
 /// [`TetrahedralSite::Hydrogen`] is the implicit hydrogen of a stated
 /// `h_count` of 1, not an atom of the graph. An explicit hydrogen atom is
-/// [`TetrahedralSite::Atom`].
+/// [`TetrahedralSite::Atom`]. A pyramidal centre's lone pair is a virtual
+/// site distinct from either kind of hydrogen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum TetrahedralSite {
     Atom(NodeId),
     Hydrogen,
+    LonePair,
 }
 
 /// The `h_count` an atom states, or `None` when the key is absent.
@@ -35,12 +40,48 @@ pub(crate) fn stated_hydrogen_count(mol: &impl Graph, id: NodeId) -> Option<i32>
         .and_then(|atom| atom.get_int(keys::H_COUNT))
 }
 
+/// A pyramidal, three-coordinate group 15 or 16 centre with a lone pair.
+/// A sulfoxide may be drawn as S=O or [S+]-[O-]. Aromatic sulfonium
+/// centres may have two aromatic ring bonds and one exocyclic single.
+fn pyramidal_site(mol: &impl Graph, id: NodeId) -> bool {
+    let graph = mol.graph();
+    let atom = graph.get_node(id).expect("a live centre");
+    let (Some(z @ (15 | 16 | 33 | 34)), charge) = (atom.atomic_number(), atom.formal_charge())
+    else {
+        return false;
+    };
+    let Some(bonds) = graph.bonds_kind() else {
+        return false;
+    };
+    let (mut singles, mut doubles, mut aromatic) =
+        (stated_hydrogen_count(mol, id).unwrap_or(0), 0, 0);
+    for (kind, bond, _) in graph.neighbor_relations(id) {
+        if kind != bonds {
+            continue;
+        }
+        let edge = graph.get_relation(kind, bond).expect("an incident bond");
+        match BondOrder::from_prop(edge.props.get(keys::BOND_TYPE)) {
+            BondOrder::Single => singles += 1,
+            BondOrder::Double => doubles += 1,
+            BondOrder::Aromatic => aromatic += 1,
+            _ => return false,
+        }
+    }
+    matches!(
+        (z, charge, singles, doubles, aromatic),
+        (15 | 33, 0, 3, 0, 0)
+            | (16 | 34, 0, 2, 1, 0)
+            | (16 | 34, 1, 3, 0, 0)
+            | (16 | 34, 1, 1, 0, 2)
+    )
+}
+
 /// The order a tetrahedral `"CW"` / `"CCW"` is read against.
 ///
 /// Four bond neighbors and a missing or zero `h_count` stand in bond
 /// (adjacency) order. Three bond neighbors and `h_count` 1 put the implicit
-/// hydrogen first. Any other count, including four neighbors together with a
-/// non-zero `h_count`, is not a reference this function names.
+/// hydrogen first. At a three-coordinate pyramidal P, As, S or Se with
+/// no stated hydrogen, the lone pair occupies that first slot instead.
 pub(crate) fn tetrahedral_reference(mol: &impl Graph, id: NodeId) -> Option<[TetrahedralSite; 4]> {
     let graph = mol.graph();
     let bonds = graph.bonds_kind()?;
@@ -55,8 +96,12 @@ pub(crate) fn tetrahedral_reference(mol: &impl Graph, id: NodeId) -> Option<[Tet
             TetrahedralSite::Atom(heavy[2]),
             TetrahedralSite::Atom(heavy[3]),
         ]),
-        (3, Some(1)) => Some([
-            TetrahedralSite::Hydrogen,
+        (3, hydrogens) => Some([
+            match hydrogens {
+                Some(1) => TetrahedralSite::Hydrogen,
+                None | Some(0) if pyramidal_site(mol, id) => TetrahedralSite::LonePair,
+                _ => return None,
+            },
             TetrahedralSite::Atom(heavy[0]),
             TetrahedralSite::Atom(heavy[1]),
             TetrahedralSite::Atom(heavy[2]),
@@ -65,12 +110,96 @@ pub(crate) fn tetrahedral_reference(mol: &impl Graph, id: NodeId) -> Option<[Tet
     }
 }
 
+/// Transfer stereochemistry onto a copied atom set. Geometry on a cut
+/// centre has no reference when an entire alkene side or a tetrahedral
+/// neighbour was removed. A full permutation can still change the reference
+/// for equal-element substituents. Visit only the extracted sites.
+pub(super) fn rebase_subgraph(
+    source: &Atomistic,
+    target: &mut Atomistic,
+    map: &HashMap<NodeId, NodeId>,
+) -> Result<(), MolRsError> {
+    let tetra: Vec<_> = target
+        .atoms()
+        .filter_map(|(id, a)| match a.get_str(keys::STEREO) {
+            Some("CW") => Some((id, true)),
+            Some("CCW") => Some((id, false)),
+            _ => None,
+        })
+        .collect();
+    let alkenes: Vec<_> = target
+        .bonds()
+        .filter_map(|(id, b)| {
+            let opposite = match b.props.get_str(keys::STEREO) {
+                Some("E") => true,
+                Some("Z") => false,
+                _ => return None,
+            };
+            Some((id, [b.nodes[0], b.nodes[1]], opposite))
+        })
+        .collect();
+    if tetra.is_empty() && alkenes.is_empty() {
+        return Ok(());
+    }
+    let parent: HashMap<_, _> = map.iter().map(|(&old, &new)| (new, old)).collect();
+    for (id, clockwise) in tetra {
+        let Some(current) = tetrahedral_reference(target, id) else {
+            target.clear_atom(id, keys::STEREO)?;
+            continue;
+        };
+        let original = tetrahedral_reference(source, parent[&id]).ok_or_else(|| {
+            MolRsError::validation("invalid tetrahedral reference in parent graph")
+        })?;
+        // Cutting a fourth ligand can leave a three-coordinate phosphorus or
+        // sulfur. Its new lone pair cannot stand in for the deleted ligand.
+        if current[0] == TetrahedralSite::LonePair && original[0] != current[0] {
+            target.clear_atom(id, keys::STEREO)?;
+            continue;
+        }
+        let permutation = current.map(|site| {
+            let old = match site {
+                TetrahedralSite::Atom(i) => TetrahedralSite::Atom(parent[&i]),
+                TetrahedralSite::Hydrogen | TetrahedralSite::LonePair => site,
+            };
+            original
+                .iter()
+                .position(|s| *s == old)
+                .expect("a copied neighbour")
+        });
+        target.set_atom(id, keys::STEREO, permuted_label(clockwise, &permutation))?;
+    }
+    for (id, [a, b], mut opposite) in alkenes {
+        let reference = |mol: &Atomistic, end, partner| {
+            let sites = mol
+                .neighbors(end, NeighborKinds::BONDS)
+                .map(|(site, _)| site)
+                .filter(|&site| site != partner)
+                .collect::<Vec<_>>();
+            priority_substituent(mol, &sites)
+        };
+        let mut complete = true;
+        for (end, partner) in [(a, b), (b, a)] {
+            let Some(current) = reference(target, end, partner) else {
+                complete = false;
+                break;
+            };
+            opposite ^= Some(parent[&current]) != reference(source, parent[&end], parent[&partner]);
+        }
+        if complete {
+            target.set_bond(id, keys::STEREO, if opposite { "E" } else { "Z" })?;
+        } else {
+            target.clear_bond(id, keys::STEREO)?;
+        }
+    }
+    Ok(())
+}
+
 /// A surviving alkene's geometrical reference before a graph edit.
 pub(crate) struct AlkeneStereo {
     pub(crate) bond: RelationId,
     pub(crate) ends: [NodeId; 2],
-    references: [NodeId; 2],
-    opposite: bool,
+    pub(crate) references: [NodeId; 2],
+    pub(crate) opposite: bool,
 }
 
 impl AlkeneStereo {
@@ -186,6 +315,35 @@ impl AlkeneStereo {
     }
 }
 
+/// Whether this atom participates in another double bond.
+pub(crate) fn other_double(mol: &Atomistic, atom: NodeId, partner: NodeId) -> bool {
+    mol.neighbors(atom, NeighborKinds::BONDS)
+        .any(|(neighbor, bid)| {
+            neighbor != partner
+                && mol.bond_type(bid).expect("an incident bond") == BondOrder::Double
+        })
+}
+
+/// Explicit sites at an end that can carry E/Z. A stated hydrogen occupies
+/// a site too. Slashes beside a nonplanar end may belong to flanking bonds.
+pub(crate) fn alkene_sites(mol: &Atomistic, atom: NodeId, partner: NodeId) -> Option<Vec<NodeId>> {
+    let sites: Vec<_> = mol
+        .neighbors(atom, NeighborKinds::BONDS)
+        .map(|(neighbor, _)| neighbor)
+        .filter(|neighbor| *neighbor != partner)
+        .collect();
+    let hydrogens = usize::try_from(stated_hydrogen_count(mol, atom).unwrap_or(0)).ok()?;
+    if sites.is_empty()
+        || sites.len() + hydrogens > 2
+        || sites.len() == 2 && sites[0] == sites[1]
+        || sites.len() + hydrogens == 2 && pyramidal_site(mol, atom)
+        || other_double(mol, atom, partner)
+    {
+        return None;
+    }
+    Some(sites)
+}
+
 /// The E/Z reference substituent: highest atomic number, then earliest node
 /// row. Callers supply live atoms with atomic numbers, including wildcard 0.
 pub(crate) fn priority_substituent(mol: &impl Graph, subs: &[NodeId]) -> Option<NodeId> {
@@ -246,7 +404,7 @@ pub(crate) fn label_after_undrawing_hydrogen(label: &str, at: usize) -> &'static
 
 impl MolGraph {
     /// Declared clock sense and its explicit neighbors in adjacency order.
-    /// The implicit hydrogen, when stated, occupies an unchanged first slot.
+    /// A virtual hydrogen or lone pair occupies an unchanged first slot.
     ///
     /// # Errors
     ///
@@ -265,7 +423,7 @@ impl MolGraph {
         let reference = tetrahedral_reference(self, center).ok_or_else(|| {
             MolRsError::validation(format!(
                 "atom {} declares tetrahedral stereo without a four-site reference \
-                 (four bond neighbours, or three and one stated hydrogen)",
+                 (four bond neighbours, or three and a stated hydrogen or lone pair)",
                 u64::from(center)
             ))
         })?;
@@ -273,7 +431,7 @@ impl MolGraph {
             .iter()
             .filter_map(|site| match site {
                 TetrahedralSite::Atom(id) => Some(*id),
-                TetrahedralSite::Hydrogen => None,
+                TetrahedralSite::Hydrogen | TetrahedralSite::LonePair => None,
             })
             .collect();
         if neighbors

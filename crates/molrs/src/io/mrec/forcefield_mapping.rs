@@ -672,18 +672,12 @@ mod tests {
     fn the_built_in_libraries_round_trip() {
         use crate::ff::typifier::mmff::{Mmff94Typifier, Mmff94sTypifier};
         use crate::ff::typifier::{
-            AtdParameterSet, AtdTypifier, ElementTypifier, GaffParameterSet, GaffTypifier,
+            AtdParameterSet, AtdTypifier, ElementTypifier, Gaff2Typifier, GaffTypifier,
             OplsAaTypifier, UffTypifier,
         };
         round_trips(OplsAaTypifier::oplsaa().source_forcefield(), "OPLS-AA");
-        round_trips(
-            GaffTypifier::new(GaffParameterSet::Gaff).source_forcefield(),
-            "GAFF",
-        );
-        round_trips(
-            GaffTypifier::new(GaffParameterSet::Gaff2).source_forcefield(),
-            "GAFF2",
-        );
+        round_trips(GaffTypifier::new().source_forcefield(), "GAFF");
+        round_trips(Gaff2Typifier::new().source_forcefield(), "GAFF2");
         for set in [
             AtdParameterSet::Bcc,
             AtdParameterSet::Abcg2,
@@ -1121,6 +1115,28 @@ mod tests {
         assert_eq!(back.get_style("bespoke", "x").unwrap().arity(), 4);
         assert_eq!(back.get_style("virtual_site", "tip4p").unwrap().arity(), 0);
         assert_eq!(back.get_types("bespoke")[0].endpoints.len(), 4);
+    }
+
+    /// `polarization thole` holds no type: its style parameters are the
+    /// whole declaration, and they persist.
+    #[test]
+    fn a_polarization_style_round_trips_without_types() {
+        let mut ff = ForceField::new("t");
+        ff.set_units("real");
+        let mut params = Params::new();
+        params.set("scheme", "direct");
+        ff.def_style("polarization", "thole", params).unwrap();
+        round_trips(&ff, "polarization thole");
+        let back = ForceFieldSection::from_forcefield(&ff)
+            .unwrap()
+            .to_forcefield()
+            .unwrap();
+        let style = back.get_style("polarization", "thole").unwrap();
+        assert_eq!(
+            style.params().get("scheme").and_then(|v| v.as_text()),
+            Some("direct")
+        );
+        assert_eq!(style.arity(), 0);
     }
 
     #[test]

@@ -1,6 +1,9 @@
 //! What an estimate cost, and how it was reached.
 
+use molrs::core::TypeName;
+
 use crate::ff::ir::Params;
+use crate::ff::typifier::Annotation;
 
 /// Penalty tier for an estimate, following the CGenFF confidence bands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,29 +65,32 @@ impl EstimateMethod {
 /// How an estimated term was produced, and what it cost.
 ///
 /// An estimated parameter that does not say it *is* one cannot be audited, so
-/// every estimate the estimator produces carries a [`Provenance`]: the penalty
-/// parmchk2's weight table charges for it, the [`PenaltyTier`] that lands it in,
-/// the analog it was copied from, and how ([`EstimateMethod`]).
+/// every estimate an estimator produces carries a [`Provenance`]: how it was
+/// reached ([`EstimateMethod`]), the analog it was copied from, and — where the
+/// estimator scores its substitutions, as parmchk2's weight table does — the
+/// penalty and the [`PenaltyTier`] that lands it in. An
+/// [`Analogy`](crate::ff::typifier::Analogy) is declared, not scored: it has
+/// no penalty, which is not a penalty of zero.
 ///
 /// # The provenance convention
 ///
 /// [`Provenance::apply_to`] writes four keys onto an estimated term's
-/// [`Params`], and every consumer (the OPLS assign seam, the GAFF typifier,
-/// the parmchk2 oracle test) reads the same four:
+/// [`Params`], whichever estimator produced it:
 ///
 /// | key | type | meaning |
 /// |---|---|---|
 /// | `estimated` | numeric `1.0` | flag: this term was estimated, not matched |
-/// | `estimate_penalty` | numeric | total additive penalty (f64) |
+/// | `estimate_penalty` | numeric | total additive penalty (f64); absent when unscored |
 /// | `estimate_method` | string | `"analogy"`, `"empirical"`, or `"generic-wildcard"` |
 /// | `estimate_analog` | string | source type name copied from, or `""` |
 ///
-/// A term the table covered outright carries **none** of them — see [`Estimate`].
+/// A term a row of the table covers, wildcard or not, carries **none** of them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Provenance {
-    /// The additive penalty score charged for the substitutions made.
-    pub penalty: f64,
-    /// Which tier of the cascade produced the value.
+    /// The additive penalty score charged for the substitutions made; `None`
+    /// when nothing scored them.
+    pub penalty: Option<f64>,
+    /// How the value was produced.
     pub method: EstimateMethod,
     /// The table row it was copied from (`X-X-ca-ha`), or empty for a formula or
     /// a default.
@@ -92,10 +98,20 @@ pub struct Provenance {
 }
 
 impl Provenance {
-    /// An estimate reached by analogy: a row copied after substituting a type.
+    /// An estimate reached by a scored analogy: a row copied after substituting
+    /// a type.
     pub fn analogy(penalty: f64, analog: impl Into<String>) -> Self {
         Self {
-            penalty,
+            penalty: Some(penalty),
+            method: EstimateMethod::Analogy,
+            analog: analog.into(),
+        }
+    }
+
+    /// An estimate copied from a row someone named, with no score.
+    pub fn declared(analog: impl Into<String>) -> Self {
+        Self {
+            penalty: None,
             method: EstimateMethod::Analogy,
             analog: analog.into(),
         }
@@ -104,7 +120,7 @@ impl Provenance {
     /// An estimate copied from a generic wildcard term.
     pub fn wildcard(penalty: f64, analog: impl Into<String>) -> Self {
         Self {
-            penalty,
+            penalty: Some(penalty),
             method: EstimateMethod::GenericWildcard,
             analog: analog.into(),
         }
@@ -113,15 +129,16 @@ impl Provenance {
     /// An estimate computed from an empirical formula: no analog to name.
     pub fn empirical(penalty: f64) -> Self {
         Self {
-            penalty,
+            penalty: Some(penalty),
             method: EstimateMethod::Empirical,
             analog: String::new(),
         }
     }
 
-    /// The confidence band this penalty lands in.
-    pub fn tier(&self) -> PenaltyTier {
-        PenaltyTier::of(self.penalty)
+    /// The confidence band the penalty lands in; `None` for an unscored
+    /// estimate, about which no penalty says anything.
+    pub fn tier(&self) -> Option<PenaltyTier> {
+        self.penalty.map(PenaltyTier::of)
     }
 
     /// The four provenance keys, in the order the module doc lists them:
@@ -134,10 +151,13 @@ impl Provenance {
     /// [`ForceField::merge`]: crate::ff::forcefield::ForceField::merge
     pub const KEYS: [&'static str; 4] = crate::ff::ir::PROVENANCE_COLUMNS;
 
-    /// Write the four provenance keys onto an estimated term's params.
+    /// Write the provenance keys onto an estimated term's params; no
+    /// `estimate_penalty` for an unscored one.
     pub fn apply_to(&self, params: &mut Params) {
         params.set(Self::KEYS[0], 1.0);
-        params.set(Self::KEYS[1], self.penalty);
+        if let Some(penalty) = self.penalty {
+            params.set(Self::KEYS[1], penalty);
+        }
         params.set(Self::KEYS[2], self.method.as_str());
         params.set(Self::KEYS[3], self.analog.as_str());
     }
@@ -150,10 +170,7 @@ impl Provenance {
         params.get(Self::KEYS[0]).and_then(|v| v.as_num())?;
         let method = EstimateMethod::parse(params.get(Self::KEYS[2]).and_then(|v| v.as_text())?)?;
         Some(Self {
-            penalty: params
-                .get(Self::KEYS[1])
-                .and_then(|v| v.as_num())
-                .unwrap_or(0.0),
+            penalty: params.get(Self::KEYS[1]).and_then(|v| v.as_num()),
             method,
             analog: params
                 .get(Self::KEYS[3])
@@ -164,80 +181,43 @@ impl Provenance {
     }
 }
 
-/// What the cascade found for one term.
-///
-/// The two variants are the load-bearing distinction of the whole cascade. A term
-/// a **wildcard row** covers (`X -c3-c3-X ` over ethane's `hc-c3-c3-hc`) is
-/// [`Covered`](Self::Covered): a *parameter*, not an estimate. LEaP finds it in
-/// the table and parmchk2 stays silent about it, so nothing is substituted and no
-/// penalty is charged. Collapse the two and an estimator fabricates an analogy for
-/// the ~145 terms per molecule the table already answers — plausible numbers that
-/// silently disagree with AMBER on most of the molecule.
-#[derive(Debug, Clone)]
-pub enum Estimate {
-    /// The table covers this term outright. Nothing was estimated.
-    Covered {
-        /// The parameters, in the candidate table's own units and key names.
-        params: Params,
-        /// The row that covers it (`X-c3-c3-X`).
-        analog: String,
-    },
-    /// No row covered the term; these parameters had to be estimated.
-    Estimated {
-        /// The parameters, in the candidate table's own units and key names.
-        params: Params,
-        /// What it cost, and how it was reached.
-        provenance: Provenance,
-    },
+/// The bonded type an estimator gives one term.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Estimate {
+    /// The style it is defined under (`harmonic`).
+    pub style: String,
+    /// The endpoints it is defined on: the term's atom types, or the classes
+    /// an analogy was declared for.
+    pub ends: Vec<String>,
+    /// The parameters, in the force field's own units and key names.
+    pub params: Params,
+    /// How they were reached; `None` where the estimator copied a wildcard row
+    /// that covers the term, whose numbers are parameters.
+    pub provenance: Option<Provenance>,
 }
 
 impl Estimate {
-    /// A term the table covers outright: parameters, and nothing to declare.
-    pub fn covered(params: Params, analog: impl Into<String>) -> Self {
-        Self::Covered {
-            params,
-            analog: analog.into(),
-        }
-    }
-
-    /// A term whose parameters had to be estimated.
-    pub fn estimated(params: Params, provenance: Provenance) -> Self {
-        Self::Estimated { params, provenance }
-    }
-
-    /// The parameters, whichever way they were reached.
-    pub fn params(&self) -> &Params {
-        match self {
-            Self::Covered { params, .. } | Self::Estimated { params, .. } => params,
-        }
-    }
-
-    /// What the estimate cost, or `None` when the table covered the term.
-    pub fn provenance(&self) -> Option<&Provenance> {
-        match self {
-            Self::Covered { .. } => None,
-            Self::Estimated { provenance, .. } => Some(provenance),
-        }
-    }
-
-    /// The params with the provenance convention written onto them.
+    /// The type annotation of the term, named by its endpoints, with the
+    /// provenance keys among its params.
     ///
-    /// A [`Covered`](Self::Covered) term is reported as a
-    /// [`GenericWildcard`](EstimateMethod::GenericWildcard) estimate at penalty 0:
-    /// a caller that reaches the *interpolation seam* has, by definition, already
-    /// failed to match the term against its own tables, so from its point of view
-    /// the generic row is a fallback and it needs to be told so. A caller that
-    /// reads the parameter table itself
-    /// ([`GaffTypifier`](crate::ff::typifier::GaffTypifier)) matches on [`Estimate`]
-    /// instead and keeps the distinction, which is what the parmchk2 oracle
-    /// demands of it.
-    pub fn into_params(self) -> Params {
-        let (mut params, provenance) = match self {
-            Self::Covered { params, analog } => (params, Provenance::wildcard(0.0, analog)),
-            Self::Estimated { params, provenance } => (params, provenance),
-        };
-        provenance.apply_to(&mut params);
-        params
+    /// The name says nothing of the estimate: a term has the name every other
+    /// source of the force field gives it (a prmtop of the same molecule names
+    /// `f-c3-sy` `f-c3-sy`). Where a later molecule estimates a name
+    /// differently, the output names that one `<name>@<n>`
+    /// ([`TypeAssignment::apply_to`](crate::ff::typifier::TypeAssignment::apply_to)).
+    pub(crate) fn annotation(self) -> Result<Annotation, String> {
+        let ends: Vec<&str> = self.ends.iter().map(String::as_str).collect();
+        let name = TypeName::join(&ends)?.to_string();
+        let mut params = self.params;
+        if let Some(provenance) = &self.provenance {
+            provenance.apply_to(&mut params);
+        }
+        Ok(Annotation::Type {
+            style: self.style,
+            name,
+            endpoints: self.ends,
+            params,
+        })
     }
 }
 
@@ -256,27 +236,29 @@ mod tests {
     }
 
     #[test]
-    fn a_covered_term_carries_no_provenance() {
-        let covered = Estimate::covered(Params::from_iter([("k", 1.0)]), "X-c3-c3-X");
-        assert!(
-            covered.provenance().is_none(),
-            "a wildcard row is a parameter, not an estimate"
-        );
-        // …but a consumer at the interpolation seam is still told where it came from.
-        let params = covered.into_params();
-        assert_eq!(params.get("estimated").and_then(|v| v.as_num()), Some(1.0));
-        assert_eq!(
-            params.get("estimate_penalty").and_then(|v| v.as_num()),
-            Some(0.0)
-        );
+    fn from_params_inverts_apply_to() {
+        for written in [
+            Provenance::analogy(2.5, "c3-oh"),
+            Provenance::declared("CT-SO_clp"),
+        ] {
+            let mut params = Params::from_iter([("k", 300.9)]);
+            written.apply_to(&mut params);
+            assert_eq!(Provenance::from_params(&params), Some(written));
+        }
     }
 
+    /// Not scored is not a score of zero, which would be `Reliable`.
     #[test]
-    fn from_params_inverts_apply_to() {
-        let written = Provenance::analogy(2.5, "c3-oh");
-        let mut params = Params::from_iter([("k", 300.9)]);
-        written.apply_to(&mut params);
-        assert_eq!(Provenance::from_params(&params), Some(written));
+    fn an_unscored_estimate_has_no_penalty_and_no_tier() {
+        let mut params = Params::new();
+        Provenance::declared("CT-SO_clp").apply_to(&mut params);
+        assert!(params.get("estimate_penalty").is_none());
+        let read = Provenance::from_params(&params).unwrap();
+        assert_eq!((read.penalty, read.tier()), (None, None));
+        assert_eq!(
+            Provenance::analogy(0.0, "c3-oh").tier(),
+            Some(PenaltyTier::Reliable)
+        );
     }
 
     #[test]

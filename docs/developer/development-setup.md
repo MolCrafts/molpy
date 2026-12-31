@@ -23,8 +23,8 @@ project: `molpy/Cargo.toml` + `molpy/src/` build the native module
 ```bash
 git clone https://github.com/MolCrafts/molpy.git
 cd molpy
-uv tool install "molcrafts-ci @ git+https://github.com/MolCrafts/molcrafts-ci@$(sed -n 's/^CI_REF=//p' .github/partners.env)"
-molci doctor --install-hooks
+uv tool install "molcrafts-ci @ git+https://github.com/MolCrafts/molcrafts-ci@v1"   # once per machine
+uvx pre-commit install
 uv --directory molpy sync --extra dev   # builds molpy in place (editable)
 cd molpy && uv run --no-sync pytest     # the Python suite
 ```
@@ -33,45 +33,31 @@ Run `pytest`, not `python -m pytest`. The suite imports the installed wheel.
 The package source is `molpy/python/molpy/`.
 
 
-## Gates
+## Checks
 
-`.pre-commit-config.yaml` is the single hook entry point. Commit runs the
-cheap stage; push requires all applicable native gates. MolCrafts CI's pinned
-`rust-python` registry owns ordering, tool requirements and successful-result
-caching. Unknown source paths invalidate every cached success. Source changes,
-lockfiles, platform/tool versions and dependency artifacts enter cache keys.
-A missing tool or unavailable runner fails with a reproduction command.
+`scripts/check.sh <name>` runs a check and `.github/ci.toml` says when it runs:
 
-Use `molci check` for commit checks, `verify` for native validation
-with valid successes reused, and `verify --full` to execute the entire suite.
-`run GATE` and `explain GATE` use the same registry. `molci verify --full`
-is the full-suite convenience command. The Python gate builds one wheel;
-types, Molrec, executable documentation and package inspection reuse its exact
-bytes. `molpy/uv.lock` pins their shared environments, including the conformance group.
+- **Commit**: the hooks of `.pre-commit-config.yaml` format and lint the staged files.
+- **Push**: `molci push` runs every check whose files changed, to the end. A
+  failure or a missing tool stops the push. What passed is not repeated.
+- **`master`**: every check on Linux, then on macOS. A pull request into `master`
+  or from a fork gets every check on Linux.
 
-The installed push transport preserves every Git ref before pre-commit reads
-stdin. Pushed refs must resolve to the verified HEAD and source must be clean;
-use separate clean worktrees for distinct source snapshots. Reinstall through
-`doctor --install-hooks` after running another hook install command. Hooks can
-be bypassed, so external PRs receive independent native verification. The trusted
-personal development path receives every platform lane; master receives the full
-independent native suite. A normal fork push starts no redundant GitHub compilation.
-
-Use `molci partners pin-ci SHA` when updating shared infrastructure; it updates
-hooks, Actions and the CI package source together, then refreshes the lock.
+`molci check` runs every check here, and `molci check <name>` one of them. Checks
+given together, as in `scripts/check.sh python docs`, share one wheel.
+`molpy/uv.lock` pins their environment. The scheme is described in
+[molcrafts-ci](https://github.com/MolCrafts/molcrafts-ci/blob/dev/docs/ci.md).
 
 ## Developing across operating systems
 
-Use the pinned Rust toolchain and Python 3.12 for the local gates. On Windows,
-run the shell hooks in Git Bash with Python and uv on PATH; a WSL run proves
-Linux behavior, so native Windows CI must still pass. The CI matrix separately
-checks all three native OSes, one abi3 wheel per OS built on Python 3.12.
+Use the pinned Rust toolchain and Python 3.12 for the local gates.
+`master` checks Linux and macOS, with one abi3 wheel per OS built on Python 3.12.
+Nothing is tested on Windows.
 
 Write text with `encoding="utf-8"`, use `pathlib` for Python paths, and preserve
 LF endings through `.gitattributes`. Avoid filenames that differ only by case
 and assumptions about `/tmp`, executable suffixes or a venv's `bin` directory.
-Use `.venv/Scripts` and `.exe` on Windows. A container can align Linux tools,
-but cannot validate Windows or macOS native bindings.
+A container can align Linux tools, but cannot validate macOS native bindings.
 
 ## Documentation preview
 
@@ -100,11 +86,10 @@ declare `# docs: skip — <reason>`.
 ## Common commands
 
 ```bash
-molci check                 # formatting and lint, Rust and Python
-molci run python
-molci run types             # molpy wheel + suite, stub check
-molci run docs                     # this manual, --strict
-molci verify --full                   # the pre-push gate: every check once
+uvx pre-commit run --all-files            # formatting and lint, Rust and Python
+scripts/check.sh python types             # molpy wheel, suite and stub check
+scripts/check.sh docs                     # this manual, --strict
+molci check                               # every check once
 cargo mrs-test                            # Rust core unit tests
 cd molpy && uv run --no-sync ruff format python tests   # auto-format Python
 ```
@@ -112,4 +97,4 @@ cd molpy && uv run --no-sync ruff format python tests   # auto-format Python
 
 ## Troubleshooting
 
-If imports fail after pulling new code, rebuild molpy in place: `uv --directory molpy sync --extra dev --reinstall-package molcrafts-molpy` (the Rust side changed). The manual builds with `molci run docs`. If formatting checks fail, run `uv --directory molpy run --no-sync ruff format python tests` before pushing.
+If imports fail after pulling new code, rebuild molpy in place: `uv --directory molpy sync --extra dev --reinstall-package molcrafts-molpy` (the Rust side changed). The manual builds with `scripts/check.sh docs`. If formatting checks fail, run `uv --directory molpy run --no-sync ruff format python tests` before pushing.

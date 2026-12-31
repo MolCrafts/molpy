@@ -14,6 +14,7 @@
 //! share/top/oplsaa.ff/forcefield.itp  sha256 6eb8f0d08684e1ac6f525bb323eae75ed197b2980ddfde975a24ca1a8c931d06
 //! share/top/oplsaa.ff/ffnonbonded.itp  sha256 fdf072dac9900c039b58e21323ce621b2112dc86c46a4b5e49e1398ae5d3b9f0
 //! share/top/oplsaa.ff/ffbonded.itp  sha256 145e6924f52fae7e93108fa3d674f31a53aea10c80b13dd89abf0b011adfd4fa
+//! share/top/oplsaa.ff/aminoacids.rtp  sha256 1b6815a7986f3ca3257b9d790d71874f2bf0b69e17d84d56e850612acba1a83a
 //! ```
 //!
 //! Derived from GROMACS share/top/oplsaa.ff, © the GROMACS development team,
@@ -32,6 +33,7 @@
 //! | σ (nm), ε (kJ/mol) | σ × 10 (Å), ε / 4.184 (kcal/mol) |
 //! | bond b₀ (nm), k_b (kJ/mol/nm², ½k_b form) | r0 = b₀ × 10 (Å), k = k_b / 418.4 / 2 (kcal/mol/Å², LAMMPS `K` form) |
 //! | angle θ₀ (deg), k_θ (kJ/mol/rad², ½k_θ form) | θ₀ in degrees, k = k_θ / 4.184 / 2 (kcal/mol/rad², LAMMPS `K` form) |
+//! | improper k (kJ/mol), φs (deg), n | k / 4.184 (kcal/mol), phase in degrees, periodicity |
 //! | dihedral funct 3, Ryckaert–Bellemans C₀..C₅ (kJ/mol) | exact RB → OPLS Fourier f₁..f₄ (GROMACS manual Eqs. 200–201), / 4.184 (kcal/mol) |
 //! | `[ defaults ] 1 3 yes 0.5 0.5` | geometric mixing, 1-4 scale LJ 0.5 / Coulomb 0.5 |
 //!
@@ -52,15 +54,28 @@
 //! | `[ angletypes ]` | 930 | 930 | 0 |
 //! | `[ dihedraltypes ]` | 1048 | 1047 | 1 |
 //!
+//! # Impropers
+//!
+//! `forcefield.itp` holds no improper row: it defines 6 `improper_*` macros,
+//! which residue topologies name. The table's rows are
+//!
+//! 1. the 35 class tuples `aminoacids.rtp` gives a macro, `-C` and `+N` being
+//!    the peptide neighbours, and
+//! 2. 23 rows for the centres the comment above each macro names, `X` where it
+//!    allows any class.
+//!
+//! The atom order is GROMACS's: the centre third. GROMACS prices these as
+//! function 1, `k(1 + cos(nφ − φs))`, the same energy as function 4.
+//! The residues leave the ring-fusion carbons of tryptophan (`CB`, `CN`)
+//! without an improper, though the macro's comment lists them; the table
+//! follows the comment.
+//!
 //! # Not encoded
 //!
 //! - `[ constrainttypes ]` (28 rows): the virtual-site constraints of the
 //!   rigid MNH3 / MNH2 / MCH3A / MCH3B groups and the angle-derived OH / SH
 //!   constraints. molrs has no constraint category, so the section is read
 //!   past.
-//! - The 6 improper `#define` macros (`improper_*`): GROMACS applies them by
-//!   name from residue topologies, never by type lookup, and OPLS improper
-//!   assignment is not modelled.
 //! - The 59 residue-specific dihedral `#define` macros (`dih_*`): likewise
 //!   named explicitly by `.rtp` / `.top` files, never matched by type.
 //! - `at.num`: nothing in molrs reads a per-type atomic number, and GROMACS's
@@ -70,7 +85,7 @@
 //!   dummies are emitted as ordinary rows with GROMACS's own mass 0 and ε 0
 //!   (a TIP4P M site keeps its charge): opls_115, opls_120, MW.
 
-use crate::ff::params::{OplsAngleRow, OplsAtomRow, OplsBondRow, OplsDihedralRow};
+use crate::ff::params::{OplsAngleRow, OplsAtomRow, OplsBondRow, OplsDihedralRow, OplsImproperRow};
 
 /// The force field's own name.
 pub const OPLSAA_NAME: &str = "OPLS-AA";
@@ -3193,4 +3208,67 @@ pub const OPLSAA_DIHEDRALS: &[OplsDihedralRow] = &[
     OplsDihedralRow { i: "C3", j: "CT", k: "NT", l: "C_3", f1: 0.41600382409177805, f2: -0.1279995219885277, f3: 0.695, f4: 0.0 },
     OplsDihedralRow { i: "C3", j: "CT", k: "NT", l: "C3", f1: 0.41600382409177805, f2: -0.1279995219885277, f3: 0.695, f4: 0.0 },
     OplsDihedralRow { i: "O2", j: "S", k: "CT", l: "HC", f1: 2.390057361286191e-6, f2: 0.0, f3: 0.6470004780114723, f4: 0.0 },
+];
+
+/// The 58 improper rows, the residues' first, the centre third.
+#[rustfmt::skip]
+pub const OPLSAA_IMPROPERS: &[OplsImproperRow] = &[
+    OplsImproperRow { i: "CT", j: "N", k: "C", l: "O", barrier: 10.5, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "C", j: "CT_2", k: "N", l: "H", barrier: 1.0, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CT_2", j: "N", k: "C", l: "O", barrier: 10.5, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CT", j: "CA", k: "N2", l: "H3", barrier: 1.0, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "N2", j: "N2", k: "CA", l: "N2", barrier: 10.5, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CA", j: "H3", k: "N2", l: "H3", barrier: 1.0, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CT", j: "CA", k: "NY", l: "H3", barrier: 1.0, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "NY", j: "NZ", k: "CA", l: "NY", barrier: 10.5, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CA", j: "H3", k: "NY", l: "H3", barrier: 1.0, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "C", j: "H", k: "N", l: "H", barrier: 1.0, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CT", j: "O2", k: "C_3", l: "O2", barrier: 10.5, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CT", j: "O_3", k: "C", l: "OH", barrier: 10.5, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "NA", j: "CV", k: "CW", l: "CT", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CW", j: "CR", k: "NA", l: "H", barrier: 1.0, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CW", j: "NB", k: "CV", l: "HA", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "NA", j: "NB", k: "CR", l: "HA", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CR", j: "CW", k: "NA", l: "H", barrier: 1.0, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CV", j: "NA", k: "CW", l: "HA", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "NB", j: "NA", k: "CR", l: "HA", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "NB", j: "CW", k: "CV", l: "CT", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CX", j: "CR", k: "NA", l: "H", barrier: 1.0, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CR", j: "CX", k: "NA", l: "H", barrier: 1.0, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CX", j: "NA", k: "CX", l: "HA", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "NA", j: "NA", k: "CR", l: "HA", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "NA", j: "CX", k: "CX", l: "CT", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "C", j: "CT", k: "N", l: "H", barrier: 1.0, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CA", j: "CA", k: "CA", l: "HA", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CA", j: "CA", k: "CA", l: "CT", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "C", j: "CT_2", k: "N", l: "CT_3", barrier: 1.0, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CW", j: "CN", k: "NA", l: "H", barrier: 1.0, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CN", j: "CA", k: "CA", l: "HA", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CA", j: "CB", k: "CA", l: "HA", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "C*", j: "NA", k: "CW", l: "HA", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CW", j: "CB", k: "C*", l: "CT", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "CA", j: "CA", k: "CA", l: "OH", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "C", l: "O", barrier: 10.5, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "C_2", l: "O_2", barrier: 10.5, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "C_3", l: "O2", barrier: 10.5, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "O_3", k: "C", l: "OH", barrier: 10.5, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "ON", j: "ON", k: "NO", l: "", barrier: 10.5, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "C", j: "", k: "N", l: "", barrier: 1.0, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "N", l: "", barrier: 1.0, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "N2", l: "", barrier: 1.0, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "NA", l: "", barrier: 1.0, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "NY", l: "", barrier: 1.0, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "CM", l: "", barrier: 14.999999999999998, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "C=", l: "", barrier: 14.999999999999998, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "CA", l: "", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "CB", l: "", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "CN", l: "", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "CV", l: "", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "CW", l: "", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "CR", l: "", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "CK", l: "", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "CQ", l: "", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "CS", l: "", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "C*", l: "", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
+    OplsImproperRow { i: "", j: "", k: "CX", l: "", barrier: 1.1, periodicity: 2.0, phase: 180.0 },
 ];

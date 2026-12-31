@@ -50,3 +50,55 @@ pub struct RdfResult {
     /// Dimensionality used for the shell-volume normalization (2 or 3).
     pub dimensionality: u8,
 }
+
+impl RdfResult {
+    /// Index of the first minimum after the dominant peak of a possibly
+    /// block-averaged RDF. Smooth with a centered box of half-width `radius`
+    /// bins. Require a resolved peak and minimum away from the boundary.
+    pub fn first_minimum(
+        rdf: ndarray::ArrayView1<'_, F>,
+        radius: usize,
+    ) -> Result<usize, crate::compute::ComputeError> {
+        use crate::compute::ComputeError;
+        if radius >= rdf.len() / 2 || rdf.iter().any(|v| !v.is_finite()) {
+            return Err(ComputeError::OutOfRange {
+                field: "RDF smoothing",
+                value: format!("radius {radius} for {} bins", rdf.len()),
+            });
+        }
+        let smoothed = Array1::from_iter(rdf.windows(2 * radius + 1).into_iter().map(|w| w.sum()));
+        let maximum = smoothed.iter().copied().fold(0., F::max);
+        let peak = smoothed
+            .iter()
+            .position(|&x| x > 0. && x == maximum)
+            .ok_or(ComputeError::EmptyInput)?;
+        (peak + 1..smoothed.len() - 1)
+            .find(|&i| smoothed[i] < smoothed[i - 1] && smoothed[i] <= smoothed[i + 1])
+            .map(|i| i + radius)
+            .ok_or(ComputeError::OutOfRange {
+                field: "RDF",
+                value: "no minimum after the peak".into(),
+            })
+    }
+
+    /// Neighbours per query through each bin's upper edge, counting both
+    /// directions of each half-shell pair. Requires a range starting at zero.
+    pub fn coordination(&self) -> Result<Array1<F>, crate::compute::ComputeError> {
+        if self.r_min != 0. || self.n_query_points == 0 {
+            return Err(crate::compute::ComputeError::BadShape {
+                expected: "nonempty RDF starting at zero".into(),
+                got: format!("r_min={}, queries={}", self.r_min, self.n_query_points),
+            });
+        }
+        let factor = if self.self_query { 2. } else { 1. } / self.n_query_points as f64;
+        let mut sum = 0.;
+        Ok(self
+            .n_r
+            .iter()
+            .map(|count| {
+                sum += count;
+                sum * factor
+            })
+            .collect())
+    }
+}

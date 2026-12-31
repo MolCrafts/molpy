@@ -294,7 +294,17 @@ impl StyleSpec {
 
     /// The per-type parameter `name`, if declared.
     pub fn param(&self, name: &str) -> Option<&ParamSpec> {
-        self.params.iter().find(|p| p.name == name)
+        self.params.iter().find(|p| p.name == name).or_else(|| {
+            if self.category == "pair" && self.name == "lj/class2" && name == "lj_cutoff" {
+                return Some(&super::class2::LJ_CUTOFF);
+            }
+            if self.name != "class2" {
+                return None;
+            }
+            super::class2::groups(&self.category)
+                .flat_map(|g| &g.fields)
+                .find(|p| p.name == name)
+        })
     }
 
     /// The style parameter `name`, if declared.
@@ -421,7 +431,7 @@ impl StyleSpec {
     pub fn undeclared_param<'a>(&self, row: &'a Params) -> Option<&'a str> {
         row.iter_parameters()
             .map(|(key, _)| key)
-            .find(|key| !declares(&self.params, key))
+            .find(|key| self.param(key).is_none() && !declares(&self.params, key))
     }
 
     /// The row params a kernel of this style reads off `row`: every declared
@@ -712,6 +722,24 @@ pub fn builtin_styles() -> Vec<StyleSpec> {
             p("w13", "1"),
             p("wcross", "1/L"),
         ]),
+        // ---- polarization: declared, never priced by molrs (no kernel, no
+        // expression: compiling it builds nothing). Thole-damped induced
+        // point dipoles on the atoms' fixed point charges, from the `atoms`
+        // columns `charge` (e), `polarizability` (isotropic, Å³), `thole`
+        // (the dimensionless width a of ρ = (3a/4π)·exp(−a·u³), u =
+        // r/(αᵢαⱼ)^⅙; AMOEBA's 0.39) and `mol_id`. `scheme` is `direct`
+        // (μ = α·E of the charges) or `mutual` (self-consistent); `group`
+        // names the polarization group, inside which neither the charges'
+        // field nor the dipoles' field induces: the whole `molecule`. The
+        // LAMMPS deck writer prices it through the AMOEBA package
+        // (`io::lammps::write_lammps_inputs`, which states the energy
+        // exactly); molnex prices it in its own kernels.
+        s("polarization", "thole").style_params(vec![
+            ParamSpec::text("scheme", &["direct", "mutual"])
+                .default_value(ParamValue::Text("mutual".into())),
+            ParamSpec::text("group", &["molecule"])
+                .default_value(ParamValue::Text("molecule".into())),
+        ]),
         // ---- drude: a spec, priced by its expression alone
         s("drude", "harmonic")
             .params(vec![p("k", "E/L^2"), p("alpha", "L^3"), p("thole", "1")])
@@ -764,7 +792,7 @@ pub fn builtin_styles() -> Vec<StyleSpec> {
                 p("k4", "E/A^4"),
             ])
             .expression("k2*d^2+k3*d^3+k4*d^4; d=theta-theta0*(pi/180); pi=3.141592653589793")
-            .lammps(custom(&lc::ANGLE_CLASS2)),
+            .lammps(custom(&lc::CLASS2)),
         s("angle", "mmff_angle")
             .params(vec![p("ka", "E/A^2"), p("theta0", "A"), p("linear", "1")])
             .source(PerInstance),
@@ -827,7 +855,7 @@ pub fn builtin_styles() -> Vec<StyleSpec> {
             .expression(
                 "k1*(1-cos(phi-phi1*(pi/180)))+k2*(1-cos(2*phi-phi2*(pi/180)))+k3*(1-cos(3*phi-phi3*(pi/180))); pi=3.141592653589793",
             )
-            .lammps(custom(&lc::DIHEDRAL_CLASS2)),
+            .lammps(custom(&lc::CLASS2)),
         // molrec's registry style, registered by its expression alone: the
         // first built-in that is pure protocol.
         s("dihedral", "rb")
@@ -840,6 +868,9 @@ pub fn builtin_styles() -> Vec<StyleSpec> {
             .params(vec![p("V", "E"), p("order", "1"), p("cosTerm", "1")])
             .source(PerInstance),
         // ---- improper
+        s("improper", "class2")
+            .params(vec![p("k", "E/A^2"), p("chi0", "A")])
+            .lammps(custom(&lc::CLASS2)),
         s("improper", "harmonic")
             .params(vec![p("k", "E/A^2"), zero("chi0", "A")])
             .expression("k*(chi-chi0*(pi/180))^2; pi=3.141592653589793")
@@ -881,7 +912,7 @@ pub fn builtin_styles() -> Vec<StyleSpec> {
         s("pair", "lj/class2")
             .params(vec![eps("sigma"), sig("epsilon")])
             // LAMMPS mixes `lj/class2` sixthpower unless told otherwise.
-            .style_params(vec![cutoff(), mixing_by(CombiningRule::SixthPower)])
+            .style_params(vec![cutoff(), mixing_by(CombiningRule::SixthPower), zero("tail", "1")])
             .special(Vdw)
             .expression("epsilon*(2*(sigma/r)^9-3*(sigma/r)^6)")
             .lammps(custom(&lc::LJ_CLASS2)),
@@ -966,6 +997,7 @@ pub fn builtin_styles() -> Vec<StyleSpec> {
             .role(PairRole::Damping),
         s("pair", "uff_lj")
             .params(vec![p("x1", "L"), p("D1", "E")])
+            .style_params(vec![p("cutoff_factor", "1").default_num(2.0)])
             .source(PerInstance)
             .special(Vdw),
         s("pair", "mmff_vdw")

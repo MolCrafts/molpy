@@ -1080,6 +1080,14 @@ impl PyNodeRef {
         self.world.clone_ref(py)
     }
 
+    /// Current zero-based row in the node table. Deleting nodes may move it.
+    #[getter]
+    fn row(&self, py: Python<'_>) -> PyResult<usize> {
+        self.leaf(py)?
+            .read(|g| g.table().row(NodeId::from(self.handle)))?
+            .ok_or_else(|| stale_node(self.handle))
+    }
+
     /// The node's stable handle in :attr:`world`.
     #[getter(handle)]
     fn handle_getter(&self) -> u64 {
@@ -1235,6 +1243,16 @@ impl PyRelationRef {
     #[getter]
     fn kind(&self) -> &str {
         &self.kind
+    }
+
+    /// Current zero-based row within this relation's kind.
+    #[getter]
+    fn row(&self, py: Python<'_>) -> PyResult<usize> {
+        self.leaf(py)?
+            .relation_ids(&self.kind)?
+            .iter()
+            .position(|&h| h == self.handle)
+            .ok_or_else(|| PyValueError::new_err("relation was deleted: its view is stale"))
     }
 
     /// The relation's stable handle within its kind.

@@ -8,6 +8,11 @@
 //! closer than any non-bonded contact by construction, so they are not
 //! contacts.
 
+mod residue;
+pub use residue::{
+    ResidueContactScheme, ResidueContacts, ResidueContactsInput, ResidueContactsResult,
+};
+
 use molrs::core::{Neighbors, Topology};
 use molrs::op::F;
 use ndarray::{Array1, Array2};

@@ -726,16 +726,176 @@ impl SimBox {
         out
     }
 
-    /// All pairwise minimum-image distances.
-    pub fn pairwise_distances(&self, points1: Fnx3View<'_>, points2: Fnx3View<'_>) -> Array2<F> {
-        let mut out = Array2::zeros((points1.nrows(), points2.nrows()));
+    fn fill_pairwise_distances(
+        &self,
+        points1: Fnx3View<'_>,
+        points2: Fnx3View<'_>,
+        mut out: ndarray::ArrayViewMut2<'_, F>,
+    ) {
         for (i, a) in points1.rows().into_iter().enumerate() {
             for (j, b) in points2.rows().into_iter().enumerate() {
                 let dr = self.mic.apply([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
-                out[[i, j]] = (dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2]).sqrt();
+                out[[i, j]] = norm(dr);
             }
         }
+    }
+
+    /// All pairwise minimum-image distances.
+    pub fn pairwise_distances(&self, points1: Fnx3View<'_>, points2: Fnx3View<'_>) -> Array2<F> {
+        let mut out = Array2::zeros((points1.nrows(), points2.nrows()));
+        self.fill_pairwise_distances(points1, points2, out.view_mut());
         out
+    }
+
+    /// Whether two distinct rows are separated by at most `cutoff` Å.
+    ///
+    /// The search stops at the first hit. Free clusters use a sweep along
+    /// their longest axis and a bounding-volume hierarchy if many points
+    /// overlap in projection. Memory scales with the number of points even
+    /// in an elongated vacuum box. Small systems and periodic boxes use a
+    /// direct half-shell traversal with the box's minimum images.
+    ///
+    /// ```
+    /// use molrs::core::{Cell, SimBox};
+    /// use ndarray::array;
+    ///
+    /// let points = array![[0., 0., 0.], [9.75, 0., 0.]];
+    /// let space = SimBox::new(Cell::Lengths([10.; 3]), [0.; 3], [true; 3]).unwrap();
+    /// assert!(space.has_close_pair(points.view(), 0.25).unwrap());
+    /// assert!(!space.has_close_pair(points.view(), 0.2).unwrap());
+    /// ```
+    ///
+    /// # Errors
+    /// Rejects a nonpositive or nonfinite cutoff and nonfinite or malformed
+    /// coordinates. Point indices in the spatial index must fit in a `u32`.
+    pub fn has_close_pair(
+        &self,
+        points: Fnx3View<'_>,
+        cutoff: F,
+    ) -> Result<bool, super::MolRsError> {
+        use super::MolRsError;
+        use super::bvh::Bvh;
+        use crate::op::vec3::sub;
+
+        if !cutoff.is_finite() || cutoff <= 0.0 {
+            return Err(MolRsError::validation("expected a positive finite cutoff"));
+        }
+        let n = points.nrows();
+        if points.ncols() != 3 || n > u32::MAX as usize || !points.iter().all(|x| x.is_finite()) {
+            return Err(MolRsError::validation("expected finite (N, 3) points"));
+        }
+        let row = |i: usize| [points[[i, 0]], points[[i, 1]], points[[i, 2]]];
+        let r2 = cutoff * cutoff;
+        let close = |d: Vec3| {
+            if r2.is_normal() {
+                dot(d, d) <= r2
+            } else {
+                d[0].hypot(d[1]).hypot(d[2]) <= cutoff
+            }
+        };
+        if !self.is_free() || n < 16 || !r2.is_normal() {
+            let mic = self.mic();
+            return Ok((0..n).any(|i| {
+                let p = row(i);
+                (i + 1..n).any(|j| close(mic.apply(sub(row(j), p))))
+            }));
+        }
+        let mut cloud = Vec::with_capacity(n);
+        let mut lo = row(0);
+        let mut hi = lo;
+        for i in 0..n {
+            let p = row(i);
+            // A common failure is a repeated block or coincident consecutive
+            // rows. All positions have already passed the finiteness check.
+            if i > 0 && close(sub(p, cloud[i - 1])) {
+                return Ok(true);
+            }
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+            cloud.push(p);
+        }
+        let span = sub(hi, lo);
+        let axis = (1..3).fold(0, |a, b| if span[b] > span[a] { b } else { a });
+        // A long thin cloud has very few candidates per axial interval.
+        // A dense sheet perpendicular to the sweep can still put all rows
+        // in one interval. Bound that work before switching to the 3D tree.
+        let mut budget = n.saturating_mul(8);
+        if span[axis] * 8.0 >= n as F * cutoff {
+            cloud.sort_unstable_by(|a, b| a[axis].total_cmp(&b[axis]));
+            'sweep: for (i, &p) in cloud.iter().enumerate() {
+                for &q in &cloud[i + 1..] {
+                    let axial = q[axis] - p[axis];
+                    if axial * axial > r2 {
+                        break;
+                    }
+                    if close(sub(q, p)) {
+                        return Ok(true);
+                    }
+                    budget -= 1;
+                    if budget == 0 {
+                        break 'sweep;
+                    }
+                }
+            }
+            if budget > 0 {
+                return Ok(false);
+            }
+        }
+        let bounds: Vec<_> = cloud.into_iter().map(|p| (p, p)).collect();
+        let tree = Bvh::build(&bounds);
+        Ok(bounds.iter().enumerate().any(|(i, &(p, _))| {
+            // Prune by distance. At the leaves use the same inclusive squared
+            // cutoff as NeighborList, including at adjacent floating-point radii.
+            tree.any_within(&p, cutoff.next_up(), |j| {
+                let j = j as usize;
+                if j > i && close(sub(bounds[j].0, p)) {
+                    0.0
+                } else {
+                    F::INFINITY
+                }
+            })
+        }))
+    }
+
+    /// Cross distances in one frame or a batch of frames, with minimum
+    /// images applied on each periodic axis. The final two dimensions of
+    /// each input are `(points, 3)`. A single frame on either side is
+    /// reused for every frame of the other. Two individual point clouds
+    /// give a matrix. Any explicit frame axis is kept in the result.
+    ///
+    /// # Errors
+    /// Rejects invalid array shapes and incompatible frame counts.
+    pub fn pairwise_distances_batch(
+        &self,
+        points1: ndarray::ArrayViewD<'_, F>,
+        points2: ndarray::ArrayViewD<'_, F>,
+    ) -> Result<ndarray::ArrayD<F>, super::MolRsError> {
+        use ndarray::Axis;
+        let single = points1.ndim() == 2 && points2.ndim() == 2;
+        let a = super::position_frames(points1)?;
+        let b = super::position_frames(points2)?;
+        let (na, n, _) = a.dim();
+        let (nb, m, _) = b.dim();
+        if na != nb && na != 1 && nb != 1 {
+            return Err(super::MolRsError::validation(format!(
+                "incompatible batches of {na} and {nb} frames"
+            )));
+        }
+        let mut result = Array3::zeros((na.max(nb), n, m));
+        for (i, out) in result.outer_iter_mut().enumerate() {
+            self.fill_pairwise_distances(
+                a.index_axis(Axis(0), i.min(na - 1)),
+                b.index_axis(Axis(0), i.min(nb - 1)),
+                out,
+            );
+        }
+        Ok(if single {
+            result.index_axis_move(Axis(0), 0).into_dyn()
+        } else {
+            result.into_dyn()
+        })
     }
 
     /// Return a box with its cell matrix right-multiplied by a transform.
@@ -1217,6 +1377,79 @@ mod tests {
 
     fn assert_close(a: F, b: F) {
         assert!((a - b).abs() < 1e-6 as F, "{} != {}", a, b);
+    }
+
+    #[test]
+    fn close_pair_stops_at_an_inclusive_distance_and_uses_minimum_images() {
+        let free = SimBox::new(Cell::Undefined, [0.; 3], [false; 3]).unwrap();
+        let periodic = SimBox::new(Cell::Lengths([10.; 3]), [0.; 3], [true, false, false]).unwrap();
+        let points = array![[0., 0., 0.], [9.75, 0., 0.]];
+        assert!(!free.has_close_pair(points.view(), 0.25).unwrap());
+        assert!(periodic.has_close_pair(points.view(), 0.25).unwrap());
+        assert!(
+            !periodic
+                .has_close_pair(points.view(), 0.25_f64.next_down())
+                .unwrap()
+        );
+        assert!(
+            !free
+                .has_close_pair(Array2::zeros((0, 3)).view(), 1.)
+                .unwrap()
+        );
+        assert!(
+            !free
+                .has_close_pair(Array2::zeros((1, 3)).view(), 1.)
+                .unwrap()
+        );
+        assert!(
+            free.has_close_pair(Array2::zeros((2, 3)).view(), 1.)
+                .unwrap()
+        );
+        assert!(free.has_close_pair(points.view(), 0.).is_err());
+        assert!(
+            free.has_close_pair(array![[F::NAN, 0., 0.]].view(), 1.)
+                .is_err()
+        );
+        assert!(
+            free.has_close_pair(Array2::zeros((2, 4)).view(), 1.)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn close_pair_sweep_matches_direct_distances_on_strided_points() {
+        let free = SimBox::new(Cell::Undefined, [0.; 3], [false; 3]).unwrap();
+        let mut a = Array2::from_shape_fn((3, 257), |(j, i)| {
+            [((i * 3) % 101) as F, i as F * 1e6, (i % 2) as F][j]
+        });
+        assert!(!free.has_close_pair(a.t(), 0.25).unwrap());
+        a.column_mut(256).assign(&array![0.25, 0., 0.]);
+        assert!(free.has_close_pair(a.t(), 0.25).unwrap());
+        assert!(!free.has_close_pair(a.t(), 0.25_f64.next_down()).unwrap());
+    }
+
+    #[test]
+    fn close_pair_handles_dense_projections_and_distant_outliers() {
+        let free = SimBox::new(Cell::Undefined, [0.; 3], [false; 3]).unwrap();
+        let mut cloud =
+            Array2::from_shape_fn((1024, 3), |(i, j)| [0., (i % 32) as F, (i / 32) as F][j]);
+        // Dense projection, with and without an outlier that makes x the
+        // longest axis. A close pair can be far beyond the sweep budget.
+        for x in [0., 1e12] {
+            cloud[[0, 0]] = x;
+            cloud.row_mut(1023).assign(&array![0., 31., 31.]);
+            assert!(!free.has_close_pair(cloud.view(), 0.25).unwrap());
+            cloud.row_mut(1023).assign(&array![0.25, 4., 22.]);
+            assert!(free.has_close_pair(cloud.view(), 0.25).unwrap());
+            assert!(
+                !free
+                    .has_close_pair(cloud.view(), 0.25_f64.next_down())
+                    .unwrap()
+            );
+        }
+        cloud.row_mut(1).assign(&array![1e12, 0., 0.]);
+        cloud[[1023, 1]] = F::INFINITY;
+        assert!(free.has_close_pair(cloud.view(), 0.25).is_err());
     }
 
     #[test]

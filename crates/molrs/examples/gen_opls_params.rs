@@ -5,22 +5,23 @@
 //! ```
 //!
 //! A tool, not a test, and not published (`exclude = ["examples/"]`). It
-//! checks the three input files against the SHA-256s pinned below, reads them
+//! checks the input files against the SHA-256s pinned below, reads them
 //! with molrs's own [`GromacsTopForcefieldReader`] — the only GROMACS parser in the
 //! repository, which does every unit conversion — and writes the typed table.
 //! The same pinned inputs always produce the same bytes.
 //!
-//! The one thing it reads from the text itself is a count: data rows per
-//! section, and `#define` macros, for the provenance header. It never reads a
-//! value.
+//! From the text itself it reads two things, and no value: counts (data rows per
+//! section, and `#define` macros) for the provenance header, and which atoms
+//! `aminoacids.rtp` gives which `improper_*` macro. Those go back to the reader
+//! as `[ dihedraltypes ]` rows, which expands the macros.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use molrs::core::constants::{COULOMB_REAL, OPLS_COULOMB_14, OPLS_LJ_14};
-use molrs::core::unit_factors::KCAL_TO_KJ;
+use molrs::core::constants::{GROMACS_ONE_4PI_EPS0, OPLS_COULOMB_14, OPLS_LJ_14};
+use molrs::core::unit_factors::{KCAL_TO_KJ, KJ_NM_TO_KCAL_ANGSTROM};
 use molrs::ff::forcefield::ForceField;
 use molrs::ff::ir::Params;
 use molrs::ff::ir::torsion::{MultiHarmonicForm, OplsForm};
@@ -31,11 +32,11 @@ use sha2::{Digest, Sha256};
 const GROMACS_TAG: &str = "v2026.3";
 /// The commit `GROMACS_TAG` points at.
 const GROMACS_COMMIT: &str = "42105e4672205b4aa951962b8e3cdb4c27890da1";
-/// The directory of the three files inside the GROMACS source tree.
+/// The directory of the input files inside the GROMACS source tree.
 const GROMACS_DIR: &str = "share/top/oplsaa.ff";
 
-/// The three input files and their pinned SHA-256s, in reading order.
-const PINNED: [(&str, &str); 3] = [
+/// The input files and their pinned SHA-256s, in reading order.
+const PINNED: [(&str, &str); 4] = [
     (
         "forcefield.itp",
         "6eb8f0d08684e1ac6f525bb323eae75ed197b2980ddfde975a24ca1a8c931d06",
@@ -47,6 +48,10 @@ const PINNED: [(&str, &str); 3] = [
     (
         "ffbonded.itp",
         "145e6924f52fae7e93108fa3d674f31a53aea10c80b13dd89abf0b011adfd4fa",
+    ),
+    (
+        "aminoacids.rtp",
+        "1b6815a7986f3ca3257b9d790d71874f2bf0b69e17d84d56e850612acba1a83a",
     ),
 ];
 
@@ -60,6 +65,43 @@ const WALKED: [(&str, &str); 6] = [
     ("bond", "harmonic"),
     ("angle", "harmonic"),
     ("dihedral", "multi/harmonic"),
+];
+
+/// The impropers of a centre no residue has, `X` for any class: the comment
+/// above each `improper_*` macro of `ffbonded.itp`, which names the centre's
+/// classes. The comments write the atoms last to first (`O?-C -X -Y` is the row
+/// `Y X C O`), as every residue row that uses the macro shows.
+///
+/// - `O?-C`: the three carbonyl carbons, each with its own carbonyl O; and the
+///   acid for any substituent, in the order of `ASPH` and `GLUH`.
+/// - `N?`: the N classes a residue gives an improper, an amide N's carbonyl C
+///   first as in every residue. An amine N (`NT`) gets none there (`LYS`).
+/// - `CA`: the comment's own list, and `CX`, protonated histidine's.
+/// - `N2-X-N2-N2` is not here: arginine's own row is the same term.
+const MACRO_IMPROPERS: [([&str; 4], &str); 23] = [
+    (["X", "X", "C", "O"], "improper_O_C_X_Y"),
+    (["X", "X", "C_2", "O_2"], "improper_O_C_X_Y"),
+    (["X", "X", "C_3", "O2"], "improper_O_C_X_Y"),
+    (["X", "O_3", "C", "OH"], "improper_O_C_X_Y"),
+    (["ON", "ON", "NO", "X"], "improper_X_NO_ON_NO"),
+    (["C", "X", "N", "X"], "improper_Z_N_X_Y"),
+    (["X", "X", "N", "X"], "improper_Z_N_X_Y"),
+    (["X", "X", "N2", "X"], "improper_Z_N_X_Y"),
+    (["X", "X", "NA", "X"], "improper_Z_N_X_Y"),
+    (["X", "X", "NY", "X"], "improper_Z_N_X_Y"),
+    (["X", "X", "CM", "X"], "improper_Z_CM_X_Y"),
+    (["X", "X", "C=", "X"], "improper_Z_CM_X_Y"),
+    (["X", "X", "CA", "X"], "improper_Z_CA_X_Y"),
+    (["X", "X", "CB", "X"], "improper_Z_CA_X_Y"),
+    (["X", "X", "CN", "X"], "improper_Z_CA_X_Y"),
+    (["X", "X", "CV", "X"], "improper_Z_CA_X_Y"),
+    (["X", "X", "CW", "X"], "improper_Z_CA_X_Y"),
+    (["X", "X", "CR", "X"], "improper_Z_CA_X_Y"),
+    (["X", "X", "CK", "X"], "improper_Z_CA_X_Y"),
+    (["X", "X", "CQ", "X"], "improper_Z_CA_X_Y"),
+    (["X", "X", "CS", "X"], "improper_Z_CA_X_Y"),
+    (["X", "X", "C*", "X"], "improper_Z_CA_X_Y"),
+    (["X", "X", "CX", "X"], "improper_Z_CA_X_Y"),
 ];
 
 /// GROMACS prints RB coefficients with 5 decimals; a row whose ΣCₙ (its
@@ -92,7 +134,9 @@ fn run() -> Result<String, String> {
         .with_skipped_directive("constrainttypes")
         .read(dir.join("forcefield.itp").as_path())
         .map_err(|e| e.to_string())?;
-    let table = Table::from_force_field(&ff)?;
+    let residues = residue_impropers(&dir, &ff)?;
+    let impropers = improper_rows(&dir, &residues)?;
+    let table = Table::from_force_field(&ff)?.with_impropers(impropers, residues.len());
     table.check_counts(&counts)?;
     let text = table.render(&digests, &counts);
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join(OUTPUT);
@@ -112,6 +156,117 @@ fn gromacs_dir() -> Result<PathBuf, String> {
         [flag, dir] if flag == "--gromacs" => Ok(PathBuf::from(dir)),
         _ => Err(usage.to_owned()),
     }
+}
+
+/// The class tuples `aminoacids.rtp` gives an `improper_*` macro, in file
+/// order, each once.
+///
+/// A residue names its own atoms, `-C` for the carbonyl C of the residue before
+/// it and `+N` for the amide N of the one after.
+fn residue_impropers(dir: &Path, ff: &ForceField) -> Result<Vec<([String; 4], String)>, String> {
+    let path = dir.join("aminoacids.rtp");
+    let text =
+        std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let atoms = ff
+        .get_style("atom", "full")
+        .ok_or("the force field has no atom/full style")?;
+    let class_of = |ty: &str| {
+        atoms
+            .defs()
+            .types()
+            .iter()
+            .find(|t| t.name == ty)
+            .and_then(|t| t.params.get("class")?.as_text())
+            .map(str::to_owned)
+            .ok_or_else(|| format!("aminoacids.rtp uses {ty}, which has no class"))
+    };
+    let mut rows: Vec<([String; 4], String)> = Vec::new();
+    let peptide = BTreeMap::from([
+        ("-C".to_owned(), class_of("opls_235")?),
+        ("+N".to_owned(), class_of("opls_238")?),
+    ]);
+    let mut classes = peptide.clone();
+    let mut section = String::new();
+    for raw in text.lines() {
+        let line = raw.split(';').next().unwrap_or("").trim();
+        if let Some(header) = line.strip_prefix('[') {
+            section = header.trim_end_matches(']').trim().to_owned();
+            if section == "atoms" {
+                classes = peptide.clone();
+            }
+            continue;
+        }
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match (section.as_str(), words.as_slice()) {
+            ("atoms", [name, ty, ..]) => {
+                classes.insert((*name).to_owned(), class_of(ty)?);
+            }
+            ("impropers", [i, j, k, l, name]) => {
+                let class = |atom: &str| {
+                    classes
+                        .get(atom)
+                        .cloned()
+                        .ok_or_else(|| format!("aminoacids.rtp: improper on unknown atom {atom}"))
+                };
+                let row = (
+                    [class(i)?, class(j)?, class(k)?, class(l)?],
+                    (*name).to_owned(),
+                );
+                if !rows.contains(&row) {
+                    rows.push(row);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(rows)
+}
+
+/// The rows of `residues`, then of [`MACRO_IMPROPERS`], with the parameters of
+/// their macros: read by the GROMACS reader as `[ dihedraltypes ]` rows of
+/// function 4 (a periodic improper).
+fn improper_rows(
+    dir: &Path,
+    residues: &[([String; 4], String)],
+) -> Result<Vec<ImproperRow>, String> {
+    let mut text = String::from("#include \"forcefield.itp\"\n[ dihedraltypes ]\n");
+    for (ends, name) in residues {
+        let _ = writeln!(text, "{} 4 {name}", ends.join(" "));
+    }
+    for (ends, name) in MACRO_IMPROPERS {
+        let _ = writeln!(text, "{} 4 {name}", ends.join(" "));
+    }
+    let ff = GromacsTopForcefieldReader::new()
+        .with_include(true)
+        .with_include_dir(dir)
+        .with_skipped_directive("constrainttypes")
+        .read(text.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let style = ff
+        .get_style("improper", "periodic")
+        .ok_or("the improper rows read as no improper/periodic style")?;
+    let rows: Vec<ImproperRow> = style
+        .defs()
+        .types()
+        .iter()
+        .map(|t| {
+            let what = format!("improper/periodic {}", t.name);
+            Ok(ImproperRow {
+                ends: std::array::from_fn(|n| t.endpoints[n].clone()),
+                k: param(&t.params, "k", &what)?,
+                periodicity: param(&t.params, "periodicity", &what)?,
+                phase: param(&t.params, "phase", &what)?,
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    let expected = residues.len() + MACRO_IMPROPERS.len();
+    if rows.len() != expected {
+        return Err(format!(
+            "{} improper rows read from {expected} written",
+            rows.len()
+        ));
+    }
+    Ok(rows)
 }
 
 /// Check each input against its pinned SHA-256; the digests, in `PINNED` order.
@@ -306,12 +461,22 @@ struct DihedralRow {
     f: [f64; 4],
 }
 
+struct ImproperRow {
+    ends: [String; 4],
+    k: f64,
+    periodicity: f64,
+    phase: f64,
+}
+
 /// The rows the force field holds, in the table's shape.
 struct Table {
     atoms: Vec<AtomRow>,
     bonds: Vec<BondRow>,
     angles: Vec<AngleRow>,
     dihedrals: Vec<DihedralRow>,
+    impropers: Vec<ImproperRow>,
+    /// How many of `impropers`, the first ones, are residue rows.
+    residue_impropers: usize,
 }
 
 /// The value of `key`, with a negative zero written as `0.0` (the RB
@@ -354,6 +519,8 @@ impl Table {
             bonds: Vec::new(),
             angles: Vec::new(),
             dihedrals: Vec::new(),
+            impropers: Vec::new(),
+            residue_impropers: 0,
         };
         for style in ff.styles() {
             let key = (style.category(), style.name());
@@ -405,7 +572,8 @@ impl Table {
                 "pair" => {
                     let p = style.params();
                     if !types.is_empty()
-                        || p.get("coulomb").and_then(|v| v.as_num()) != Some(COULOMB_REAL)
+                        || p.get("coulomb").and_then(|v| v.as_num())
+                            != Some(GROMACS_ONE_4PI_EPS0 * KJ_NM_TO_KCAL_ANGSTROM.get())
                         || p.get("dielectric").and_then(|v| v.as_num()) != Some(1.0)
                     {
                         return Err(
@@ -475,7 +643,8 @@ impl Table {
                         });
                     }
                 }
-                // Improper, cmap and any other category have no row type here.
+                // `forcefield.itp` holds improper macros, no improper row
+                // (`improper_rows`); cmap and the rest have no row type here.
                 other => {
                     return Err(format!(
                         "{other} styles have no row type in the OPLS-AA table"
@@ -484,6 +653,14 @@ impl Table {
             }
         }
         Ok(table)
+    }
+
+    fn with_impropers(self, impropers: Vec<ImproperRow>, residue_impropers: usize) -> Self {
+        Self {
+            impropers,
+            residue_impropers,
+            ..self
+        }
     }
 
     /// Every section emits at most the rows it read; the difference is the
@@ -581,6 +758,7 @@ impl Table {
 //! | σ (nm), ε (kJ/mol) | σ × 10 (Å), ε / 4.184 (kcal/mol) |
 //! | bond b₀ (nm), k_b (kJ/mol/nm², ½k_b form) | r0 = b₀ × 10 (Å), k = k_b / 418.4 / 2 (kcal/mol/Å², LAMMPS `K` form) |
 //! | angle θ₀ (deg), k_θ (kJ/mol/rad², ½k_θ form) | θ₀ in degrees, k = k_θ / 4.184 / 2 (kcal/mol/rad², LAMMPS `K` form) |
+//! | improper k (kJ/mol), φs (deg), n | k / 4.184 (kcal/mol), phase in degrees, periodicity |
 //! | dihedral funct 3, Ryckaert–Bellemans C₀..C₅ (kJ/mol) | exact RB → OPLS Fourier f₁..f₄ (GROMACS manual Eqs. 200–201), / 4.184 (kcal/mol) |
 //! | `[ defaults ] 1 3 yes 0.5 0.5` | geometric mixing, 1-4 scale LJ 0.5 / Coulomb 0.5 |
 //!
@@ -601,15 +779,28 @@ impl Table {
 //! | `[ angletypes ]` | {} | {} | {} |
 //! | `[ dihedraltypes ]` | {} | {} | {} |
 //!
+//! # Impropers
+//!
+//! `forcefield.itp` holds no improper row: it defines {} `improper_*` macros,
+//! which residue topologies name. The table's rows are
+//!
+//! 1. the {} class tuples `aminoacids.rtp` gives a macro, `-C` and `+N` being
+//!    the peptide neighbours, and
+//! 2. {} rows for the centres the comment above each macro names, `X` where it
+//!    allows any class.
+//!
+//! The atom order is GROMACS's: the centre third. GROMACS prices these as
+//! function 1, `k(1 + cos(nφ − φs))`, the same energy as function 4.
+//! The residues leave the ring-fusion carbons of tryptophan (`CB`, `CN`)
+//! without an improper, though the macro's comment lists them; the table
+//! follows the comment.
+//!
 //! # Not encoded
 //!
 //! - `[ constrainttypes ]` ({} rows): the virtual-site constraints of the
 //!   rigid MNH3 / MNH2 / MCH3A / MCH3B groups and the angle-derived OH / SH
 //!   constraints. molrs has no constraint category, so the section is read
 //!   past.
-//! - The {} improper `#define` macros (`improper_*`): GROMACS applies them by
-//!   name from residue topologies, never by type lookup, and OPLS improper
-//!   assignment is not modelled.
 //! - The {} residue-specific dihedral `#define` macros (`dih_*`): likewise
 //!   named explicitly by `.rtp` / `.top` files, never matched by type.
 //! - `at.num`: nothing in molrs reads a per-type atomic number, and GROMACS's
@@ -619,7 +810,9 @@ impl Table {
 //!   dummies are emitted as ordinary rows with GROMACS's own mass 0 and ε 0
 //!   (a TIP4P M site keeps its charge): {}.
 
-use crate::ff::params::{{OplsAngleRow, OplsAtomRow, OplsBondRow, OplsDihedralRow}};
+use crate::ff::params::{{
+    OplsAngleRow, OplsAtomRow, OplsBondRow, OplsDihedralRow, OplsImproperRow,
+}};
 
 /// The force field's own name.
 pub const OPLSAA_NAME: &str = \"OPLS-AA\";
@@ -643,8 +836,10 @@ pub const OPLSAA_ATOMS: &[OplsAtomRow] = &[
             counts.rows("dihedraltypes"),
             self.dihedrals.len(),
             merged("dihedraltypes", self.dihedrals.len()),
-            counts.rows("constrainttypes"),
             counts.improper_macros,
+            self.residue_impropers,
+            self.impropers.len() - self.residue_impropers,
+            counts.rows("constrainttypes"),
             counts.dihedral_macros,
             dummies.len(),
             dummies.join(", "),
@@ -735,6 +930,30 @@ pub const OPLSAA_DIHEDRALS: &[OplsDihedralRow] = &[
                 Lit(d.f[1]),
                 Lit(d.f[2]),
                 Lit(d.f[3])
+            );
+        }
+        let _ = write!(
+            o,
+            "\
+];
+
+/// The {} improper rows, the residues' first, the centre third.
+#[rustfmt::skip]
+pub const OPLSAA_IMPROPERS: &[OplsImproperRow] = &[
+",
+            self.impropers.len()
+        );
+        for d in &self.impropers {
+            let _ = writeln!(
+                o,
+                "    OplsImproperRow {{ i: {:?}, j: {:?}, k: {:?}, l: {:?}, barrier: {}, periodicity: {}, phase: {} }},",
+                d.ends[0],
+                d.ends[1],
+                d.ends[2],
+                d.ends[3],
+                Lit(d.k),
+                Lit(d.periodicity),
+                Lit(d.phase)
             );
         }
         o.push_str("];\n");

@@ -17,7 +17,8 @@ class AmberBuildResult:
     are assigned the way :class:`~molpy.ff.typifier.AntechamberTypifier`
     assigns its prmtop, so ``chain`` is a typed graph like a typifier's
     output and ``forcefield`` merges with a typifier's force field, a
-    native :class:`~molpy.ff.typifier.GaffTypifier`'s included.
+    native :class:`~molpy.ff.typifier.GaffTypifier`'s or
+    :class:`~molpy.ff.typifier.Gaff2Typifier`'s included.
 
     Attributes:
         chain: The typed polymer (coordinates, types, charges, bonded terms).

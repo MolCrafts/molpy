@@ -1,11 +1,8 @@
-//! What GAFF's parmchk2 search asks about: one bonded term, named by its atoms.
+//! What an estimator is asked about: one bonded term, named by its atom types.
 
 use molrs::core::TypeName;
 
 /// One bonded term awaiting parameters: its arity-tagged endpoint atom types.
-///
-/// Built for a term no force-field row covers, so the estimate needs no access
-/// to the molecular graph.
 ///
 /// Proper terms ([`Bond`](Self::Bond), [`Angle`](Self::Angle),
 /// [`Dihedral`](Self::Dihedral)) are **reversal-symmetric** — `i-j-k-l` and
@@ -14,7 +11,7 @@ use molrs::core::TypeName;
 ///
 /// A term is its **atom-type names**, in the order the force field writes
 /// them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum BondedTerm {
     /// A bond: the two endpoint atom types.
     Bond([String; 2]),
@@ -35,6 +32,18 @@ pub enum BondedTerm {
 }
 
 impl BondedTerm {
+    /// The bond, angle or dihedral over `types`, two to four along the chain,
+    /// in the orientation its type is stored in ([`TypeName::orient`]).
+    pub(crate) fn proper(types: &[&str]) -> Self {
+        let own = |t: &str| t.to_owned();
+        match *TypeName::orient(types) {
+            [i, j] => Self::Bond([i, j].map(own)),
+            [i, j, k] => Self::Angle([i, j, k].map(own)),
+            [i, j, k, l] => Self::Dihedral([i, j, k, l].map(own)),
+            _ => panic!("a bond, angle or dihedral has 2 to 4 atoms, got {types:?}"),
+        }
+    }
+
     /// The centre atom type of an [`Improper`](Self::Improper), or `None` for a
     /// proper term (which has no distinguished centre).
     pub fn improper_centre(&self) -> Option<&str> {
@@ -79,6 +88,17 @@ impl BondedTerm {
     /// An atom type containing `@`, which [`TypeName::join`] refuses.
     pub fn type_name(&self) -> Result<TypeName, String> {
         TypeName::join(&self.endpoints())
+    }
+}
+
+/// The atom types, joined: `c2-cc-na`.
+impl std::fmt::Display for BondedTerm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&match self {
+            Self::Bond(t) => t.join("-"),
+            Self::Angle(t) => t.join("-"),
+            Self::Dihedral(t) | Self::Improper(t) => t.join("-"),
+        })
     }
 }
 

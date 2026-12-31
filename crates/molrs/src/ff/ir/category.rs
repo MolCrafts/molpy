@@ -97,8 +97,8 @@ pub enum EndpointOrder {
 /// A category of the force-field IR.
 ///
 /// The seven categories molrs prices (`atom`, `bond`, `angle`, `dihedral`,
-/// `improper`, `pair`, `cmap`) and molrec's `constraint`, `drude` and
-/// `virtual_site` are [`CategorySpec`]s like any other — a category added at
+/// `improper`, `pair`, `cmap`), molrec's `constraint`, `drude` and
+/// `virtual_site`, and `polarization` are [`CategorySpec`]s like any other — a category added at
 /// run time is registered through the same struct and gated by the same
 /// fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,9 +166,9 @@ impl CategorySpec {
     }
 }
 
-/// The categories molrs registers: its seven, and molrec's `constraint`,
+/// The categories molrs registers: its seven, molrec's `constraint`,
 /// `drude` and `virtual_site` (molrec `docs/spec/forcefield.md`,
-/// Categories).
+/// Categories), and `polarization`.
 pub fn builtin_categories() -> Vec<CategorySpec> {
     use Arity::{Exact, SelfOrPair};
     use Coordinate as C;
@@ -189,6 +189,10 @@ pub fn builtin_categories() -> Vec<CategorySpec> {
         // A construction, not an interaction: its type rows name no
         // endpoints, its `virtual_sites` rows name the site and its frame.
         CategorySpec::new("virtual_site", Exact(0), VIRTUAL_SITES, C::None, Ordered),
+        // Induced dipoles: a declaration molrs prices no energy of. Its
+        // per-atom data are columns of `atoms` (`charge`, `polarizability`,
+        // `thole`, `mol_id`), so its type rows name no endpoints.
+        CategorySpec::new("polarization", Exact(0), ATOMS, C::None, Ordered),
     ]
 }
 
@@ -211,6 +215,7 @@ mod tests {
         for (category, arity) in [
             ("atom", 0),
             ("virtual_site", 0),
+            ("polarization", 0),
             ("bond", 2),
             ("pair", 2),
             ("constraint", 2),

@@ -53,7 +53,7 @@ impl MD {
     /// A driver in LAMMPS units style `units`, with the force-clear and
     /// kinetic-energy infrastructure bound. The clear runs at `pre_force`
     /// order -1000. The kinetic energy runs at `end_of_step` order -100 and
-    /// writes `frame.meta["kinetic"]`.
+    /// writes `frame.meta["kinetic_energy"]`.
     ///
     /// The timestep starts at the style's LAMMPS default
     /// ([`UnitConstants::dt`](molrs::core::UnitConstants): 0.005 τ in `lj`,

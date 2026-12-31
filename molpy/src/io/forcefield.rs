@@ -23,10 +23,11 @@ use molrs::io::reader::ForceFieldReader;
 use molrs::io::writer::{ForceFieldWriteError, ForceFieldWriter};
 use pyo3::exceptions::{PyIOError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict};
 
 use super::{PySink, PySource};
-use crate::core::frame::PyFrame;
-use crate::ff::forcefield::PyForceField;
+use crate::core::frame::{FrameArg, PyFrame};
+use crate::ff::forcefield::{ForceFieldArg, PyForceField};
 
 /// A force-field writer's error: a refusal of the force field as
 /// [`crate::ff::ir::writer_err`] raises it (the typed IR refusal's subclass,
@@ -122,7 +123,7 @@ impl PyLammpsForcefieldReader {
     /// ``* Type Labels`` section gave it, else by the id itself. A section's
     /// ``# style`` comment selects the style (an accelerator suffix removed);
     /// a section without one is ``harmonic`` (bonded) or ``lj/cut`` (pair,
-    /// cutoff 10.0 in the file's units).
+    /// with the supplied cutoff).
     ///
     /// Parameters
     /// ----------
@@ -131,6 +132,12 @@ impl PyLammpsForcefieldReader {
     /// units : str, optional
     ///     The unit style the coefficients are in; the one the file's title
     ///     line stated when omitted.
+    /// cutoff : float
+    ///     Pair cutoff in the input length unit.
+    /// special_lj, special_coul : sequence of float
+    ///     LJ and Coulomb weights for 1-2, 1-3 and 1-4 neighbors.
+    /// tail : bool
+    ///     Effective pair_modify tail setting.
     ///
     /// Returns
     /// -------
@@ -142,9 +149,23 @@ impl PyLammpsForcefieldReader {
     ///     A frame with no ``* Coeffs`` sections, a ``units`` that disagrees
     ///     with the file's, a malformed type-label inventory, an unsupported
     ///     hinted style, or a malformed coefficient row.
-    #[pyo3(signature = (frame, units = None))]
-    fn read_data_coeffs(&self, frame: &PyFrame, units: Option<&str>) -> PyResult<PyForceField> {
-        read_into(frame.with_frame(|f| self.inner.read_data_coeffs(f, units))?)
+    #[pyo3(signature = (frame, units=None, *, cutoff, special_lj, special_coul, tail))]
+    fn read_data_coeffs(
+        &self,
+        frame: FrameArg<'_>,
+        units: Option<&str>,
+        cutoff: f64,
+        special_lj: [f64; 3],
+        special_coul: [f64; 3],
+        tail: bool,
+    ) -> PyResult<PyForceField> {
+        let special = molrs::ff::ir::SpecialBonds {
+            lj: special_lj,
+            coul: special_coul,
+        };
+        read_into(
+            frame.with_frame(|f| self.inner.read_data_coeffs(f, units, cutoff, special, tail))?,
+        )
     }
 
     /// Read a LAMMPS ``fix cmap`` file (CHARMM's 24×24 grids) into a force
@@ -209,6 +230,7 @@ impl PyLammpsForcefieldReader {
 #[pyclass(module = "molpy.io.lammps", name = "LammpsForcefieldWriter", frozen)]
 pub struct PyLammpsForcefieldWriter {
     labels: TypeLabels,
+    frame: molrs::core::Frame,
     /// Why the frame's `pairs` block cannot be written as an include (a
     /// per-pair override column), raised by `write`.
     pair_refusal: Option<String>,
@@ -223,6 +245,7 @@ pub struct PyLammpsForcefieldWriter {
 impl PyLammpsForcefieldWriter {
     fn writer(&self) -> molrs::io::lammps::LammpsForcefieldWriter<'_> {
         let writer = molrs::io::lammps::LammpsForcefieldWriter::new(&self.labels)
+            .with_frame(&self.frame)
             .with_precision(self.precision)
             .with_units(self.units)
             .with_skip_pair_style(self.skip_pair_style)
@@ -250,7 +273,7 @@ impl PyLammpsForcefieldWriter {
     ))]
     #[allow(clippy::too_many_arguments, reason = "Public Python keyword arguments")]
     fn new(
-        frame: &PyFrame,
+        frame: FrameArg<'_>,
         precision: usize,
         units: &str,
         skip_pair_style: bool,
@@ -260,13 +283,15 @@ impl PyLammpsForcefieldWriter {
     ) -> PyResult<Self> {
         let units =
             molrs::io::lammps::parse_lammps_units_style(units).map_err(PyValueError::new_err)?;
-        let (labels, pair_refusal) = frame.with_frame(|f| {
+        let (frame, labels, pair_refusal) = frame.with_frame(|f| {
             (
+                f.clone(),
                 molrs::io::lammps::lammps_type_labels(f),
                 molrs::io::lammps::refuse_inexpressible_pairs(f).err(),
             )
         })?;
         Ok(Self {
+            frame,
             labels: labels.map_err(PyValueError::new_err)?,
             pair_refusal,
             precision,
@@ -290,12 +315,14 @@ impl PyLammpsForcefieldWriter {
     /// Raises
     /// ------
     /// ValueError
-    ///     A per-pair 1-4 override column on the frame's ``pairs`` (LAMMPS
+    ///     An effective inline bonded parameter differing from its type,
+    ///     a per-pair 1-4 override column on the frame's ``pairs`` (LAMMPS
     ///     has no per-pair exception), or what the format cannot express
     ///     (the typed IR refusal's subclass).
     /// OSError
     ///     If the file cannot be written.
-    fn write(&self, sink: PySink<'_>, forcefield: &PyForceField) -> PyResult<()> {
+    fn write(&self, sink: PySink<'_>, forcefield: ForceFieldArg<'_>) -> PyResult<()> {
+        let forcefield = &*forcefield;
         if let Some(refusal) = &self.pair_refusal {
             return Err(crate::ff::ir::writer_err(refusal.clone().into()));
         }
@@ -320,7 +347,8 @@ impl PyLammpsForcefieldWriter {
     ///     What the include refuses, and a used explicit cross pair.
     /// OSError
     ///     If the file cannot be written.
-    fn write_data_coeffs(&self, sink: PySink<'_>, forcefield: &PyForceField) -> PyResult<()> {
+    fn write_data_coeffs(&self, sink: PySink<'_>, forcefield: ForceFieldArg<'_>) -> PyResult<()> {
+        let forcefield = &*forcefield;
         sink.put(
             |s| self.writer().write_data_coeffs(s, &forcefield.inner),
             write_error,
@@ -344,7 +372,8 @@ impl PyLammpsForcefieldWriter {
     ///     24×24, or more than six maps.
     /// OSError
     ///     If the file cannot be written.
-    fn write_cmap(&self, sink: PySink<'_>, forcefield: &PyForceField) -> PyResult<()> {
+    fn write_cmap(&self, sink: PySink<'_>, forcefield: ForceFieldArg<'_>) -> PyResult<()> {
+        let forcefield = &*forcefield;
         sink.put(
             |s| self.writer().write_cmap(s, &forcefield.inner),
             write_error,
@@ -502,7 +531,8 @@ impl PyGromacsTopForcefieldWriter {
     ///     What GROMACS cannot express (the typed IR refusal's subclass).
     /// OSError
     ///     If the file cannot be written.
-    fn write(&self, sink: PySink<'_>, forcefield: &PyForceField) -> PyResult<()> {
+    fn write(&self, sink: PySink<'_>, forcefield: ForceFieldArg<'_>) -> PyResult<()> {
+        let forcefield = &*forcefield;
         sink.put(|s| self.inner.write(s, &forcefield.inner), write_error)
     }
 
@@ -527,9 +557,10 @@ impl PyGromacsTopForcefieldWriter {
     fn write_system(
         &self,
         sink: PySink<'_>,
-        forcefield: &PyForceField,
-        frame: &PyFrame,
+        forcefield: ForceFieldArg<'_>,
+        frame: FrameArg<'_>,
     ) -> PyResult<()> {
+        let forcefield = &*forcefield;
         frame.with_frame(|f| {
             sink.put(
                 |s| self.inner.write_system(s, &forcefield.inner, f),
@@ -657,7 +688,8 @@ impl PyAmberFrcmodWriter {
     ///     What ``frcmod`` cannot express (the typed IR refusal's subclass).
     /// OSError
     ///     If the file cannot be written.
-    fn write(&self, sink: PySink<'_>, forcefield: &PyForceField) -> PyResult<()> {
+    fn write(&self, sink: PySink<'_>, forcefield: ForceFieldArg<'_>) -> PyResult<()> {
+        let forcefield = &*forcefield;
         sink.put(|s| self.inner.write(s, &forcefield.inner), write_error)
     }
 
@@ -757,7 +789,8 @@ impl PyOpenmmXmlWriter {
     ///     What OpenMM cannot express (the typed IR refusal's subclass).
     /// OSError
     ///     If the file cannot be written.
-    fn write(&self, sink: PySink<'_>, forcefield: &PyForceField) -> PyResult<()> {
+    fn write(&self, sink: PySink<'_>, forcefield: ForceFieldArg<'_>) -> PyResult<()> {
+        let forcefield = &*forcefield;
         sink.put(|s| self.inner.write(s, &forcefield.inner), write_error)
     }
 
@@ -765,9 +798,10 @@ impl PyOpenmmXmlWriter {
     fn write_system(
         &self,
         sink: PySink<'_>,
-        forcefield: &PyForceField,
-        frame: &PyFrame,
+        forcefield: ForceFieldArg<'_>,
+        frame: FrameArg<'_>,
     ) -> PyResult<()> {
+        let forcefield = &*forcefield;
         frame.with_frame(|f| {
             sink.put(
                 |s| self.inner.write_system(s, &forcefield.inner, f),
@@ -860,7 +894,8 @@ impl PyXmlForcefieldWriter {
     ///     A style the layout cannot hold.
     /// OSError
     ///     If the file cannot be written.
-    fn write(&self, sink: PySink<'_>, forcefield: &PyForceField) -> PyResult<()> {
+    fn write(&self, sink: PySink<'_>, forcefield: ForceFieldArg<'_>) -> PyResult<()> {
+        let forcefield = &*forcefield;
         sink.put(|s| self.inner.write(s, &forcefield.inner), write_error)
     }
 
@@ -869,8 +904,86 @@ impl PyXmlForcefieldWriter {
     }
 }
 
+/// Write the data, coefficient include, initialization and input script for a
+/// typed molecular system. The returned paths are keyed by ``data``, ``settings``,
+/// ``init`` and ``input``. ``body`` supplies the commands after force-field setup
+/// (the starter run steps 1 fs in ``units``); ``kspace_style`` names the
+/// long-range solver of a long-range Coulomb style (PPPM to 1e-4 otherwise) and
+/// is refused where the deck writes no ``kspace_style`` line.
+///
+/// A force field with ``polarization thole`` (induced point dipoles on the
+/// ``atoms`` columns ``charge``, ``polarizability``, ``thole`` and ``mol_id``)
+/// is written for the LAMMPS AMOEBA package, with two more files keyed
+/// ``prm`` and ``key``.
+///
+/// With ``output_dir=None``, return the same files as bytes. ``inline=True``
+/// places the generated initialization and settings directly in the script,
+/// omitting their two files. ``fixed_boundary=True`` fixes nonperiodic faces
+/// and requires all atoms inside the explicit box along the fixed axes.
+#[pyfunction]
+#[pyo3(signature = (output_dir, *, frame, forcefield, prefix="system", atom_style=None, units="real", pair_style=None, body=None, kspace_style=None, inline=false, fixed_boundary=false))]
+#[allow(clippy::too_many_arguments)]
+fn write_lammps_inputs<'py>(
+    py: Python<'py>,
+    output_dir: Option<PyPath>,
+    frame: FrameArg<'_>,
+    forcefield: ForceFieldArg<'_>,
+    prefix: &str,
+    atom_style: Option<&str>,
+    units: &str,
+    pair_style: Option<&str>,
+    body: Option<&str>,
+    kspace_style: Option<&str>,
+    inline: bool,
+    fixed_boundary: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let forcefield = &*forcefield;
+    use molrs::io::lammps::{LammpsInputLayout, LammpsInputOptions, render_lammps_inputs};
+    let options = LammpsInputOptions {
+        prefix,
+        atom_style,
+        units,
+        pair_style,
+        body,
+        kspace_style,
+    };
+    let layout = LammpsInputLayout {
+        inline,
+        fixed_boundary,
+    };
+    let deck = frame
+        .with_frame(|f| render_lammps_inputs(f, &forcefield.inner, options, layout))?
+        .map_err(|e| {
+            if let Some(reason) = e
+                .get_ref()
+                .and_then(|e| e.downcast_ref::<ForceFieldWriteError>())
+            {
+                write_error(reason.clone())
+            } else {
+                match e.kind() {
+                    std::io::ErrorKind::InvalidInput | std::io::ErrorKind::InvalidData => {
+                        PyValueError::new_err(e.to_string())
+                    }
+                    _ => io_error_to_pyerr(e),
+                }
+            }
+        })?;
+    let files = PyDict::new(py);
+    if let Some(dir) = output_dir {
+        for (key, path) in deck.write_to(&dir.0).map_err(io_error_to_pyerr)? {
+            files.set_item(key, path)?;
+        }
+    } else {
+        for (key, _, bytes) in deck.files() {
+            files.set_item(key, PyBytes::new(py, bytes))?;
+        }
+    }
+    Ok(files)
+}
+
 /// Register the force-field reader and writer classes on the native module.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(write_lammps_inputs, m)?)?;
     m.add_class::<PyLammpsForcefieldReader>()?;
     m.add_class::<PyLammpsForcefieldWriter>()?;
     m.add_class::<PyGromacsTopForcefieldReader>()?;

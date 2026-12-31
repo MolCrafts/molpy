@@ -1,12 +1,13 @@
 """Type stubs of the native module ``molpy._core``.
 
 Hand-maintained beside the PyO3 source in `molpy/src/**.rs`. The `types` gate
-(`molci run types`) holds it to the compiled module with
+(`scripts/check.sh types`) holds it to the compiled module with
 `mypy.stubtest`: every name, signature, parameter kind and default declared
 here, and every public runtime name missing here, fails the gate.
 """
 
 import os
+from pathlib import Path
 from types import TracebackType
 from collections.abc import (
     Callable,
@@ -32,6 +33,8 @@ from typing import (
 
 import numpy as np
 import numpy.typing as npt
+from molpy.protocols import FrameLike as _FrameLike
+from molpy.protocols import ForceFieldLike as _ForceFieldLike
 
 # Type aliases — `F = f64` is invariant in molrs; Python side must match.
 type ArrayF = npt.NDArray[np.float64]
@@ -104,6 +107,26 @@ class Cell:
     def __eq__(self, other: object, /) -> bool: ...
     def __ne__(self, other: object, /) -> bool: ...
     def __reduce__(self) -> tuple[Any, ...]: ...
+
+@final
+class CovalentViolation:
+    """One pair rejected by the geometric limits on a known graph."""
+
+    @property
+    def frame(self) -> int:
+        """Zero-based frame row, zero for a single structure."""
+    @property
+    def pair(self) -> tuple[int, int]:
+        """Two zero-based atom rows in increasing order."""
+    @property
+    def kind(self) -> Literal["short_bond", "long_bond", "short_contact"]:
+        """Which condition failed."""
+    @property
+    def distance(self) -> float:
+        """Minimum-image distance in the coordinates' length unit."""
+    @property
+    def ratio(self) -> float:
+        """Distance divided by the sum of the two radii."""
 
 class Box:
     """Simulation box with periodic boundary conditions: it holds a
@@ -205,9 +228,118 @@ class Box:
         shape ``(3,)`` (returns ``(3,)``). Mixed ranks raise ``ValueError``.
         ``minimum_image`` defaults to ``False``.
         """
+    def covalent_ratio_bounds(
+        self, positions: ArrayF, topology: Topology, radii: Sequence[float] | ArrayF
+    ) -> tuple[tuple[float, float] | None, tuple[float, float] | None]:
+        """Return aggregate extrema for bonds and other pairs, or None for an empty set."""
+    def covalent_violations(
+        self,
+        positions: ArrayF,
+        topology: Topology,
+        radii: Sequence[float] | ArrayF,
+        *,
+        bond_ratio: tuple[float, float],
+        min_contact_ratio: float,
+        bond_length: tuple[float, float] | None = None,
+    ) -> list[CovalentViolation]:
+        """Return failed minimum-image checks in frame, then pair order.
+
+        The graph and one positive radius per atom use position row order.
+        Coordinates are (atoms,3) or (frames,atoms,3). Divide the distance
+        by the sum of radii to test the inclusive ratio bounds. Optional
+        absolute bond length bounds are exclusive.
+        """
+    def bond_lengths(
+        self,
+        positions: ArrayF,
+        pairs: Sequence[Sequence[int]] | ArrayI64 | npt.NDArray[np.uint64],
+    ) -> ArrayF:
+        """Minimum-image distances between indexed pairs of atoms.
+
+        The input is a single (atoms,3) structure or a batch of structures.
+        Each path is a sequence of 2 zero-based rows in the atom table.
+        """
+    def pair_distance_bounds(self, positions: ArrayF) -> ArrayF:
+        """Minimum and maximum distances among distinct atom rows for each frame."""
+    def bond_length_bounds(
+        self, positions: ArrayF, pairs: ArrayI64, sizes: ArrayI64
+    ) -> ArrayF:
+        """Return shortest and longest bonds in each packed molecule.
+
+        Atom rows in pairs restart at zero per molecule. Each row of sizes
+        specifies the consecutive atom count and bond count.
+        """
+    def bond_angle_components(
+        self,
+        positions: ArrayF,
+        triples: Sequence[Sequence[int]] | ArrayI64 | npt.NDArray[np.uint64],
+    ) -> tuple[ArrayF, ArrayF]:
+        """Return sines and cosines of the minimum-image angles in path order."""
+    def bond_angles(
+        self,
+        positions: ArrayF,
+        triples: Sequence[Sequence[int]] | ArrayI64 | npt.NDArray[np.uint64],
+    ) -> ArrayF:
+        """Bond angles in radians from zero to π, vertex in the middle.
+
+        The input is a single (atoms,3) structure or a batch of structures.
+        Each path is a sequence of 3 zero-based rows in the atom table.
+        """
+    def dihedral_angles(
+        self,
+        positions: ArrayF,
+        quadruples: Sequence[Sequence[int]] | ArrayI64 | npt.NDArray[np.uint64],
+    ) -> ArrayF:
+        """Signed dihedral angles in radians in (−π, π].
+
+        The input is a single (atoms,3) structure or a batch of structures.
+        Each path is a sequence of 4 zero-based rows in the atom table.
+        """
+    def bond_length_gradients(
+        self,
+        positions: ArrayF,
+        pairs: Sequence[Sequence[int]] | ArrayI64 | npt.NDArray[np.uint64],
+    ) -> tuple[ArrayF, ArrayF]:
+        """Bond lengths and derivatives with trailing axes (2, 3) in path order."""
+    def bond_angle_gradients(
+        self,
+        positions: ArrayF,
+        triples: Sequence[Sequence[int]] | ArrayI64 | npt.NDArray[np.uint64],
+        *,
+        linear_zero: bool = False,
+    ) -> tuple[ArrayF, ArrayF]:
+        """Bend angles in radians and derivatives with trailing axes (3, 3).
+
+        Set linear_zero only when the energy slope is zero at a straight angle.
+        """
+    def dihedral_cosine_gradients(
+        self,
+        positions: ArrayF,
+        quadruples: Sequence[Sequence[int]] | ArrayI64 | npt.NDArray[np.uint64],
+    ) -> tuple[ArrayF, ArrayF]:
+        """Dihedral cosines and derivatives with trailing axes (4, 3) in path order."""
     def distances(self, points1: ArrayF, points2: ArrayF) -> ArrayF: ...
     def pairwise_delta(self, points1: ArrayF, points2: ArrayF) -> ArrayF: ...
-    def pairwise_distances(self, points1: ArrayF, points2: ArrayF) -> ArrayF: ...
+    def pairwise_distances(self, points1: ArrayF, points2: ArrayF) -> ArrayF:
+        """All cross distances with minimum images, optionally batched over frames.
+
+        An input with shape (N,3) or (1,N,3) can be paired with every
+        frame of the other set. A leading frame dimension is preserved.
+        """
+    def has_close_pair(self, points: ArrayF, cutoff: float) -> bool:
+        """Test for a close pair, stopping at the first hit.
+
+        Args:
+            points: Finite positions of shape (N, 3) in Å.
+            cutoff: Positive finite search distance in Å.
+
+        Returns:
+            True if two distinct rows are at most `cutoff` apart under
+            the minimum-image convention. No pair table is stored.
+
+        Raises:
+            ValueError: Invalid positions or cutoff.
+        """
     def transformed(self, transformation: ArrayF) -> Box: ...
     def contains(self, xyz: ArrayF) -> ArrayBool: ...
 
@@ -609,10 +741,10 @@ class FrameMeta:
     def __ror__(self, other: Any, /) -> dict[str, Any]: ...
     def __ior__(self, other: Any, /) -> Self: ...
 
-@final
 class Frame:
     """Dictionary of Blocks with optional ``box`` and typed ``meta`` — the one Frame."""
 
+    def __molpy_frame__(self) -> Self: ...
     def __new__(
         cls,
         blocks: Mapping[str, Block | ColumnMapping] | None = None,
@@ -1107,6 +1239,52 @@ class Trace:
 # Molecular graph
 # ---------------------------------------------------------------------------
 
+@final
+class AtomMap:
+    """Map unique one-based labels to input rows in an atom table."""
+    def __new__(cls, labels: Sequence[int]) -> Self: ...
+    @classmethod
+    def identity(cls, n_atoms: int) -> AtomMap: ...
+    @classmethod
+    def from_molecule(cls, mol: Atomistic) -> AtomMap: ...
+    @classmethod
+    def from_rows(cls, rows: Sequence[int]) -> AtomMap: ...
+    @property
+    def labels(self) -> list[int]:
+        """One-based map numbers in input order."""
+    @property
+    def rows(self) -> list[int]:
+        """Input rows in ascending map order."""
+    def assign(self, mol: Atomistic) -> None:
+        """Replace atom map labels in place, preserving the input order."""
+    def reorder(self, mol: Atomistic) -> Atomistic:
+        """Copy the graph in map order and rebase stereo references."""
+    def coordinates(
+        self, atomic_numbers: Sequence[int], positions: ArrayF, expected: Sequence[int]
+    ) -> ArrayF:
+        """Check the elements and return a finite (N,3) array in map order."""
+
+@final
+class AtomPartition:
+    """Atom classes ordered by nonnegative integer label."""
+
+    def __new__(cls, labels: Sequence[int] | npt.NDArray[np.integer[Any]]) -> Self: ...
+    @property
+    def n_atoms(self) -> int: ...
+    @property
+    def n_classes(self) -> int: ...
+    @property
+    def labels(self) -> ArrayI64: ...
+    @property
+    def indices(self) -> ArrayI64: ...
+    @property
+    def first_rows(self) -> ArrayI64: ...
+    @property
+    def counts(self) -> ArrayI64: ...
+    def membership_matrix(self) -> ArrayF: ...
+    def averaging_matrix(self) -> ArrayF: ...
+    def means(self, values: ArrayF) -> ArrayF: ...
+
 class Topology:
     """Index-only bond graph: atoms ``0..n_atoms``, bonds index pairs; angles,
     dihedrals and impropers are derived. Deletion is swap-remove (the last
@@ -1116,7 +1294,7 @@ class Topology:
     def __new__(cls, n_atoms: int) -> Self:
         """``n_atoms`` unbonded atoms (``Topology(0)`` is the empty graph)."""
     @classmethod
-    def from_frame(cls, frame: Frame) -> Topology:
+    def from_frame(cls, frame: _FrameLike) -> Topology:
         """Read the bond graph of ``frame``.
 
         Raises
@@ -1137,6 +1315,10 @@ class Topology:
     def n_components(self) -> int: ...
     def bonds(self) -> npt.NDArray[np.uint64]:
         """``(n_bonds, 2)``; row ``b`` is bond index ``b``."""
+    def nonbonded_pairs(
+        self, *, include_disconnected: bool = False
+    ) -> tuple[npt.NDArray[np.uint64], ArrayBool]:
+        """Return ordered nonbonded pairs and a mask for shortest paths of three bonds."""
     def angles(self) -> npt.NDArray[np.uint64]:
         """``(n_angles, 3)`` unique ``[i, j, k]`` with ``i < k``."""
     def dihedrals(self) -> npt.NDArray[np.uint64]:
@@ -1148,11 +1330,29 @@ class Topology:
         """``IndexError`` for a non-atom index."""
     def degree(self, idx: int) -> int:
         """``IndexError`` for a non-atom index."""
+    def neighbor_counts(
+        self, selected: Sequence[bool] | ArrayBool | None = None
+    ) -> npt.NDArray[np.uintp]:
+        """Count selected neighbors of each atom in row order."""
     def are_bonded(self, i: int, j: int) -> bool:
         """``IndexError`` for a non-atom index."""
+    def side(self, i: int, j: int) -> npt.NDArray[np.uint64]:
+        """Atoms on ``j``'s side of bond ``i``–``j``, ``j`` included, ascending.
+        ``IndexError`` for a non-atom index, ``ValueError`` if the two are not
+        bonded or the bond lies in a ring."""
+    def pairs_block(self) -> Block:
+        """The 1–2, 1–3 and 1–4 pairs with columns atomi, atomj and n_bonds."""
     def connected_components(self) -> npt.NDArray[np.uint32]:
         """Per-atom connected-component label, ``0..n_components`` in order
         of each component's first atom."""
+    def shortest_path(self, source: int, target: int) -> list[int] | None:
+        """Shortest bond path including endpoints, or None between components."""
+    def adjacency_matrix(
+        self, weights: Sequence[float] | ArrayF | None = None
+    ) -> ArrayF:
+        """Dense symmetric adjacency in atom order, with optional bond weights."""
+    def distance_matrix(self) -> npt.NDArray[np.int64]:
+        """A square array of shortest bond counts, −1 across components."""
     def distances(self, source: int) -> npt.NDArray[np.int64]:
         """Bond hops from ``source`` to each atom; ``-1`` across components.
         ``IndexError`` for a non-atom index."""
@@ -1215,12 +1415,21 @@ class BondNumber:
 class Element:
     """Immutable chemical-element record backed by the Rust periodic table.
 
-    Not constructed directly: look one up with :meth:`by_symbol` or
-    :meth:`by_number`. The frame-level species conversions are the explicit
-    static steps :meth:`fill_atomic_numbers` / :meth:`fill_symbols`, and
+    ``Element("C")`` and ``Element(6)`` are the same element: a ``str`` is
+    looked up as :meth:`by_symbol` does, an ``int`` as :meth:`by_number` does.
+    The frame-level species conversions are the explicit static steps
+    :meth:`fill_atomic_numbers` / :meth:`fill_symbols`, and
     :meth:`fill_masses` writes the standard masses.
+
+    Raises
+    ------
+    TypeError
+        ``key`` is neither a ``str`` nor an ``int`` (a ``bool`` included).
+    ValueError
+        ``key`` names no element.
     """
 
+    def __new__(cls, key: str | int, /) -> Self: ...
     @staticmethod
     def by_symbol(symbol: str) -> Element:
         """The element whose symbol is ``symbol`` (case-insensitive).
@@ -1604,6 +1813,20 @@ class Atomistic:
     # --- atoms ---
     @property
     def atoms(self) -> Refs[Atom]: ...
+    def atomic_numbers(self) -> ArrayU8:
+        """Return the atomic numbers in row order."""
+    def clear_atom_property(self, key: str) -> None:
+        """Clear a named optional property on all atoms."""
+    def covalent_radii(self) -> ArrayF:
+        """Positive covalent radii in ångströms in atom-table order."""
+    def formal_charges(self) -> ArrayI32:
+        """Return integer formal charges in row order, with zero for absent charges."""
+    def net_formal_charge(self) -> int:
+        """Sum formal charges in units of the elementary charge."""
+    def assign_connectivity(self, topology: Topology) -> None:
+        """Assign single bonds to an unbonded molecule in topology order."""
+    def topology(self) -> Topology:
+        """Copy the bond graph in atom-table order, independent of later edits."""
     @property
     def n_atoms(self) -> int: ...
     @overload
@@ -1760,6 +1983,16 @@ class Atomistic:
         """
     @coords.setter
     def coords(self, value: npt.ArrayLike) -> None: ...
+    @property
+    def n_heavy_atoms(self) -> int:
+        """Atoms with atomic number above one, excluding every hydrogen
+        isotope. A wildcard raises ValueError with its row."""
+    def matches_formula(self, formula: str) -> bool:
+        """Compare explicit atoms with a simple formula in any element order.
+
+        Each symbol may appear once, with an optional positive decimal count.
+        Malformed formulas do not match. Wildcards raise ValueError.
+        """
     def formula(self) -> str:
         """Molecular formula in Hill order (``"C2H6O"``, ``"H2O"``).
 
@@ -1794,6 +2027,8 @@ class Atomistic:
     # --- structural graph hash (Weisfeiler-Lehman) ---
     def structural_hash(self) -> int: ...
     def canonical_order(self) -> Refs[Atom]: ...
+    def delocalized_order(self) -> Refs[Atom]:
+        """Canonical atom order ignoring the phase on aromatic bonds."""
     def is_isomorphic(self, other: Self) -> bool: ...
     # --- frames ---
     def to_frame(self) -> Frame: ...
@@ -1990,6 +2225,9 @@ class NodeRef:
     def world(self) -> Atomistic | CoarseGrain: ...
     @property
     def handle(self) -> int: ...
+    @property
+    def row(self) -> int:
+        """Current zero-based table row. Removing entries can change it."""
     @overload
     def __getitem__(self, key: ColumnKey, /) -> PropValue: ...
     @overload
@@ -2038,6 +2276,9 @@ class RelationRef:
     def kind(self) -> str: ...
     @property
     def handle(self) -> int: ...
+    @property
+    def row(self) -> int:
+        """Current zero-based table row. Removing entries can change it."""
     @property
     def endpoints(self) -> tuple[NodeRef, ...]: ...
     @overload
@@ -2134,6 +2375,9 @@ class op:
             """Weighted root-mean-square deviation of the fit, in the
             coordinates' length unit (Å)."""
         @property
+        def singular_values(self) -> ArrayF:
+            """Descending singular values of the weighted cross-covariance sum."""
+        @property
         def rho(self) -> float:
             """Scale-free eigen-gap (dimensionless); 0 when ``freedom == "free"``."""
         @property
@@ -2168,6 +2412,29 @@ class op:
             positive weight.
         """
     @staticmethod
+    def center_points(
+        points: ArrayF, weights: ArrayF | None = None
+    ) -> tuple[ArrayF, ArrayF]:
+        """Center (N, 3) or (frames, N, 3) points and return the points and centers.
+
+        Optional nonnegative weights (N,) apply to every frame.
+        """
+    @staticmethod
+    def force_resultants(positions: ArrayF, forces: ArrayF) -> tuple[ArrayF, ArrayF]:
+        """Net forces and torques from matching (..., atoms, 3) arrays.
+
+        Use unwrapped positions relative to the chosen origin.
+        """
+    @staticmethod
+    def radial_frames(
+        points: ArrayF, *, atol: float = 1e-10, rtol: float = 1e-10
+    ) -> ArrayF:
+        """Return column axes (M, 3, 3) for all tied radial and lateral anchors.
+
+        Points are relative to the chosen origin. Both signs of the y axis
+        are included, right-handed first.
+        """
+    @staticmethod
     def centroid(points: ArrayF, weights: ArrayF | None = None) -> ArrayF | None:
         """Weighted centroid ``Σ wᵢ pᵢ / Σ wᵢ`` (uniform weights when
         omitted), in the length unit of ``points`` (Å in molrs); ``None``
@@ -2194,6 +2461,108 @@ class op:
         NeRF (Parsons et al. 2005). Collinear ``a, b, c`` give no off-axis
         component."""
     @staticmethod
+    def normalize(vector: Sequence[float] | ArrayF) -> ArrayF:
+        """Return a unit vector or raise ValueError for an invalid direction."""
+    @staticmethod
+    def vector_lengths(vectors: ArrayF) -> ArrayF:
+        """Lengths of Cartesian vectors with the last dimension removed."""
+    @staticmethod
+    def cross_products(left: ArrayF, right: ArrayF) -> ArrayF:
+        """Cross products of Cartesian vectors, broadcasting the leading axes."""
+    @staticmethod
+    def normalize_vectors(
+        vectors: ArrayF, *, min_length: float = 1e-6
+    ) -> tuple[ArrayF, ArrayF]:
+        """Return unit vectors and lengths, requiring every length to exceed min_length."""
+    @staticmethod
+    def bond_frames(
+        vectors: ArrayF,
+        *,
+        bisector: bool = False,
+        min_length: float = 1e-6,
+        min_direction: float = 1e-6,
+    ) -> ArrayF:
+        """Give x, y, z as rows for each pair of bonds, using the second bond for x."""
+    @staticmethod
+    def pyramidal_geometry(
+        vectors: ArrayF, *, paired: bool = False, min_length: float = 1e-6
+    ) -> tuple[ArrayF, ArrayF]:
+        """Return the oriented area vector and mean of the unit endpoints."""
+    @staticmethod
+    def pyramidal_projection(
+        vectors: ArrayF, *, paired: bool = False
+    ) -> tuple[ArrayF, ArrayF]:
+        """Return the unit normal and signed height of each outward bond triad."""
+    @staticmethod
+    def orthonormal_frame(
+        primary: Sequence[float] | ArrayF, secondary: Sequence[float] | ArrayF
+    ) -> ArrayF:
+        """Use primary and the orthogonal component of secondary as column axes."""
+    @staticmethod
+    def principal_axes(
+        points: ArrayF, weights: ArrayF | None = None
+    ) -> tuple[ArrayF, ArrayF]:
+        """Return descending variances and right-handed unit column axes."""
+    @staticmethod
+    def transform_points(
+        points: ArrayF, rotation: ArrayF, translation: Sequence[float] | ArrayF
+    ) -> ArrayF:
+        """Return a rigid copy of an (N, 3) point array.
+
+        Args:
+            points: Coordinates in input order.
+            rotation: Proper (3, 3) matrix acting on column vectors.
+            translation: Vector added after rotation.
+
+        Raises:
+            ValueError: Invalid shape or motion, or a non-finite result.
+        """
+    @staticmethod
+    def reflect_points(
+        points: ArrayF,
+        normal: Sequence[float] | ArrayF,
+        origin: Sequence[float] | ArrayF,
+    ) -> ArrayF:
+        """Reflect an (N, 3) point array across a plane.
+
+        Args:
+            points: Cartesian coordinates in input order.
+            normal: Finite nonzero vector perpendicular to the plane.
+            origin: Three coordinates of a point in the plane.
+
+        Returns:
+            A reflected float64 copy with the same shape and order.
+
+        Raises:
+            ValueError: Invalid shape, undefined plane or non-finite result.
+        """
+    @staticmethod
+    def rotvec_to_matrix(vector: Sequence[float] | ArrayF) -> ArrayF:
+        """Return the rotation with the given axis and angle in radians.
+
+        Args:
+            vector: Three components along the axis. The norm is the angle.
+
+        Returns:
+            A (3, 3) float64 matrix, the identity for the zero vector.
+
+        Raises:
+            ValueError: The length of the rotation vector is non-finite.
+        """
+    @staticmethod
+    def quat_to_matrix(q: Sequence[float] | ArrayF) -> ArrayF:
+        """Return a proper rotation acting on column vectors.
+
+        Args:
+            q: Finite, nonzero quaternion in (w, x, y, z) order.
+
+        Returns:
+            A (3, 3) float64 matrix.
+
+        Raises:
+            ValueError: The quaternion is zero or non-finite.
+        """
+    @staticmethod
     def axis_angle(axis: Sequence[float] | ArrayF, angle: float) -> ArrayF:
         """The ``(3, 3)`` rotation by ``angle`` radians (right-handed) about
         ``axis`` (Rodrigues); only the direction of ``axis`` matters.
@@ -2201,7 +2570,7 @@ class op:
         Raises
         ------
         ValueError
-            ``axis`` is zero or not finite.
+            ``axis`` is zero or either argument is not finite.
         """
     @staticmethod
     def alignment_axis_angle(
@@ -2713,17 +3082,99 @@ class RotatableBond:
     @property
     def downstream(self) -> list[Atom]: ...
 
+@final
+class Hybridization:
+    """Orbital hybridization returned by ``perceive_hybridizations``."""
+
+    S: ClassVar[Hybridization]
+    Sp: ClassVar[Hybridization]
+    Sp2: ClassVar[Hybridization]
+    Sp3: ClassVar[Hybridization]
+    Sp3d: ClassVar[Hybridization]
+    Sp3d2: ClassVar[Hybridization]
+    Other: ClassVar[Hybridization]
+
+def perceive_atom_features(
+    mol: Atomistic,
+    elements: Sequence[int],
+    *,
+    ring_sizes: Sequence[int] | None = None,
+    degree_scale: float = 1.0,
+    ring_basis: Literal["relevant", "minimum"] = "relevant",
+) -> ArrayF:
+    """Element, charge, scaled neighbor counts, ring and hybridization features."""
+
+def perceive_bond_features(mol: Atomistic) -> ArrayF:
+    """Single, double, triple, aromatic, conjugated and ring flags in bond order."""
+
+def perceive_hybridizations(mol: Atomistic) -> list[Hybridization]:
+    """Return one hybridization per atom in atom-table order."""
+
+def perceive_conjugated_bonds(mol: Atomistic) -> list[bool]:
+    """Return one conjugation flag per bond in bond-table order."""
+
+def perceive_symmetry_classes(mol: Atomistic) -> list[int]:
+    """First row of each atom's isotope-sensitive class, ignoring charge and bond order."""
+
+def perceive_symmetry_ranks(mol: Atomistic) -> list[int]:
+    """Dense ranks of the symmetry classes, independent of atom and bond row order."""
+
+def perceive_atom_mappings(
+    query: Atomistic,
+    target: Atomistic,
+    *,
+    stereo: bool = True,
+    max_matches: int = 1,
+) -> list[list[int]]:
+    """Bounded whole-graph isomorphisms. Each lists target rows in query order."""
+
+def perceive_atom_orbits(mol: Atomistic, *, stereo: bool = True) -> list[int]:
+    """First row of each atom's exact orbit, preserving stereochemistry by default."""
+
+def perceive_connectivity(mol: Atomistic, scale: float) -> Topology:
+    """Bond candidates using scaled sums of covalent radii and Cartesian positions."""
+
+def perceive_connectivity_by_count(mol: Atomistic, n_bonds: int) -> Topology:
+    """Select the smallest covalent distance ratios and break ties by atom rows."""
+
+def perceive_chemical_classes(mol: Atomistic) -> list[int]:
+    """First row of each atom's class, considering charge and bond class."""
+
+def perceive_implicit_hydrogens(mol: Atomistic) -> list[int | None]:
+    """Undrawn H per atom, or None where no count can be inferred."""
+
+def perceive_explicit_valences(mol: Atomistic) -> list[int | None]:
+    """Sum localized bond numbers, with None for unlocalized atoms."""
+
+def perceive_valence_deficits(mol: Atomistic) -> list[int | None]:
+    """Gap from drawn bonds to an allowed valence, negative for excess.
+
+    None indicates an unlocalized bond or an undefined valence model.
+    """
+
 def assign_rings(mol: Atomistic) -> None:
     """Write ``is_in_ring`` / ``n_rings`` onto every atom and bond of ``mol``,
     in place."""
 
-def assign_aromaticity(mol: Atomistic) -> None:
+def assign_aromaticity(mol: Atomistic, *, reperceive: bool = False) -> None:
     """Bring ``mol`` to the standard aromatic representation, in place:
     ``is_aromatic`` on atoms, ``bond_type`` / ``bond_number`` on bonds."""
 
 def add_hydrogens(mol: Atomistic) -> Atomistic:
     """New graph: ``mol`` plus the hydrogens its open valences imply; ``mol``
     is untouched."""
+
+def validate_stereo(mol: Atomistic, positions: ArrayF | None = None) -> None:
+    """Check the declared tetrahedral and E/Z descriptors without changing them.
+
+    Args:
+        mol: Molecular graph with explicit stereo labels.
+        positions: Optional positions in Å of shape (atoms,3) or (frames,atoms,3).
+            Defaults to the graph's positions.
+
+    Raises:
+        ValueError: A specified site has missing, degenerate or contradictory coordinates.
+    """
 
 def assign_stereo(mol: Atomistic) -> None:
     """Write ``stereo`` onto each perceived stereocentre / bond of ``mol``,
@@ -2748,6 +3199,9 @@ def assign_rotatable_bonds(
 def assign_bond_orders(mol: Atomistic) -> None:
     """Write antechamber's Kekulé structure, judged from the connectivity
     (``bond_number`` / ``bond_type``), onto ``mol``, in place."""
+
+def assign_lewis_structure(mol: Atomistic, *, charge: int) -> None:
+    """Assign closed-shell localized bonds and formal charges on a fully drawn graph."""
 
 def assign_kekule_bond_orders(mol: Atomistic) -> bool:
     """Give every aromatic bond of ``mol`` a legal localized ``bond_number``,
@@ -2775,6 +3229,20 @@ def assign_small_rings(mol: Atomistic, max_ring_size: int) -> None:
 def perceive_linear_dihedrals(mol: Atomistic) -> list[list[Atom]]:
     """The dihedrals of ``mol`` whose second or third atom is a linear centre,
     as lists of four atom views; ``mol`` is untouched."""
+
+def remove_hydrogens(mol: Atomistic) -> Atomistic:
+    """Remove terminal hydrogen atoms in a copy, preserving port handles."""
+
+def perceive_scaffold_signature(
+    mol: Atomistic, *, acyclic_heavy: bool = False
+) -> tuple[list[tuple[int, int, bool]], list[tuple[int, int, int]]]:
+    """Canonical element, charge, aromaticity and bond-class rows of the scaffold."""
+
+def perceive_scaffold(mol: Atomistic) -> list[Atom]:
+    """Bemis–Murcko scaffold in atom order. Acyclic molecules return an empty list."""
+
+def perceive_relevant_rings(mol: Atomistic) -> RingSet:
+    """All cycles belonging to any minimum cycle basis."""
 
 def perceive_rings(mol: Atomistic) -> RingSet:
     """The SSSR rings of ``mol`` as a :class:`RingSet`; ``mol`` is untouched."""
@@ -2859,10 +3327,12 @@ class keys:
     QUATW: Key
     RES_ID: Key
     RES_NAME: Key
+    SECONDARY_STRUCTURE: Key
     SPACE_GROUP: Key
     SRC_PORT: Key
     STYLE: Key
     SYMOPS: Key
+    TINKER_TYPE: Key
     TYPE: Key
     TYPE_ID: Key
     UNITS: Key
@@ -2885,6 +3355,18 @@ class keys:
     LAMMPS_COEFFS_TEXT: Key
     LAMMPS_UNITS: Key
     LAMMPS_TYPE_MASSES: Key
+    # Thermodynamic quantities: thermo-table columns and native MD frame meta.
+    STEP: Key
+    TIME: Key
+    TEMPERATURE: Key
+    POTENTIAL_ENERGY: Key
+    KINETIC_ENERGY: Key
+    TOTAL_ENERGY: Key
+    CONSERVED_ENERGY: Key
+    ENTHALPY: Key
+    PRESSURE: Key
+    VOLUME: Key
+    DENSITY: Key
 
 class constants:
     """``molpy.core.constants``: every constant of ``molrs::core::constants``."""
@@ -3330,6 +3812,7 @@ def write_mol2(sink: _IoSink, frame: Frame) -> None: ...
 def read_cif(source: _IoSource) -> Frame: ...
 def write_cif(sink: _IoSink, frame: Frame) -> None: ...
 def read_sdf(source: _IoSource) -> Frame: ...
+def write_sdf(sink: _IoSink, frame: Frame) -> None: ...
 def read_xsf(source: _IoSource) -> Frame: ...
 def write_xsf(sink: _IoSink, frame: Frame) -> None: ...
 def read_cube(source: _IoSource) -> Frame: ...
@@ -3347,10 +3830,55 @@ def read_inpcrd(source: _IoSource, frame: Frame | None = None) -> Frame:
 
 def read_prep(source: _IoSource) -> dict[str, Any]: ...
 def write_prep(sink: _IoSink, residue: Mapping[str, Any]) -> None: ...
-def read_lammps_data(source: _IoSource, atom_style: str | None = None) -> Frame:
+def read_lammps_data(
+    source: _IoSource,
+    atom_style: str | None = None,
+    *,
+    atom_sections: Mapping[str, Sequence[str]] | None = None,
+) -> Frame:
     """Read a LAMMPS data file. Typed blocks carry ``type_id`` and the string
     ``type``; ``atom_style`` fixes the ``Atoms`` layout as LAMMPS's
     ``atom_style`` does."""
+
+@overload
+def write_lammps_inputs(
+    output_dir: os.PathLike[str],
+    *,
+    frame: _FrameLike,
+    forcefield: _ForceFieldLike,
+    prefix: str = "system",
+    atom_style: str | None = None,
+    units: str = "real",
+    pair_style: str | None = None,
+    body: str | None = None,
+    kspace_style: str | None = None,
+    inline: bool = False,
+    fixed_boundary: bool = False,
+) -> dict[str, Path]:
+    """Write a LAMMPS deck; the paths are keyed ``data``, ``settings``,
+    ``init`` and ``input``, and for a ``polarization thole`` force field (the
+    AMOEBA package's PRM and key files) also ``prm`` and ``key``.
+    ``kspace_style`` names the long-range solver of a long-range Coulomb
+    style (PPPM to 1e-4 when ``None``). With ``inline=True`` the script
+    contains the initialization and settings. ``fixed_boundary=True`` uses
+    fixed nonperiodic faces on an explicit simulation box."""
+
+@overload
+def write_lammps_inputs(
+    output_dir: None,
+    *,
+    frame: _FrameLike,
+    forcefield: _ForceFieldLike,
+    prefix: str = "system",
+    atom_style: str | None = None,
+    units: str = "real",
+    pair_style: str | None = None,
+    body: str | None = None,
+    kspace_style: str | None = None,
+    inline: bool = False,
+    fixed_boundary: bool = False,
+) -> dict[str, bytes]:
+    """Render the same LAMMPS deck in memory with no file I/O."""
 
 def write_lammps_data(
     sink: _IoSink,
@@ -3359,6 +3887,7 @@ def write_lammps_data(
     type_labels: Mapping[str, Sequence[str]] | None = None,
     atom_style: str | None = None,
     units: str | None = None,
+    atom_sections: Mapping[str, Sequence[str]] | None = None,
 ) -> None: ...
 def read_lammps_dump(source: _IoSource) -> Frame: ...
 def write_lammps_dump(
@@ -3393,6 +3922,25 @@ def write_wire_frame(frame: Frame, encoding: Literal["msgpack", "json"]) -> byte
 def read_lammps_log(source: _IoSource, style: str = "default") -> LammpsLog:
     """Read a LAMMPS log into a structured ``LammpsLog``."""
 
+@final
+class EdrReader:
+    def __new__(cls, source: _IoSource) -> Self: ...
+    def read_chunk(self, n: int) -> Edr: ...
+
+@final
+class Edr:
+    @property
+    def units(self) -> dict[str, str]: ...
+    @property
+    def block(self) -> Block: ...
+    def thermo_block(self, units: str) -> Block: ...
+
+def read_edr(source: _IoSource) -> Edr:
+    """Instantaneous GROMACS samples with original names and units."""
+
+def read_openmm_state_data(source: _IoSource, units: str) -> Block:
+    """OpenMM ``StateDataReporter`` output as the thermo table, in ``units``."""
+
 def is_lammps_log(text: str) -> bool:
     """Whether ``text`` holds a LAMMPS run (a ``Per MPI rank memory allocation`` line)."""
 
@@ -3403,7 +3951,7 @@ def write_lammps_bond_react_map(sink: _IoSink, template: BondReactTemplate) -> N
 def write_lammps_bond_react_system(
     workdir: PathInput,
     frame: Frame,
-    forcefield: ForceField,
+    forcefield: _ForceFieldLike,
     templates: Mapping[str, BondReactTemplate] | Sequence[BondReactTemplate],
 ) -> None:
     """Write ``{stem}.data``, ``{stem}.ff`` and per template
@@ -3415,10 +3963,10 @@ def write_mrec(
     sink: _IoSink,
     *,
     meta: Mapping[str, Any] | None = None,
-    frame: Frame | None = None,
-    system: Frame | None = None,
+    frame: _FrameLike | None = None,
+    system: _FrameLike | None = None,
     trajectory: Trajectory | None = None,
-    forcefield: ForceField | mrec.ForceFieldSection | None = None,
+    forcefield: _ForceFieldLike | mrec.ForceFieldSection | None = None,
     status: Mapping[str, Any] | None = None,
     method: Mapping[str, Any] | None = None,
     metrics: Mapping[str, Any] | None = None,
@@ -3477,6 +4025,8 @@ class XyzReader:
     """Lazy, indexed reader of every frame of a (extended) XYZ file."""
 
     def __new__(cls, source: _IoSource) -> Self: ...
+    def set_plain(self, enabled: bool) -> None:
+        """Read an opaque comment and exactly three finite coordinates per atom."""
     def build_index(self) -> None: ...
     def close(self) -> None: ...
     def __len__(self) -> int: ...
@@ -3603,6 +4153,133 @@ class CubeReader:
         _exc_value: BaseException | None = None,
         _traceback: TracebackType | None = None,
     ) -> bool: ...
+
+@final
+class LammpsPairTable:
+    """One explicit-distance pair section in the active LAMMPS units."""
+
+    def __new__(
+        cls,
+        name: str,
+        distances: ArrayF,
+        energies: ArrayF,
+        forces: ArrayF,
+        *,
+        fprime: tuple[float, float] | None = None,
+    ) -> Self: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def distances(self) -> ArrayF: ...
+    @property
+    def energies(self) -> ArrayF: ...
+    @property
+    def forces(self) -> ArrayF: ...
+    @property
+    def fprime(self) -> tuple[float, float] | None: ...
+    @property
+    def inconsistent(self) -> npt.NDArray[np.uintp]:
+        """Zero-based rows with forces outside both adjacent energy secants."""
+    def __len__(self) -> int: ...
+    def __str__(self) -> str: ...
+
+@final
+class LammpsPairTables:
+    """Read, select and replace explicit-distance sections, retaining untouched bytes."""
+
+    @staticmethod
+    def read(source: _IoSource) -> LammpsPairTables: ...
+    @property
+    def names(self) -> list[str]: ...
+    @property
+    def header(self) -> bytes: ...
+    def __getitem__(self, name: str, /) -> LammpsPairTable: ...
+    def section(self, name: str) -> bytes: ...
+    def replace(self, table: LammpsPairTable) -> None: ...
+    def write(self, sink: _IoSink) -> None: ...
+
+@final
+class TinkerMultipole:
+    """Tinker type and signed local axes, charge in e, moments in e·Å and e·Å²."""
+
+    def __new__(
+        cls,
+        type_id: int,
+        axes: Sequence[int],
+        charge: float,
+        dipole: Sequence[float] | None = None,
+        quadrupole: Sequence[Sequence[float]] | None = None,
+        *,
+        keyword: str = "multipole",
+    ) -> Self: ...
+    @property
+    def type_id(self) -> int: ...
+    @property
+    def axes(self) -> list[int]: ...
+    @property
+    def keyword(self) -> str: ...
+    @property
+    def charge(self) -> float: ...
+    @property
+    def dipole(self) -> list[float]: ...
+    @property
+    def quadrupole(self) -> list[list[float]]: ...
+    def __str__(self) -> str: ...
+    def __eq__(self, other: object, /) -> bool: ...
+
+@final
+class TinkerMultipoles:
+    """Edit local multipoles in a PRM with one record per type."""
+
+    @staticmethod
+    def read(source: _IoSource) -> TinkerMultipoles: ...
+    @property
+    def type_ids(self) -> list[int]: ...
+    def __getitem__(self, type_id: int, /) -> TinkerMultipole: ...
+    def replace(self, multipole: TinkerMultipole) -> None: ...
+    def truncate(self, rank: int) -> None: ...
+    def write(self, sink: _IoSink) -> None: ...
+
+@final
+class TinkerPrm:
+    """Electrostatic PRM file, with one Tinker type per class."""
+
+    def __new__(cls, name: str, settings: dict[str, str]) -> Self: ...
+    def add_site(
+        self,
+        multipole: TinkerMultipole,
+        atomic_number: int,
+        mass: float,
+        valence: int,
+        *,
+        description: str,
+        polarizability: float,
+        thole: float | None,
+        group: Sequence[int],
+        vdw: tuple[float, float] | None = None,
+        penetration: tuple[float, float] | None = None,
+    ) -> None: ...
+    def write(self, sink: _IoSink) -> None: ...
+
+@final
+class LammpsAtomSet:
+    """Literal charge and Cartesian position commands for one positive atom ID."""
+
+    def __new__(cls, atom_id: int) -> Self: ...
+    def charge(self, charge: float) -> str: ...
+    def position(self, xyz: Sequence[float]) -> str: ...
+
+@final
+class LammpsChargeEditor:
+    """Edit a full or AMOEBA data stream with one charge per atom ID."""
+
+    def __new__(
+        cls, charges: dict[int, float], *, atom_style: str = "full"
+    ) -> Self: ...
+    def rewrite(self, line: bytes) -> bytes:
+        """Consume one original data line and return its edited bytes."""
+    def finish(self) -> Frame:
+        """Check coverage and return the original atoms and bonds."""
 
 @final
 class LammpsDumpReader:
@@ -3773,6 +4450,8 @@ class LammpsDumpWriter:
 
     def __new__(cls, sink: _IoSink) -> Self: ...
     def write(self, frame: Frame) -> None: ...
+    def set_lossless(self, enabled: bool) -> None:
+        """Write finite float fields exactly, or use the default six decimal places."""
     def set_columns(self, columns: Sequence[str]) -> None:
         """The ``dump custom`` column line of the snapshots written next."""
     def close(self) -> None: ...
@@ -3786,7 +4465,11 @@ class LammpsDumpWriter:
 
 @final
 class DcdWriter:
-    """Writer of a DCD file, one frame per :meth:`write`."""
+    """Writer of a DCD file, one frame per :meth:`write`.
+
+    The first two frames' ``meta["timestep"]`` set the file's first step and its
+    constant frame interval; a later frame off that interval raises ``OSError``.
+    """
 
     def __new__(cls, sink: _IoSink) -> Self: ...
     def write(self, frame: Frame) -> None: ...
@@ -3837,7 +4520,14 @@ class LammpsForcefieldReader:
     def __new__(cls) -> Self: ...
     def read(self, source: _IoSource) -> ForceField: ...
     def read_data_coeffs(
-        self, frame: Frame, units: str | None = None
+        self,
+        frame: _FrameLike,
+        units: str | None = None,
+        *,
+        cutoff: float,
+        special_lj: Sequence[float],
+        special_coul: Sequence[float],
+        tail: bool,
     ) -> ForceField: ...
     def read_cmap(self, source: _IoSource) -> ForceField: ...
 
@@ -3848,7 +4538,7 @@ class LammpsForcefieldWriter:
 
     def __new__(
         cls,
-        frame: Frame,
+        frame: _FrameLike,
         *,
         precision: int = 6,
         units: str = "real",
@@ -3857,9 +4547,9 @@ class LammpsForcefieldWriter:
         skip_units: bool = False,
         cmap_file: str | None = None,
     ) -> Self: ...
-    def write(self, sink: _IoSink, forcefield: ForceField) -> None: ...
-    def write_data_coeffs(self, sink: _IoSink, forcefield: ForceField) -> None: ...
-    def write_cmap(self, sink: _IoSink, forcefield: ForceField) -> None: ...
+    def write(self, sink: _IoSink, forcefield: _ForceFieldLike) -> None: ...
+    def write_data_coeffs(self, sink: _IoSink, forcefield: _ForceFieldLike) -> None: ...
+    def write_cmap(self, sink: _IoSink, forcefield: _ForceFieldLike) -> None: ...
 
 @final
 class GromacsTopForcefieldReader:
@@ -3881,9 +4571,9 @@ class GromacsTopForcefieldWriter:
     """Writer of GROMACS topologies."""
 
     def __new__(cls, *, precision: int = 6) -> Self: ...
-    def write(self, sink: _IoSink, forcefield: ForceField) -> None: ...
+    def write(self, sink: _IoSink, forcefield: _ForceFieldLike) -> None: ...
     def write_system(
-        self, sink: _IoSink, forcefield: ForceField, frame: Frame
+        self, sink: _IoSink, forcefield: _ForceFieldLike, frame: _FrameLike
     ) -> None: ...
 
 @final
@@ -3900,7 +4590,7 @@ class AmberFrcmodWriter:
     """Writer of an AMBER ``frcmod`` parameter file."""
 
     def __new__(cls) -> Self: ...
-    def write(self, sink: _IoSink, forcefield: ForceField) -> None: ...
+    def write(self, sink: _IoSink, forcefield: _ForceFieldLike) -> None: ...
 
 @final
 class OpenmmXmlReader:
@@ -3914,9 +4604,9 @@ class OpenmmXmlWriter:
     """Writer of OpenMM force-field XML."""
 
     def __new__(cls, *, precision: int | None = None) -> Self: ...
-    def write(self, sink: _IoSink, forcefield: ForceField) -> None: ...
+    def write(self, sink: _IoSink, forcefield: _ForceFieldLike) -> None: ...
     def write_system(
-        self, sink: _IoSink, forcefield: ForceField, frame: Frame
+        self, sink: _IoSink, forcefield: _ForceFieldLike, frame: _FrameLike
     ) -> None: ...
 
 @final
@@ -3931,7 +4621,64 @@ class XmlForcefieldWriter:
     """Writer of molrs's force-field XML."""
 
     def __new__(cls) -> Self: ...
-    def write(self, sink: _IoSink, forcefield: ForceField) -> None: ...
+    def write(self, sink: _IoSink, forcefield: _ForceFieldLike) -> None: ...
+
+@final
+class LammpsInputWriter:
+    """Writer of the LAMMPS input script of a :class:`Simulation`."""
+
+    def __new__(
+        cls,
+        data_file: str,
+        settings_file: str,
+        *,
+        units: str = "real",
+        atom_style: str | None = None,
+        kspace_style: str | None = None,
+        final_data: str = "final.data",
+    ) -> Self: ...
+    def write(
+        self,
+        sink: _IoSink,
+        simulation: Simulation,
+        forcefield: ForceField,
+        frame: Frame,
+    ) -> None: ...
+
+@final
+class GromacsMdpWriter:
+    """Writer of the GROMACS run parameters (``.mdp``) of one stage of a
+    :class:`Simulation`."""
+
+    def __new__(cls) -> Self: ...
+    def write(
+        self,
+        sink: _IoSink,
+        simulation: Simulation,
+        stage: str,
+        forcefield: ForceField,
+        frame: Frame,
+    ) -> None: ...
+
+@final
+class OpenmmScriptWriter:
+    """Writer of the OpenMM Python script of a :class:`Simulation`."""
+
+    def __new__(
+        cls,
+        pdb_file: str,
+        forcefield_file: str,
+        *,
+        platform: str | None = None,
+        final_pdb: str = "final.pdb",
+    ) -> Self: ...
+    def write(
+        self,
+        sink: _IoSink,
+        simulation: Simulation,
+        forcefield: ForceField,
+        frame: Frame,
+    ) -> None: ...
 
 class mrec:
     """The ``_core.mrec`` submodule, surfaced as :mod:`molpy.io.mrec`: a
@@ -3959,7 +4706,7 @@ class mrec:
         def block_name(category: str, style: str) -> str: ...
         def validate(self) -> None: ...
         @staticmethod
-        def from_forcefield(forcefield: ForceField) -> mrec.ForceFieldSection: ...
+        def from_forcefield(forcefield: _ForceFieldLike) -> mrec.ForceFieldSection: ...
         def to_forcefield(self) -> ForceField: ...
 
     @final
@@ -4082,6 +4829,141 @@ class mrec:
 # ---------------------------------------------------------------------------
 # Structure builders (molrs::builder)
 # ---------------------------------------------------------------------------
+
+@final
+class SurfaceGrid:
+    """Unit directions for exposed atom-centered surfaces.
+
+    Args:
+        directions: Nonempty (K, 3) unit vectors in sampling order.
+    """
+
+    def __new__(cls, directions: ArrayF) -> Self: ...
+    @staticmethod
+    def fibonacci(count: int, *, phase: float = 0.0) -> SurfaceGrid:
+        """Use count equal-area bands and an azimuthal phase in radians."""
+    @property
+    def directions(self) -> ArrayF:
+        """Unit vectors (K, 3) in sampling order."""
+    def shell(
+        self, centers: ArrayF, radii: Sequence[float] | ArrayF, *, margin: float = 0.0
+    ) -> ArrayF:
+        """Sample one exposed shell with an absolute burial margin in Å.
+
+        Supply (N, 3) centers and N radii, all in Å. A point on a neighbor's
+        reduced radius remains on the surface.
+        """
+    def points(
+        self,
+        centers: ArrayF,
+        radii: Sequence[float] | ArrayF,
+        scales: Sequence[float] | ArrayF,
+        *,
+        tolerance: float = 0.0,
+        count: int | None = None,
+    ) -> ArrayF:
+        """Sample shells and remove points inside other atoms.
+
+        Args:
+            centers: Finite atom coordinates (N, 3) in Å.
+            radii: One positive radius per atom in Å.
+            scales: Positive multipliers of the radii.
+            tolerance: Dimensionless margin subtracted from the smallest
+                scale when checking burial.
+            count: Resample the exposed points at equally spaced indices,
+                repeating rows if more are requested than available.
+
+        Returns:
+            Points (M, 3) in Å, ordered by shell, atom and direction.
+
+        Raises:
+            ValueError: Invalid inputs or numerically unresolved coordinates.
+        """
+
+@final
+class ContactPoses:
+    """Rigid translations and site distance ratios in input order."""
+
+    @property
+    def translations(self) -> ArrayF:
+        """Probe translations in Å, shape (K, 3)."""
+    @property
+    def ratios(self) -> ArrayF:
+        """Minimum ratios for the chosen site, shape (K,)."""
+    def order(self, *, atol: float = 0.0) -> list[int]:
+        """Order rows by increasing ratio and keep ties in input order.
+
+        Args:
+            atol: Absolute tolerance from each group's minimum ratio.
+
+        Raises:
+            ValueError: A negative or non-finite tolerance.
+        """
+
+@final
+class ContactScan:
+    """First contact of a rigid probe with a fixed target.
+
+    Args:
+        target: Target coordinates (N, 3) in Å.
+        target_radii: Positive radii of the N target atoms in Å.
+        probe: Probe coordinates (M, 3) in Å, rotated about the origin.
+        probe_radii: Positive radii of the M probe atoms in Å.
+    """
+
+    def __new__(
+        cls,
+        target: ArrayF,
+        target_radii: Sequence[float] | ArrayF,
+        probe: ArrayF,
+        probe_radii: Sequence[float] | ArrayF,
+    ) -> Self: ...
+    def first_contact(
+        self,
+        direction: Sequence[float] | ArrayF,
+        *,
+        scale: float,
+        offset: Sequence[float] | ArrayF | None = None,
+    ) -> ArrayF | None:
+        """Approach from infinity along a ray ending at offset (default zero).
+
+        Args:
+            direction: Outward ray vector. Only its orientation matters.
+            scale: Positive multiplier of each sum of radii.
+            offset: Translation at the endpoint in Å.
+
+        Returns:
+            Translation in Å including the offset or None if the ray misses.
+
+        Raises:
+            ValueError: Invalid input or unresolved numerical geometry.
+        """
+    def approach(
+        self, directions: ArrayF, rotations: ArrayF, *, scale: float, site: int
+    ) -> ContactPoses:
+        """Approach from positive infinity until two spheres touch.
+
+        Args:
+            directions: Rays pointing outwards, shape (K, 3).
+            rotations: Proper rotations acting on columns, shape (K, 3, 3).
+            scale: Positive multiplier of each sum of radii.
+            site: Zero-based target atom for distance ratios.
+
+        Raises:
+            ValueError: Invalid geometry or a ray with no contact.
+        """
+
+@final
+class RigidPacker:
+    """Seeded rigid packing in a fully periodic orthorhombic box."""
+
+    def __new__(
+        cls, min_distance: float, *, seed: int = 0, max_steps: int = 2000
+    ) -> Self: ...
+    def pack(self, frame: Frame) -> ArrayF:
+        """Pack whole ``mol_id`` groups into the box, returning new coordinates
+        (N, 3) in Å in atom row order. Raises ``ValueError`` on invalid input
+        or unresolved overlaps. The frame is unchanged."""
 
 class CarbonTubeBuilder:
     def __new__(
@@ -4464,6 +5346,12 @@ class JunctionReport:
 # 3D coordinate generation (embed)
 # ---------------------------------------------------------------------------
 
+def rotate_bond(mol: Atomistic, j: int, k: int, angle: float) -> None:
+    """Rotate the k side of the j–k bond by angle radians about j → k."""
+
+def set_dihedral(mol: Atomistic, rows: Sequence[int], angle: float) -> None:
+    """Set the dihedral (radians) of four consecutive zero-based atom rows."""
+
 @final
 class ConformerStageReport:
     """Per-stage report from the conformer generation pipeline."""
@@ -4542,6 +5430,8 @@ class ForceField:
     content. Styles and types are read and written through their handles."""
 
     def __new__(cls, name: str = "forcefield", units: str | None = None) -> Self: ...
+    def copy(self) -> ForceField:
+        """Return an independent copy of the native force-field definition."""
     @property
     def name(self) -> str: ...
     @property
@@ -4604,6 +5494,7 @@ class ForceField:
         atom style and every pair style's self row) as columns
         ``<prefix><parameter>``, in the force-field IR's units; a parameter a
         row's type lacks is a null cell. Return block → columns written."""
+    def __molpy_forcefield__(self) -> Self: ...
     def _ffi_forcefield_capsule(self) -> Any: ...
     def def_style(
         self,
@@ -4636,6 +5527,7 @@ class Style:
     def get_types(
         self, type_cls: type[ForceFieldType] | None = None
     ) -> list[ForceFieldType]: ...
+    def get_type_by_source_id(self, id: int) -> ForceFieldType | None: ...
     def get_type_by_name(self, name: str) -> ForceFieldType | None: ...
     @property
     def params(self) -> dict[str, ParamValue]: ...
@@ -5016,6 +5908,13 @@ class LammpsRun:
     def unparsed_log(self) -> list[str]: ...
     @property
     def raw_text(self) -> str: ...
+    @property
+    def units(self) -> str | None:
+        """The last ``units`` command the log echoes before the run."""
+    def thermo_block(
+        self, units: str, *, deck_units: str | None = None
+    ) -> Block | None:
+        """The thermo table under :mod:`molpy.core.keys` names, in ``units``."""
 
 @final
 class LammpsLog:
@@ -5088,7 +5987,7 @@ class Potentials:
     def __init__(self) -> None: ...
     def __len__(self) -> int: ...
     def push(self, potential: PairLjCut | Potentials | _PotentialLike) -> None: ...
-    def evaluate(self, arg: Frame | ArrayF) -> tuple[float, ArrayF]:
+    def evaluate(self, arg: _FrameLike | ArrayF) -> tuple[float, ArrayF]:
         """Energy and forces (``Potential::evaluate``): ``(energy, forces)``,
         forces ``(N, 3)``. ``arg`` is a :class:`Frame` (its ``atoms``
         coordinates) or flat ``[x0, y0, z0, ...]`` coordinates."""
@@ -5104,9 +6003,222 @@ class PotentialCompiler:
     ``cutoff`` (``r < cutoff``, as LAMMPS).
     """
 
-    def __new__(cls, forcefield: ForceField) -> Self: ...
-    def compile(self, frame: Frame) -> Potentials: ...
-    def compile_typed(self, frame: Frame) -> WeightedTerms: ...
+    def __new__(cls, forcefield: _ForceFieldLike) -> Self: ...
+    def compile(self, frame: _FrameLike) -> Potentials: ...
+    def compile_typed(self, frame: _FrameLike) -> WeightedTerms: ...
+
+# ---------------------------------------------------------------------------
+# simulation — molrs::simulation (molpy.simulation)
+# ---------------------------------------------------------------------------
+
+class Thermostat:
+    """A thermostat, named by its algorithm."""
+
+    @final
+    class Langevin(Thermostat):
+        """A Langevin bath of friction ``γ``."""
+
+        __match_args__ = ("temperature", "friction", "seed")
+        def __new__(cls, temperature: float, friction: float, seed: int) -> Self: ...
+        @property
+        def temperature(self) -> float: ...
+        @property
+        def friction(self) -> float: ...
+        @property
+        def seed(self) -> int: ...
+
+    @final
+    class NoseHoover(Thermostat):
+        """A Nosé–Hoover chain, ``Q = N_f·k·T·tau²``."""
+
+        __match_args__ = ("temperature", "tau", "chain_length")
+        def __new__(cls, temperature: float, tau: float, chain_length: int) -> Self: ...
+        @property
+        def temperature(self) -> float: ...
+        @property
+        def tau(self) -> float: ...
+        @property
+        def chain_length(self) -> int: ...
+
+    @final
+    class VRescale(Thermostat):
+        """Stochastic velocity rescaling."""
+
+        __match_args__ = ("temperature", "tau", "seed")
+        def __new__(cls, temperature: float, tau: float, seed: int) -> Self: ...
+        @property
+        def temperature(self) -> float: ...
+        @property
+        def tau(self) -> float: ...
+        @property
+        def seed(self) -> int: ...
+
+class Barostat:
+    """An isotropic barostat, named by its algorithm."""
+
+    @final
+    class Berendsen(Barostat):
+        """Berendsen's first-order relaxation."""
+
+        __match_args__ = ("pressure", "tau", "bulk_modulus")
+        def __new__(cls, pressure: float, tau: float, bulk_modulus: float) -> Self: ...
+        @property
+        def pressure(self) -> float: ...
+        @property
+        def tau(self) -> float: ...
+        @property
+        def bulk_modulus(self) -> float: ...
+
+    @final
+    class CRescale(Barostat):
+        """Stochastic cell rescaling."""
+
+        __match_args__ = ("pressure", "tau", "bulk_modulus")
+        def __new__(cls, pressure: float, tau: float, bulk_modulus: float) -> Self: ...
+        @property
+        def pressure(self) -> float: ...
+        @property
+        def tau(self) -> float: ...
+        @property
+        def bulk_modulus(self) -> float: ...
+
+    @final
+    class MonteCarlo(Barostat):
+        """Monte Carlo volume moves."""
+
+        __match_args__ = ("pressure", "frequency", "seed")
+        def __new__(cls, pressure: float, frequency: int, seed: int) -> Self: ...
+        @property
+        def pressure(self) -> float: ...
+        @property
+        def frequency(self) -> int: ...
+        @property
+        def seed(self) -> int: ...
+
+    @final
+    class Mtk(Barostat):
+        """The Martyna–Tobias–Klein equations of motion."""
+
+        __match_args__ = ("pressure", "tau")
+        def __new__(cls, pressure: float, tau: float) -> Self: ...
+        @property
+        def pressure(self) -> float: ...
+        @property
+        def tau(self) -> float: ...
+
+class ForceTolerance:
+    """A minimisation's force tolerance, named by its norm."""
+
+    @final
+    class MaxAtom(ForceTolerance):
+        """The largest force on one atom."""
+
+        __match_args__ = ("value",)
+        def __new__(cls, value: float) -> Self: ...
+        @property
+        def value(self) -> float: ...
+
+    @final
+    class Rms(ForceTolerance):
+        """The root mean square of the force components."""
+
+        __match_args__ = ("value",)
+        def __new__(cls, value: float) -> Self: ...
+        @property
+        def value(self) -> float: ...
+
+    @final
+    class Norm(ForceTolerance):
+        """The length of the force vector."""
+
+        __match_args__ = ("value",)
+        def __new__(cls, value: float) -> Self: ...
+        @property
+        def value(self) -> float: ...
+
+@final
+class Velocities:
+    """Maxwell–Boltzmann velocities drawn at the start of a stage."""
+
+    def __new__(cls, temperature: float, seed: int) -> Self: ...
+    @property
+    def temperature(self) -> float: ...
+    @property
+    def seed(self) -> int: ...
+
+@final
+class Minimize:
+    """An energy minimisation stage."""
+
+    def __new__(
+        cls,
+        name: str,
+        minimizer: str,
+        tolerance: ForceTolerance,
+        max_iterations: int,
+        *,
+        energy_tolerance: float | None = None,
+        max_evaluations: int | None = None,
+    ) -> Self: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def minimizer(self) -> str: ...
+    @property
+    def tolerance(self) -> ForceTolerance: ...
+    @property
+    def max_iterations(self) -> int: ...
+    @property
+    def energy_tolerance(self) -> float | None: ...
+    @property
+    def max_evaluations(self) -> int | None: ...
+
+@final
+class Dynamics:
+    """A stretch of molecular dynamics."""
+
+    def __new__(
+        cls,
+        name: str,
+        n_steps: int,
+        timestep: float,
+        *,
+        thermostat: Thermostat | None = None,
+        barostat: Barostat | None = None,
+        constraints: str = "none",
+        velocities: Velocities | None = None,
+        trajectory_every: int | None = None,
+        thermo_every: int | None = None,
+    ) -> Self: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def n_steps(self) -> int: ...
+    @property
+    def timestep(self) -> float: ...
+    @property
+    def thermostat(self) -> Thermostat | None: ...
+    @property
+    def barostat(self) -> Barostat | None: ...
+    @property
+    def constraints(self) -> str: ...
+    @property
+    def velocities(self) -> Velocities | None: ...
+    @property
+    def trajectory_every(self) -> int | None: ...
+    @property
+    def thermo_every(self) -> int | None: ...
+
+@final
+class Simulation:
+    """Stages run in order, every value in one unit preset."""
+
+    def __new__(cls, units: str, stages: Sequence[Minimize | Dynamics]) -> Self: ...
+    @property
+    def units(self) -> str: ...
+    @property
+    def stages(self) -> list[Minimize | Dynamics]: ...
+    def stage(self, name: str) -> Minimize | Dynamics: ...
 
 class Lbfgs:
     """L-BFGS geometry optimizer over a force-field Potential — the mirror of
@@ -5231,6 +6343,11 @@ class Typifier(Generic[_TGraph]):
         ``NotImplementedError``, and its output starts as an empty force field
         named after the class."""
 
+class UffTypifier(Typifier[Atomistic]):
+    """UFF atom typing and parameter assignment with the embedded main-group table."""
+
+    def __new__(cls) -> Self: ...
+
 class Mmff94Typifier(Typifier[Atomistic]):
     """MMFF94 (Halgren 1996) atom types, charges and bonded parameters.
 
@@ -5260,14 +6377,29 @@ class Mmff94sTypifier(Typifier[Atomistic]):
 class OplsAaTypifier(Typifier[Atomistic]):
     """OPLS-AA atom types and bonded parameters; ``source`` is an OpenMM XML
     file (a path) or its content (``bytes`` / ``molpy.io.Text``; a plain
-    ``str`` is refused), ``None`` for the embedded table."""
+    ``str`` is refused), ``None`` for the embedded table. ``clp()`` is the
+    embedded table with CL&P's ions. ``missing`` says what is done with a
+    bond, angle or dihedral no row covers: ``"error"`` names them all,
+    ``"skip"`` leaves them without a type, an :class:`Analogy` borrows the rows
+    it names.
+
+    A trigonal centre gets one improper, centre third, where the table has a row
+    for it; one without a row (an amine N) gets none, which is not a missing
+    term. Impropers already on the molecule are replaced."""
 
     def __new__(
         cls,
         source: os.PathLike[str] | bytes | Text | None = None,
         *,
-        strict: bool = True,
+        missing: Literal["error", "skip"] | Analogy = "error",
     ) -> Self: ...
+    @staticmethod
+    def clp(*, missing: Literal["error", "skip"] | Analogy = "error") -> OplsAaTypifier:
+        """CL&P's ions laid over OPLS-AA: ionic liquids, their salts, and
+        molecules that carry an ionic group.
+
+        ``missing=Analogy.clp()`` lends published rows to the terms CL&P does
+        not publish. An ion outside the tables raises ``ValueError``."""
 
 type AtdParameterSet = Literal["bcc", "abcg2", "gas", "gaff", "gaff2", "amber", "sybyl"]
 
@@ -5295,32 +6427,84 @@ class AtdTypifier(Typifier[Atomistic]):
     @property
     def bond_orders(self) -> BondOrderSource: ...
 
-type GaffParameterSet = Literal["gaff", "gaff2"]
+@final
+class Parmchk:
+    """Estimate the bonded terms GAFF lacks as AmberTools' ``parmchk2`` does,
+    with no program run. An estimate above ``max_penalty`` is refused, one equal
+    to it accepted; ``None`` accepts any."""
+
+    def __new__(cls, *, max_penalty: float | None = None) -> Self: ...
+    @property
+    def max_penalty(self) -> float | None: ...
+
+@final
+class Analogy:
+    """Give missing bonded terms the parameters of rows you name: ``borrow`` maps
+    a missing type name to the type name it takes them from, both of the same
+    force field. Nothing is searched or scored, so a borrowed term's type has no
+    ``estimate_penalty``."""
+
+    def __new__(cls, borrow: dict[str, str]) -> Self: ...
+    @staticmethod
+    def clp() -> Analogy:
+        """The published rows lent to the terms CL&P does not publish, for
+        :meth:`OplsAaTypifier.clp`."""
 
 class GaffTypifier(Typifier[Atomistic]):
-    """GAFF / GAFF2 bonded terms and parameters for a molecule whose atoms
-    already carry GAFF types (``AtdTypifier`` with the same ``parameter_set``).
+    """GAFF (``gaff.dat``) bonded terms and parameters for a molecule whose atoms
+    already carry GAFF types (``AtdTypifier(parameter_set="gaff")``).
 
     Angles and dihedrals are regenerated from the bond graph, impropers built
-    as tleap builds them (wherever tleap finds a row, or ``parmchk2`` an
-    estimate at a centre ``PARMCHK.DAT`` flags as planar; tleap's atom order,
-    centre third); each term is an exact ``gaff.dat`` / ``gaff2.dat`` row, a wildcard row, or a
-    ``parmchk2``-style estimate whose type carries ``estimated``,
-    ``estimate_penalty``, ``estimate_method`` and ``estimate_analog``. The
-    four price nothing: every engine writer (LAMMPS, GROMACS, OpenMM, frcmod)
-    passes them over, and ``ForceField.merge`` ignores them.
-    ``parameter_set`` is required; there is no default.
+    as tleap builds them (its atom order, centre third). Each term is a row of
+    its own atom types or a wildcard row; ``missing`` says what is done with one
+    that has neither: ``"error"`` names them all, ``"skip"`` leaves them without
+    a type, :class:`Parmchk` estimates them as ``parmchk2`` does, an
+    :class:`Analogy` borrows the rows it names. The type of an estimated term
+    carries ``estimated``, ``estimate_method``, ``estimate_analog`` and, where
+    scored, ``estimate_penalty``. They price nothing: every engine writer
+    (LAMMPS, GROMACS, OpenMM, frcmod) passes them over, and
+    ``ForceField.merge`` ignores them.
 
     Raises
     ------
     ValueError
-        An unknown ``parameter_set``; from :meth:`typify`, an untyped atom, a
-        type the table does not declare, or terms nothing covers (all listed).
+        An :class:`Analogy` borrowing a row the table does not have; from
+        :meth:`typify`, an untyped atom, a type the table does not declare, or
+        terms ``missing`` refuses (all listed).
     """
 
-    def __new__(cls, *, parameter_set: GaffParameterSet) -> Self: ...
+    def __new__(
+        cls, *, missing: Literal["error", "skip"] | Parmchk | Analogy = "error"
+    ) -> Self: ...
+
+class Gaff2Typifier(Typifier[Atomistic]):
+    """GAFF 2 (``gaff2.dat``): as :class:`GaffTypifier`, for the atom types
+    ``AtdTypifier(parameter_set="gaff2")`` stamps."""
+
+    def __new__(
+        cls, *, missing: Literal["error", "skip"] | Parmchk | Analogy = "error"
+    ) -> Self: ...
+
+class JoungCheathamTypifier(Typifier[Atomistic]):
+    """Assign types, masses and charges to free monovalent ions for a water model."""
+
+    def __new__(cls, *, water_model: Literal["tip3p", "spce", "tip4pew"]) -> Self: ...
     @property
-    def parameter_set(self) -> GaffParameterSet: ...
+    def water_model(self) -> Literal["tip3p", "spce", "tip4pew"]: ...
+
+class SmartsTypifier(Typifier[Atomistic]):
+    """Assign atom types from ordered (label, SMARTS) pairs.
+
+    The first query atom identifies the atom to label. Only the first
+    matching rule applies. Every atom must match. Rules are compiled
+    once and require no external context labels.
+
+    Raises:
+        ValueError: For an empty table, invalid label or SMARTS, a
+            context predicate or an uncovered atom during typing.
+    """
+
+    def __new__(cls, rules: Sequence[tuple[str, str]]) -> Self: ...
 
 class ElementTypifier(Typifier[Atomistic]):
     """``molpy.ff.typifier.ElementTypifier`` — ``type`` labels from atomic
@@ -5351,6 +6535,155 @@ class ElementTypifier(Typifier[Atomistic]):
 # ---------------------------------------------------------------------------
 
 type BccParameterSet = Literal["bcc", "abcg2"]
+
+@final
+class SlaterShells:
+    """Populations and inverse widths of spherical Slater electron shells."""
+
+    def __new__(cls, populations: ArrayF, inverse_widths: ArrayF) -> Self: ...
+    @staticmethod
+    def from_rows(
+        n_sites: int, rows: ArrayF, *, slots: int | None = None
+    ) -> SlaterShells:
+        """Pack sorted site, population and inverse-width rows."""
+    @property
+    def populations(self) -> ArrayF:
+        """Electron counts per shell."""
+    @property
+    def inverse_widths(self) -> ArrayF:
+        """Exponent per shell in reciprocal Å."""
+    @property
+    def counts(self) -> ArrayI64:
+        """Number of supplied shells at each site."""
+    def valence_first(self) -> tuple[ArrayF, ArrayF]:
+        """Return population and inverse-width tables in outer-to-inner order."""
+    def valence(
+        self, core: ArrayF, *, step: float | None = None
+    ) -> tuple[ArrayF, SlaterShells]:
+        """Return effective core charges and a one-shell density per site."""
+    def charges(self, core: ArrayF) -> ArrayF:
+        """Net site charges after subtracting the electrons."""
+    def core_charges(self, charges: ArrayF) -> ArrayF:
+        """Unscreened charges after adding back the shell populations."""
+    def charge_balance(self, core: ArrayF, charges: ArrayF) -> tuple[float, float]:
+        """Total supplied charge and maximum absolute site discrepancy in e."""
+
+@final
+class AtomicMultipoles:
+    """Cartesian dipoles and Buckingham quadrupoles with physical charge signs."""
+
+    def __new__(
+        cls, dipoles: ArrayF, quadrupoles: ArrayF, *, electron_density: bool = False
+    ) -> Self: ...
+    @property
+    def dipoles(self) -> ArrayF:
+        """Physical dipoles in e Å."""
+    @property
+    def quadrupoles(self) -> ArrayF:
+        """Physical quadrupoles in e Å²."""
+    @staticmethod
+    def from_local(
+        coefficients: ArrayF, axes: ArrayF, masks: ArrayBool
+    ) -> AtomicMultipoles:
+        """Combine five local components in the allowed Cartesian basis."""
+    def local_components(self, axes: ArrayF, masks: ArrayBool) -> ArrayF:
+        """Project Cartesian moments onto the allowed local components."""
+    def quadrupole_residuals(self) -> tuple[float, float]:
+        """Return maximum absolute trace and transpose difference in e Å²."""
+
+def molecular_dipoles(
+    positions: ArrayF,
+    charges: ArrayF,
+    dipoles: ArrayF | None = None,
+    *,
+    origin: ArrayF | None = None,
+) -> ArrayF:
+    """Sum molecular dipoles, broadcasting only the optional leading frame axis."""
+
+def molecular_moments(
+    positions: ArrayF,
+    charges: ArrayF,
+    dipoles: ArrayF | None = None,
+    quadrupoles: ArrayF | None = None,
+    *,
+    origin: Sequence[float] | ArrayF | None = None,
+) -> tuple[ArrayF, ArrayF]:
+    """Combine site charges and physical moments about a common origin in Å."""
+
+@final
+class EspGrid:
+    """Electrostatic probes around a fixed set of charge and dipole sites."""
+
+    def __new__(
+        cls, probes: ArrayF, positions: ArrayF, *, coulomb: float = 1.0
+    ) -> Self: ...
+    @property
+    def charge_design(self) -> ArrayF:
+        """Coulomb coefficients with one column per site."""
+    def charge_quadratic(self, target: ArrayF) -> tuple[ArrayF, ArrayF, float]:
+        """Return the Gram matrix, right-hand side and constant of the mean square."""
+    def dipole_quadratic(
+        self, target: ArrayF, directions: ArrayF
+    ) -> tuple[ArrayF, ArrayF, float]:
+        """Return quadratic terms for one signed amplitude per dipole vector."""
+    def potential(self, charges: ArrayF, dipoles: ArrayF | None = None) -> ArrayF:
+        """Return the potential on each probe."""
+    def site_potential_field(
+        self,
+        core: ArrayF,
+        *,
+        shells: SlaterShells | None = None,
+        moments: AtomicMultipoles | None = None,
+    ) -> tuple[ArrayF, ArrayF]:
+        """Potential (P, N) and field (P, N, 3) from individual sites."""
+    def density_potential(
+        self, core: ArrayF, shells: SlaterShells | None, moments: AtomicMultipoles
+    ) -> ArrayF:
+        """Evaluate point multipoles with optional Slater screening."""
+    def fit_charges(
+        self,
+        target: ArrayF,
+        classes: Sequence[int] | ArrayI64 | npt.NDArray[np.uint64],
+        total_charge: float,
+        *,
+        prior: ArrayF | None = None,
+        restraint: float = 0.0,
+        rcond: float = 1e-12,
+    ) -> ArrayF:
+        """Fit site charges constrained by class and total molecular charge."""
+
+@final
+class MultipoleFrames:
+    """Geometry-independent reference atoms for local permanent multipoles."""
+
+    NONE: ClassVar[int]
+    ZX: ClassVar[int]
+    AXIAL: ClassVar[int]
+    BISECT: ClassVar[int]
+    PAIR: ClassVar[int]
+    THREE: ClassVar[int]
+    NORMAL: ClassVar[int]
+    LINE: ClassVar[int]
+
+    def __new__(cls, recipes: ArrayI64) -> Self: ...
+    @staticmethod
+    def from_topology(
+        topology: Topology,
+        atomic_numbers: Sequence[int] | npt.NDArray[np.integer[Any]],
+        ranks: Sequence[int] | npt.NDArray[np.integer[Any]],
+        *,
+        linear: Sequence[bool] | ArrayBool | None = None,
+        planar: Sequence[bool] | ArrayBool | None = None,
+    ) -> MultipoleFrames:
+        """Select local references by element, rank and geometry class."""
+    @property
+    def recipes(self) -> ArrayI64:
+        """A copy of (N, 4) [axis kind, i, j, k] with zero-based references."""
+    def basis(self, positions: ArrayF) -> tuple[ArrayF, ArrayBool]:
+        """Return x, y, z as rows and five allowed dipole and quadrupole components.
+
+        A leading frame dimension, when present, is preserved.
+        """
 
 class BccModel:
     """AM1-BCC / ABCG2 bond-charge corrections.
@@ -5548,8 +6881,8 @@ class BondOrientationalOrder:
 
 @final
 class BondOrientationalOrderResult:
-    """The bond-orientation histogram on the sphere
-    (``molrs::compute::BondOrientationalOrderResult``)."""
+    """Bond counts and density (``bond_order``, bonds per steradian) on a
+    ``(polar theta, azimuth phi)`` grid (``molrs::compute::BondOrientationalOrderResult``)."""
     @property
     def bond_order(self) -> ArrayF: ...
     @property
@@ -5688,6 +7021,43 @@ class CloseContactsResult:
     def n_contacts(self) -> int: ...
 
 @final
+class ResidueContacts:
+    """Minimum or soft minimum atom distance for each residue pair."""
+    def __new__(
+        cls,
+        *,
+        scheme: str | None = None,
+        ignore_nonprotein: bool | None = None,
+        soft_min_beta: float | None = None,
+    ) -> Self: ...
+    def compute(
+        self,
+        *,
+        topology: Frame,
+        positions: ArrayF,
+        residue_pairs: Sequence[Sequence[int]]
+        | npt.NDArray[np.integer[Any]]
+        | None = None,
+        boxes: Sequence[Box] | None = None,
+        protein: Sequence[bool] | ArrayBool | None = None,
+    ) -> ResidueContactsResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class ResidueContactsResult:
+    """Distances in Å, ordered pairs, candidate retention and atom selection."""
+    @property
+    def distances(self) -> ArrayF: ...
+    @property
+    def residue_pairs(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def retained(self) -> ArrayBool: ...
+    @property
+    def selected(self) -> ArrayBool: ...
+
+@final
 class CombinedDistribution:
     """Joint distribution of 2 or 3 internal coordinates over frames
     (``molrs::compute::CombinedDistribution``)."""
@@ -5767,11 +7137,15 @@ class ConductivitySumRule:
 
 @final
 class ContinuousCoordination:
-    """Continuous coordination number (``molrs::compute::ContinuousCoordination``)."""
-    def __new__(cls, power: float) -> Self: ...
-    def compute(
-        self, *, qlm: QlmTable, neighbors: Neighbors
-    ) -> ContinuousCoordinationResult: ...
+    """Continuous coordination from Voronoi facet pyramids."""
+    def __new__(
+        cls,
+        *,
+        powers: Sequence[float] | None = None,
+        compute_log: bool | None = None,
+        compute_exp: bool | None = None,
+    ) -> Self: ...
+    def compute(self, *, cells: VoronoiCells) -> ContinuousCoordinationResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
@@ -5782,8 +7156,6 @@ class ContinuousCoordinationResult:
     (``molrs::compute::ContinuousCoordinationResult``)."""
     @property
     def coord(self) -> ArrayF: ...
-    @property
-    def l(self) -> int: ...
 
 @final
 class CorrelationFunction:
@@ -5859,7 +7231,7 @@ class CorrelatorAccumulator:
 
 @final
 class Cubatic:
-    """Cubatic order of ``(N, 3)`` directors by simulated annealing
+    """Cubatic order of ``(N, 4)`` scalar-first quaternions by simulated annealing
     (``molrs::compute::Cubatic``)."""
     def __new__(
         cls,
@@ -5871,18 +7243,26 @@ class Cubatic:
         n_steps: int | None = None,
         n_chains: int | None = None,
     ) -> Self: ...
-    def compute(self, *, directors: ArrayF) -> CubaticResult: ...
+    def compute(self, *, orientations: ArrayF) -> CubaticResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
 
 @final
 class CubaticResult:
-    """The cubatic order and its director basis (``molrs::compute::CubaticResult``)."""
+    """Cubatic order, fitted frame, fourth-rank tensors and particle scores (``molrs::compute::CubaticResult``)."""
+    @property
+    def cubatic_tensor(self) -> ArrayF: ...
     @property
     def director_basis(self) -> ArrayF: ...
     @property
+    def global_tensor(self) -> ArrayF: ...
+    @property
     def order(self) -> float: ...
+    @property
+    def orientation(self) -> ArrayF: ...
+    @property
+    def particle_order(self) -> ArrayF: ...
 
 @final
 class CumulativeTrapezoid:
@@ -6104,6 +7484,13 @@ class DistributionFunction:
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
+    def samples(
+        self,
+        *,
+        positions: ArrayF,
+        tuples: npt.NDArray[np.uintp],
+        simbox: Box | None = None,
+    ) -> ArrayF: ...
 
 @final
 class DistributionResult:
@@ -6147,6 +7534,59 @@ class EinsteinHelfandSpectrum:
     def tunables(self) -> list[tuple[str, Any]]: ...
 
 @final
+class ElapsedMsd:
+    """All-origin MSD grouped by exact differences of physical timestamps."""
+    def __new__(cls) -> Self: ...
+    def accumulator(self) -> ElapsedMsdAccumulator: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class ElapsedMsdAccumulator:
+    """Retains continuous positions at increasing finite times."""
+    def push(self, a: ArrayF, *, time: float, simbox: Box | None = None) -> None: ...
+    def finish(self) -> ElapsedMsdResult: ...
+
+@final
+class ElapsedMsdResult:
+    """One row per lag, counting every frame at zero lag."""
+    @property
+    def lag_times(self) -> ArrayF: ...
+    @property
+    def counts(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def mean(self) -> ArrayF: ...
+    @property
+    def per_item(self) -> ArrayF: ...
+
+@final
+class Rmsf:
+    """Stream per-atom fluctuations about the time mean."""
+    def __new__(cls) -> Self: ...
+    def accumulator(self) -> RmsfAccumulator: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class RmsfAccumulator:
+    """Accept a fixed alignment reference on the first frame only."""
+    def push(self, *, positions: ArrayF, reference: ArrayF | None = None) -> None: ...
+    def finish(self) -> RmsfResult: ...
+
+@final
+class RmsfResult:
+    """Population RMSF in selected atom order."""
+    @property
+    def rmsf(self) -> ArrayF: ...
+    @property
+    def n_frames(self) -> int: ...
+    def residues(
+        self, *, residue_indices: Sequence[int], masses: ArrayF, n_residues: int
+    ) -> ArrayF: ...
+
+@final
 class EnergyDrift:
     """Energy drift per atom (``molrs::compute::EnergyDrift``) — a stream
     only: push ``(time, energy)`` per sample into :meth:`accumulator`."""
@@ -6177,11 +7617,13 @@ class EnergyDriftResult:
 
 @final
 class EnvironmentMatch:
-    """Cluster particles whose neighbour environments match within
-    ``rmsd_threshold`` (``molrs::compute::EnvironmentMatch``)."""
+    """Pair all bond vectors one-to-one at distances strictly below threshold (Å).
+
+    Registration fits a proper origin-fixed rotation for each assignment.
+    """
     def __new__(
         cls,
-        rmsd_threshold: float,
+        threshold: float,
         *,
         registration: bool | None = None,
         max_neighbors_for_registration: int | None = None,
@@ -6211,6 +7653,36 @@ class FiniteFieldPolarizability:
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class Sasa:
+    """Nonperiodic Shrake–Rupley solvent-accessible surface area."""
+    def __new__(
+        cls, *, probe_radius: float | None = None, n_sphere_points: int | None = None
+    ) -> Self: ...
+    def compute(
+        self,
+        *,
+        positions: ArrayF,
+        radii: ArrayF,
+        residues: Sequence[int] | npt.NDArray[np.integer[Any]] | None = None,
+        selection: ArrayBool | None = None,
+    ) -> SasaResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class SasaResult:
+    """Atom or residue areas in Å² and atom-level sampling details."""
+    @property
+    def areas(self) -> ArrayF: ...
+    @property
+    def mapping(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def n_exposed(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def selection(self) -> ArrayBool: ...
 
 @final
 class FreeVolume:
@@ -6345,6 +7817,25 @@ class HBond:
 class HBonds:
     """Geometric hydrogen-bond detection, frame by frame
     (``molrs::compute::HBonds``)."""
+    @staticmethod
+    def guess_hydrogens(
+        masses: ArrayF,
+        charges: ArrayF,
+        *,
+        categories: npt.NDArray[np.uint64] | None = None,
+        min_mass: float = 0.9,
+        max_mass: float = 1.1,
+        min_charge: float = 0.3,
+    ) -> ArrayU32: ...
+    @staticmethod
+    def guess_acceptors(
+        charges: ArrayF,
+        *,
+        categories: npt.NDArray[np.uint64] | None = None,
+        max_charge: float = -0.5,
+    ) -> ArrayU32: ...
+    @staticmethod
+    def donor_hydrogen_pairs(topology: Topology, hydrogens: ArrayU32) -> ArrayU32: ...
     def __new__(
         cls,
         *,
@@ -6357,8 +7848,8 @@ class HBonds:
         self,
         *,
         positions: ArrayF,
-        donors: Sequence[Sequence[int]],
-        acceptors: Sequence[int],
+        donors: ArrayU32 | Sequence[Sequence[int]],
+        acceptors: ArrayU32 | Sequence[int],
         pairs: Sequence[Neighbors],
     ) -> HBondsResult: ...
     @staticmethod
@@ -6383,7 +7874,14 @@ class HBondsResult:
 class Hexatic:
     """The k-atic bond order ``ψ_k`` of a 2-D system (``molrs::compute::Hexatic``)."""
     def __new__(cls, k: int) -> Self: ...
-    def compute(self, *, neighbors: Neighbors) -> HexaticResult: ...
+    def compute(
+        self, *, neighbors: Neighbors, weights: ArrayF | None = None
+    ) -> HexaticResult:
+        """Average half-shell or directed bonds over one particle numbering.
+
+        Particles without usable outgoing bonds have undefined (NaN) order.
+        """
+        ...
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
@@ -6409,6 +7907,10 @@ class Histogram:
     def binned(self) -> float: ...
     @property
     def counts(self) -> ArrayF: ...
+    @staticmethod
+    def from_samples(axis: Axis, samples: ArrayF) -> Histogram: ...
+    @property
+    def probabilities(self) -> ArrayF: ...
 
 @final
 class InertiaTensor:
@@ -6499,6 +8001,54 @@ class KmeansResult:
     def labels(self) -> npt.NDArray[Any]: ...
 
 @final
+class LinearDensity:
+    """Cartesian mass and signed charge profiles over frames."""
+    def __new__(cls, *, bin_size: float | None = None) -> Self: ...
+    def compute(
+        self,
+        *,
+        positions: Sequence[ArrayF],
+        simbox: Sequence[Box],
+        masses: Sequence[ArrayF],
+        charges: Sequence[ArrayF],
+        partition: Sequence[Partition] | None = None,
+    ) -> LinearDensityResult: ...
+    def accumulator(self) -> LinearDensityAccumulator: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class LinearDensityAccumulator:
+    def push(
+        self,
+        *,
+        positions: ArrayF,
+        simbox: Box,
+        masses: ArrayF,
+        charges: ArrayF,
+        partition: Partition | None = None,
+    ) -> None: ...
+    def finish(self) -> LinearDensityResult: ...
+
+@final
+class LinearDensityResult:
+    @property
+    def bin_edges(self) -> ArrayF: ...
+    @property
+    def slice_volumes(self) -> ArrayF: ...
+    @property
+    def mass_density(self) -> ArrayF: ...
+    @property
+    def mass_density_stddev(self) -> ArrayF: ...
+    @property
+    def charge_density(self) -> ArrayF: ...
+    @property
+    def charge_density_stddev(self) -> ArrayF: ...
+    @property
+    def n_frames(self) -> int: ...
+
+@final
 class KramersKronig:
     """Kramers–Kronig consistency check of a ε(ω) spectrum
     (``molrs::compute::KramersKronig``)."""
@@ -6544,7 +8094,7 @@ class LinearFit:
 class LinearFitResult:
     """A least-squares line ``slope · t + intercept``
     (``molrs::compute::LinearFitResult``) with its ``r2``, fitted over the
-    lags ``[fit_start, fit_end)``."""
+    lags ``[fit_start, fit_end]``."""
     @property
     def fit_end(self) -> int: ...
     @property
@@ -6555,11 +8105,17 @@ class LinearFitResult:
     def r2(self) -> float: ...
     @property
     def slope(self) -> float: ...
+    @property
+    def fitted_change(self) -> float: ...
+    def predict(self, x: float) -> float: ...
+    def einstein_3d(self) -> float: ...
 
 @final
 class LocalBondProjection:
-    """Projections of each bond onto ``(M, 3)`` axes, in the particle frame when
-    ``(N, 4)`` orientations are given (``molrs::compute::LocalBondProjection``)."""
+    """Project directed bonds onto finite nonzero ``(M, 3)`` axes at their supplied scale.
+    Optional ``(n_points, 4)`` quaternions ``(w, x, y, z)`` express each bond
+    ``(i, j)`` in point ``j``'s frame. Omit them for lab coordinates.
+    """
     def __init__(self) -> None: ...
     def compute(
         self,
@@ -6574,10 +8130,44 @@ class LocalBondProjection:
 
 @final
 class LocalBondProjectionResult:
-    """Bond projections onto the given axes
-    (``molrs::compute::LocalBondProjectionResult``)."""
+    """Both arrays have shape ``(n_pairs, n_axes)`` in neighbor table order.
+    ``projections`` holds signed dot products. ``normed_projections`` divides
+    them by bond length and contains NaN for zero-length bonds.
+    """
+    @property
+    def normed_projections(self) -> ArrayF: ...
     @property
     def projections(self) -> ArrayF: ...
+
+@final
+class LabDensity:
+    """Unsmeared number density on a fixed nonperiodic Cartesian grid."""
+    def __new__(cls, grid: RegularGrid) -> Self: ...
+    def accumulator(self) -> LabDensityAccumulator: ...
+    def compute(self, *, positions: Sequence[ArrayF]) -> LabDensityResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class LabDensityAccumulator:
+    """Streaming histogram returned by LabDensity.accumulator()."""
+    def finish(self) -> LabDensityResult: ...
+    def push(self, positions: ArrayF) -> None: ...
+
+@final
+class LabDensityResult:
+    """Integer visits and mean density in Å⁻³, indexed by x, y, z."""
+    @property
+    def counts(self) -> npt.NDArray[np.uint64]: ...
+    @property
+    def density(self) -> ArrayF: ...
+    @property
+    def grid(self) -> RegularGrid: ...
+    @property
+    def n_frames(self) -> int: ...
+    @property
+    def voxel_volume(self) -> float: ...
 
 @final
 class LocalDensity:
@@ -6602,8 +8192,16 @@ class LocalDensityResult:
 class LocalDescriptors:
     """Spherical-harmonic descriptors of every bond up to ``l_max``
     (``molrs::compute::LocalDescriptors``)."""
-    def __new__(cls, l_max: int) -> Self: ...
-    def compute(self, *, neighbors: Neighbors) -> LocalDescriptorsResult: ...
+    def __new__(
+        cls,
+        l_max: int,
+        *,
+        mode: str | None = None,
+        max_num_neighbors: int | None = None,
+    ) -> Self: ...
+    def compute(
+        self, *, neighbors: Neighbors, orientations: ArrayF | None = None
+    ) -> LocalDescriptorsResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
@@ -6688,6 +8286,462 @@ class OneSidedSpectrum:
     def real(self) -> ArrayF: ...
 
 @final
+class MassDensity:
+    """Density in g/cm³ for masses in g/mol and volumes in nm³."""
+    def __new__(cls) -> Self: ...
+    def compute(self, *, masses: ArrayF, volumes: ArrayF) -> MassDensityResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class MassDensityResult:
+    @property
+    def density(self) -> ArrayF: ...
+
+@final
+class ContactSurvival:
+    """Continuous survival conditioned on occupied, fully observable origins."""
+    def __new__(cls, cutoff: float, max_lag: int) -> Self: ...
+    def accumulator(self) -> ContactSurvivalAccumulator: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class ContactSurvivalAccumulator:
+    def push(self, pairs: Neighbors | NeighborList, *, dt: float) -> None: ...
+    def finish(self) -> TimeCorrelation: ...
+
+@final
+class BinaryTransport:
+    """Fit five MSD and collective channels in Å² versus ps for a binary salt."""
+    def __new__(cls, charge: float) -> Self: ...
+    def compute(
+        self,
+        *,
+        correlation: TimeCorrelation,
+        pairs: int,
+        volume: float,
+        temperature: float,
+    ) -> BinaryTransportResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class BinaryTransportResult:
+    @property
+    def d_plus(self) -> float: ...
+    @property
+    def d_minus(self) -> float: ...
+    @property
+    def pp(self) -> float: ...
+    @property
+    def mm(self) -> float: ...
+    @property
+    def pm(self) -> float: ...
+    @property
+    def self_pp(self) -> float: ...
+    @property
+    def self_mm(self) -> float: ...
+    @property
+    def distinct_pp(self) -> float: ...
+    @property
+    def distinct_mm(self) -> float: ...
+    @property
+    def sigma(self) -> float: ...
+    @property
+    def sigma_ne(self) -> float: ...
+    @property
+    def t_plus(self) -> float: ...
+
+@final
+class Rmsd:
+    """Fit each frame once and measure ordered reporting groups."""
+    def __new__(cls) -> Self: ...
+    def compute(
+        self,
+        *,
+        positions: ArrayF,
+        reference: ArrayF,
+        fit: Sequence[int],
+        groups: Sequence[Sequence[int]],
+        weights: ArrayF | None = None,
+        group_weights: ArrayF | None = None,
+    ) -> RmsdResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class RmsdResult:
+    @property
+    def fitted(self) -> ArrayF: ...
+    @property
+    def groups(self) -> ArrayF: ...
+
+@final
+class HelixGeometry:
+    """Local and global geometry of ordered alpha-carbon segments."""
+    def __new__(cls, *, ref_axis: Sequence[float] | ArrayF | None = ...) -> Self: ...
+    def compute(
+        self,
+        *,
+        positions: ArrayF,
+        residue_indices: Sequence[int] | ArrayI64 | None = ...,
+    ) -> HelixGeometryResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class HelixGeometryResult:
+    @property
+    def segments(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def skipped(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def local_origins(self) -> ArrayF: ...
+    @property
+    def local_axes(self) -> ArrayF: ...
+    @property
+    def local_twists(self) -> ArrayF: ...
+    @property
+    def local_heights(self) -> ArrayF: ...
+    @property
+    def local_bends(self) -> ArrayF: ...
+    @property
+    def global_axes(self) -> ArrayF: ...
+    @property
+    def global_tilts(self) -> ArrayF: ...
+
+@final
+class PersistenceLength:
+    """Tangent correlation along ordered open polymer chains."""
+    def __new__(cls) -> Self: ...
+    def accumulator(self) -> PersistenceLengthAccumulator: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class PersistenceLengthAccumulator:
+    def push(
+        self,
+        *,
+        positions: npt.ArrayLike,
+        chains: Sequence[Sequence[int]] | None = None,
+        bonds: Sequence[Sequence[int]] | None = None,
+    ) -> None: ...
+    def finish(self) -> PersistenceLengthResult: ...
+
+@final
+class PersistenceLengthResult:
+    @property
+    def correlation(self) -> ArrayF: ...
+    @property
+    def counts(self) -> npt.NDArray[np.uint64]: ...
+    @property
+    def spacing(self) -> float: ...
+    @property
+    def distances(self) -> ArrayF: ...
+    def fit(self) -> tuple[float, ArrayF]: ...
+
+@final
+class RouseModes:
+    """Cosine modes of contiguous equal-length linear chains."""
+    def __new__(cls, beads: int, modes: int) -> Self: ...
+    def compute(self, *, positions: ArrayF) -> RouseModesResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class RouseModesResult:
+    @property
+    def amplitudes(self) -> ArrayF: ...
+
+@final
+class OriginMoments:
+    """Lagged vector moments grouped by the label at each time origin."""
+    def __new__(cls, n_groups: int, stride: int) -> Self: ...
+    def compute(
+        self, *, vectors: ArrayF, groups: ArrayF, lags: Sequence[int]
+    ) -> OriginMomentsResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class OriginMomentsResult:
+    @property
+    def counts(self) -> ArrayF: ...
+    @property
+    def product(self) -> ArrayF: ...
+    @property
+    def normalized(self) -> ArrayF: ...
+    @property
+    def msd(self) -> ArrayF: ...
+    @property
+    def fourth(self) -> ArrayF: ...
+    @property
+    def alpha2(self) -> ArrayF: ...
+
+@final
+class BatOrder:
+    """Order one molecule for bond-angle-torsion coordinates."""
+    def __new__(cls) -> Self: ...
+    def compute(
+        self,
+        *,
+        bonds: Sequence[Sequence[int]],
+        masses: ArrayF,
+        initial_atom: int | None = None,
+    ) -> BatOrderResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class BatOrderResult:
+    @property
+    def root(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def placements(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def primary(self) -> npt.NDArray[np.uintp]: ...
+
+@final
+class Bat:
+    """Encode Cartesian frames in Å and radians."""
+    def __new__(cls) -> Self: ...
+    def compute(
+        self,
+        *,
+        order: BatOrderResult,
+        positions: ArrayF,
+        boxes: Sequence[Box] | None = None,
+    ) -> BatResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class BatResult:
+    @property
+    def coordinates(self) -> ArrayF: ...
+
+@final
+class BatCartesian:
+    """Decode BAT rows into whole molecules."""
+    def __new__(cls) -> Self: ...
+    def compute(
+        self, *, order: BatOrderResult, coordinates: ArrayF
+    ) -> BatCartesianResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class BatCartesianResult:
+    @property
+    def positions(self) -> ArrayF: ...
+
+@final
+class ProteinTorsions:
+    """Resolve one backbone, side-chain or paired Janin torsion family."""
+    def __new__(cls, family: str) -> Self: ...
+    def compute(
+        self,
+        *,
+        atom_names: Sequence[str],
+        atom_residues: Sequence[int],
+        residue_names: Sequence[str],
+        residue_chains: Sequence[int],
+        positions: ArrayF,
+        boxes: Sequence[Box] | None = None,
+    ) -> ProteinTorsionsResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class ProteinTorsionsResult:
+    @property
+    def quartets(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def residues(self) -> npt.NDArray[np.uintp]: ...
+    @property
+    def angles(self) -> ArrayF: ...
+
+@final
+class TorsionStates:
+    """Signed rotamers, unit-circle coordinates and adjacent simultaneous jumps."""
+    def __new__(cls, trans_cutoff: float, chain_length: int) -> Self: ...
+    def compute(self, *, angles: ArrayF) -> TorsionStatesResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class TorsionStatesResult:
+    @property
+    def states(self) -> ArrayF: ...
+    @property
+    def binary(self) -> ArrayF: ...
+    @property
+    def rotors(self) -> ArrayF: ...
+    @property
+    def fractions(self) -> ArrayF: ...
+    @property
+    def joint_jump(self) -> float: ...
+    @property
+    def independent_jump(self) -> float: ...
+    @property
+    def neighbor_given_jump(self) -> float: ...
+
+@final
+class StateTransitions:
+    """Lagged transition kinetics and Chapman–Kolmogorov diagnostics."""
+    def residence_groups(
+        self, groups: ArrayF, classes: Sequence[int], thresholds: Sequence[int]
+    ) -> ArrayF: ...
+    def __new__(cls, n_states: int, n_groups: int) -> Self: ...
+    def compute(
+        self, *, states: ArrayF, groups: ArrayF, lag: int, dt: float
+    ) -> StateTransitionsResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class StateTransitionsResult:
+    @property
+    def origin_counts(self) -> ArrayF: ...
+    @property
+    def counts(self) -> ArrayF: ...
+    @property
+    def probabilities(self) -> ArrayF: ...
+    @property
+    def conditional(self) -> ArrayF: ...
+    @property
+    def jump_probability(self) -> ArrayF: ...
+    @property
+    def exit_rate(self) -> ArrayF: ...
+    @property
+    def lifetime(self) -> ArrayF: ...
+    @property
+    def rate(self) -> float: ...
+    @property
+    def eigenvalues(self) -> ArrayF: ...
+    @property
+    def implied(self) -> ArrayF: ...
+    @property
+    def its_change(self) -> float: ...
+    @property
+    def ck2(self) -> float: ...
+    @property
+    def ck4(self) -> float: ...
+    @property
+    def direct2(self) -> ArrayF: ...
+    @property
+    def direct4(self) -> ArrayF: ...
+    def distance(self, reference: ArrayF) -> float: ...
+    @staticmethod
+    def pooled(counts: ArrayF) -> ArrayF: ...
+
+@final
+class CoordinationEnvironment:
+    """Classify polymer donor sites by their bound ions and co-ligands."""
+    def __new__(
+        cls, chain_length: int, donor_cutoff: float, ligand_cutoff: float
+    ) -> Self: ...
+    def compute(
+        self, *, donors: Neighbors | NeighborList, ligands: Neighbors | NeighborList
+    ) -> CoordinationEnvironmentResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class CoordinationEnvironmentResult:
+    @property
+    def labels(self) -> ArrayF: ...
+    @property
+    def nearest(self) -> ArrayF: ...
+    @property
+    def coordination(self) -> ArrayF: ...
+    @property
+    def ion_counts(self) -> ArrayF: ...
+
+@final
+class SiteExchange:
+    """Count persistent site changes within and between linear chains."""
+    def __new__(cls, chain_length: int, min_frames: int) -> Self: ...
+    def compute(self, *, nearest: ArrayF, dt: float) -> SiteExchangeResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class SiteExchangeResult:
+    @property
+    def intra(self) -> float: ...
+    @property
+    def inter(self) -> float: ...
+    @property
+    def intra_rate(self) -> float: ...
+    @property
+    def inter_rate(self) -> float: ...
+    @property
+    def unbound(self) -> float: ...
+
+@final
+class DisplacementShells:
+    """Distinct displacement dot products by initial radial or chain separation."""
+    def __new__(
+        cls, n_bins: int, stride: int, self_query: bool, chain_length: int
+    ) -> Self: ...
+    def compute(
+        self,
+        *,
+        a: ArrayF,
+        b: ArrayF,
+        initial_a: ArrayF,
+        initial_b: ArrayF,
+        boxes: Sequence[Box],
+        lags: Sequence[int],
+    ) -> DisplacementShellsResult: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class DisplacementShellsResult:
+    @property
+    def tail_pairs(self) -> ArrayF: ...
+    @property
+    def tail_mean(self) -> ArrayF: ...
+    def uniform_tail(self, background: ArrayF) -> ArrayF: ...
+    @property
+    def edges(self) -> ArrayF: ...
+    @property
+    def half_box(self) -> ArrayF: ...
+    @property
+    def counts(self) -> ArrayF: ...
+    @property
+    def correlation(self) -> ArrayF: ...
+    @property
+    def cumulative(self) -> ArrayF: ...
+    @property
+    def tail(self) -> ArrayF: ...
+    @property
+    def full(self) -> ArrayF: ...
+    @property
+    def origins(self) -> ArrayF: ...
+
+@final
 class OnsagerCorrelation:
     """Onsager cross-correlation of two ``(T, C)`` series
     (``molrs::compute::OnsagerCorrelation``)."""
@@ -6738,7 +8792,7 @@ class ParamSpec:
 class Pca:
     """Principal component analysis of the rows of a feature matrix
     (``molrs::compute::Pca``)."""
-    def __new__(cls, n_components: int) -> Self: ...
+    def __new__(cls, n_components: int, *, standardize: bool | None = None) -> Self: ...
     def compute(self, *, features: FeatureMatrix) -> PcaResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
@@ -6746,13 +8800,20 @@ class Pca:
 
 @final
 class PcaResult:
-    """Principal components (``molrs::compute::PcaResult``): the
-    ``(n_rows, n_components)`` projected ``coords`` and the ``variance``
-    of each component. A feature matrix."""
+    """Fitted PCA with training scores, variance, column axes, mean and scale."""
+    def transform(self, *, features: FeatureMatrix) -> ArrayF: ...
+    @property
+    def axes(self) -> ArrayF: ...
+    @property
+    def mean(self) -> ArrayF: ...
+    @property
+    def scale(self) -> ArrayF: ...
     @property
     def coords(self) -> ArrayF: ...
     @property
     def variance(self) -> ArrayF: ...
+    @property
+    def total_variance(self) -> float: ...
 
 @final
 class Plateau:
@@ -6776,13 +8837,23 @@ class PlateauResult:
     def std(self) -> float: ...
     @property
     def value(self) -> float: ...
+    @property
+    def sample_std(self) -> float: ...
+    @property
+    def sum(self) -> float: ...
+    def rms(self) -> float: ...
+    def contrast(self, other: PlateauResult) -> tuple[float, float]: ...
 
 @final
 class PmftR12:
     """PMFT in ``(r, θ1, θ2)`` of 2-D pairs (``molrs::compute::Pmft<R12>``)."""
     def __new__(cls, r_max: float, n_r: int, n_t1: int, n_t2: int) -> Self: ...
     def compute(
-        self, *, pairs: Neighbors, orientations: ArrayF | None = None
+        self,
+        *,
+        pairs: Neighbors,
+        orientations: ArrayF,
+        query_orientations: ArrayF | None = None,
     ) -> PmftResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
@@ -6809,7 +8880,11 @@ class PmftXy:
     (``molrs::compute::Pmft<Xy>``)."""
     def __new__(cls, x_max: float, y_max: float, n_x: int, n_y: int) -> Self: ...
     def compute(
-        self, *, pairs: Neighbors, orientations: ArrayF | None = None
+        self,
+        *,
+        pairs: Neighbors,
+        orientations: ArrayF | None = None,
+        query_orientations: ArrayF | None = None,
     ) -> PmftResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
@@ -6822,7 +8897,11 @@ class PmftXyt:
         cls, x_max: float, y_max: float, n_x: int, n_y: int, n_t: int
     ) -> Self: ...
     def compute(
-        self, *, pairs: Neighbors, orientations: ArrayF | None = None
+        self,
+        *,
+        pairs: Neighbors,
+        orientations: ArrayF,
+        query_orientations: ArrayF | None = None,
     ) -> PmftResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
@@ -6836,7 +8915,11 @@ class PmftXyz:
         cls, x_max: float, y_max: float, z_max: float, n_x: int, n_y: int, n_z: int
     ) -> Self: ...
     def compute(
-        self, *, pairs: Neighbors, orientations: ArrayF | None = None
+        self,
+        *,
+        pairs: Neighbors,
+        orientations: ArrayF | None = None,
+        query_orientations: ArrayF | None = None,
     ) -> PmftResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
@@ -6975,6 +9058,41 @@ class RamanSpectrumResult:
     def resolution(self) -> int: ...
 
 @final
+class SiteRdf:
+    """A 3-D radial distribution for every ordered pair of sites."""
+    def __new__(cls, n_bins: int, r_max: float, r_min: float) -> Self: ...
+    def accumulator(self) -> SiteRdfAccumulator: ...
+    @staticmethod
+    def spec() -> ComputeSpec: ...
+    def tunables(self) -> list[tuple[str, Any]]: ...
+
+@final
+class SiteRdfAccumulator:
+    """Push directed cross queries in stable selection order."""
+    def push(self, pairs: Neighbors) -> None: ...
+    def finish(self) -> SiteRdfResult: ...
+    @property
+    def n_frames(self) -> int: ...
+
+@final
+class SiteRdfResult:
+    """Counts, RDF and mean cumulative counts by query, reference and bin."""
+    @property
+    def bin_centers(self) -> ArrayF: ...
+    @property
+    def bin_edges(self) -> ArrayF: ...
+    @property
+    def n_frames(self) -> int: ...
+    @property
+    def n_r(self) -> ArrayF: ...
+    @property
+    def rdf(self) -> ArrayF: ...
+    @property
+    def cdf(self) -> ArrayF: ...
+    @property
+    def volume(self) -> float: ...
+
+@final
 class Rdf:
     """Radial distribution function g(r) (``molrs::compute::Rdf``) — a stream
     only: push one pair source per frame into :meth:`accumulator`."""
@@ -7005,7 +9123,7 @@ class RdfAccumulator:
 @final
 class RdfResult:
     """A radial distribution function (``molrs::compute::RdfResult``):
-    ``rdf`` and the cumulative count ``n_r`` on the bins, with the
+    ``rdf`` and the raw pair count per bin ``n_r`` on the bins, with the
     normalisation it used."""
     @property
     def bin_centers(self) -> ArrayF: ...
@@ -7029,6 +9147,9 @@ class RdfResult:
     def self_query(self) -> bool: ...
     @property
     def volume(self) -> float: ...
+    def coordination(self) -> ArrayF: ...
+    @staticmethod
+    def first_minimum(rdf: ArrayF, radius: int) -> int: ...
 
 @final
 class RegularGrid:
@@ -7251,7 +9372,9 @@ class StaticStructureFactorDebye:
     def __new__(
         cls, k_values: Sequence[float], *, sinc_tolerance: float | None = None
     ) -> Self: ...
-    def compute(self, *, positions: ArrayF) -> StaticStructureFactorDebyeResult: ...
+    def compute(
+        self, *, positions: ArrayF, simbox: Box | None = None
+    ) -> StaticStructureFactorDebyeResult: ...
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
@@ -7306,7 +9429,14 @@ class Steinhardt:
         wl: bool | None = None,
         wl_normalize: bool | None = None,
     ) -> Self: ...
-    def compute(self, *, neighbors: Neighbors) -> SteinhardtResult: ...
+    def compute(
+        self, *, neighbors: Neighbors, weights: ArrayF | None = None
+    ) -> SteinhardtResult:
+        """Average half-shell or directed bonds over one particle numbering.
+
+        Particles without usable outgoing bonds have undefined (NaN) order.
+        """
+        ...
     @staticmethod
     def spec() -> ComputeSpec: ...
     def tunables(self) -> list[tuple[str, Any]]: ...
@@ -7377,11 +9507,23 @@ class TimeCorrelation:
     def n_lags(self) -> int: ...
     @property
     def values(self) -> ArrayF: ...
+    def normalized(self) -> TimeCorrelation: ...
+    def difference(self, other: TimeCorrelation) -> TimeCorrelation: ...
+    def log_log(self) -> TimeCorrelation: ...
+    def decay_time(self, channel: int) -> float: ...
+    def decay_crossing(self, channel: int) -> float | None: ...
+
+@final
+class UnwrapAccumulator:
+    def push(
+        self, positions: ArrayF, *, simbox: Box, images: ArrayI32 | None = None
+    ) -> ArrayF: ...
 
 @final
 class Unwrap:
     """Unwrap a wrapped ``(T, N, 3)`` trajectory (``molrs::compute::Unwrap``),
     from int32 image flags when given, else by minimum image between frames."""
+    def accumulator(self) -> UnwrapAccumulator: ...
     def __init__(self) -> None: ...
     def compute(
         self, *, positions: ArrayF, images: ArrayI32 | None = None, boxes: Sequence[Box]
@@ -7446,11 +9588,24 @@ class VanHoveResult:
 @final
 class VoronoiCells:
     """A tessellation (``molrs::compute::VoronoiCells``): the ``volumes`` of
-    the cells and the ``faces`` of each."""
+    the cells, their ``faces`` and unordered ``vertices`` in the input image (Å)."""
+    @property
+    def dimension(self) -> int: ...
+    @staticmethod
+    def from_faces(
+        volumes: ArrayF,
+        offsets: npt.NDArray[np.uintp],
+        neighbors: npt.NDArray[np.uintp],
+        weights: ArrayF,
+        distances: ArrayF,
+        dimension: int,
+    ) -> VoronoiCells: ...
     @property
     def faces(self) -> list[list[VoronoiFace]]: ...
     def neighbors(self, i: int) -> list[int]: ...
     def total_volume(self) -> float: ...
+    @property
+    def vertices(self) -> list[ArrayF] | None: ...
     @property
     def volumes(self) -> ArrayF: ...
 
@@ -7483,11 +9638,15 @@ class VoronoiDomainResult:
 @final
 class VoronoiFace:
     """One face of a Voronoi cell (``molrs::compute::VoronoiFace``): its
-    ``area`` and the ``neighbor`` across it (negative for a boundary)."""
+    ``area`` (Å²), ``neighbor`` index and ``vector`` to that image (Å)."""
     @property
     def area(self) -> float: ...
     @property
     def neighbor(self) -> int: ...
+    @property
+    def pyramid_volume(self) -> float: ...
+    @property
+    def vector(self) -> ArrayF | None: ...
 
 @final
 class VoronoiIntegration:
@@ -7724,6 +9883,22 @@ class md:
         @property
         def units(self) -> str: ...
         def velocities(self, pos: ArrayF, mass: ArrayF) -> ArrayF: ...
+        def rigid_velocities(
+            self, pos: ArrayF, mass: ArrayF, mol_id: npt.NDArray[np.uint64]
+        ) -> ArrayF:
+            """Draw rigid-body velocities at the configured temperature.
+
+            Args:
+                pos: Whole, unwrapped (N, 3) positions.
+                mass: Positive per-atom masses in the selected units.
+                mol_id: One unsigned 64-bit molecule label per atom.
+
+            Returns:
+                A (N, 3) float64 array in the selected velocity units.
+
+            Raises:
+                ValueError: Invalid inputs or a body of coincident atoms.
+            """
 
 class ir:
     """The ``_core.ir`` submodule: the force-field IR's vocabulary
@@ -7935,6 +10110,10 @@ class RingSet:
         (naphthalene → 10); ``0`` for an acyclic molecule."""
     def n_atom_rings(self, atom: Atom) -> int: ...
     def n_rings(self) -> int: ...
+    def atom_ring_sizes(self) -> list[list[int]]:
+        """Distinct sizes of rings containing each atom, in atom order."""
+    def path_ring_sizes(self, max_atoms: int) -> dict[tuple[int, ...], int]:
+        """Minimum ring sizes for consecutive paths in both orientations."""
     def ring_sizes(self) -> list[int]: ...
     def ring_systems(self) -> list[list[Atom]]: ...
     def rings(self) -> list[list[Atom]]: ...

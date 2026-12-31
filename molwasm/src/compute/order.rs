@@ -21,8 +21,7 @@ output! {
 
 #[wasm_bindgen]
 impl SteinhardtResult {
-    /// The q_ℓm table of order `l` — `SolidLiquid`'s and
-    /// `ContinuousCoordination`'s `qlm`; `undefined` if `l` was not computed.
+    /// The q_ℓm table of order `l` — `SolidLiquid`'s `qlm`; `undefined` if `l` was not computed.
     pub fn qlm(&self, l: u32) -> Option<QlmTable> {
         self.inner.qlm(l).cloned().map(QlmTable::from)
     }
@@ -44,7 +43,7 @@ output! {
 }
 
 output! {
-    /// Continuous coordination number per particle.
+    /// Particle rows with requested powers, then enabled log and exp columns.
     ContinuousCoordinationResult => mc::ContinuousCoordinationResult
 }
 
@@ -54,7 +53,7 @@ output! {
 }
 
 output! {
-    /// Cubatic order: `order` and the `director_basis`.
+    /// Cubatic order, fitted frame, global and fitted tensors and particle scores.
     CubaticResult => mc::CubaticResult
 }
 
@@ -80,12 +79,15 @@ impl Steinhardt {
         Ok(Self { inner })
     }
 
-    /// `{ neighbors }`.
+    /// `{ neighbors, weights? }`. Half shells credit both ends. Directed rows
+    /// use one particle numbering and credit only the query. Empty means NaN.
     pub fn compute(&self, data: &JsValue) -> Result<SteinhardtResult, JsError> {
         let data = Fields::new(data, "Steinhardt")?;
         let neighbors = data.neighbors("neighbors")?;
+        let weights = data.opt_reals("weights")?;
         let input = mc::SteinhardtInput {
             neighbors: &neighbors,
+            weights: weights.as_ref().map(|w| w.view()),
         };
         Ok(self.inner.compute(input)?.into())
     }
@@ -106,12 +108,15 @@ impl Hexatic {
         })
     }
 
-    /// `{ neighbors }`.
+    /// `{ neighbors, weights? }`. Half shells credit both ends. Directed rows
+    /// use one particle numbering and credit only the query. Empty means NaN.
     pub fn compute(&self, data: &JsValue) -> Result<HexaticResult, JsError> {
         let data = Fields::new(data, "Hexatic")?;
         let neighbors = data.neighbors("neighbors")?;
+        let weights = data.opt_reals("weights")?;
         let input = mc::HexaticInput {
             neighbors: &neighbors,
+            weights: weights.as_ref().map(|w| w.view()),
         };
         Ok(self.inner.compute(input)?.into())
     }
@@ -151,7 +156,7 @@ impl SolidLiquid {
     }
 }
 
-/// Continuous coordination number from q_ℓm overlaps.
+/// Coordination from Voronoi facet pyramids, including periodic self-images.
 #[wasm_bindgen]
 pub struct ContinuousCoordination {
     inner: mc::ContinuousCoordination,
@@ -159,21 +164,24 @@ pub struct ContinuousCoordination {
 
 #[wasm_bindgen]
 impl ContinuousCoordination {
+    /// Powers default to [2], followed by log and exp unless disabled.
     #[wasm_bindgen(constructor)]
-    pub fn new(power: F) -> Result<ContinuousCoordination, JsError> {
+    pub fn new(
+        powers: Option<Vec<F>>,
+        compute_log: Option<bool>,
+        compute_exp: Option<bool>,
+    ) -> Result<ContinuousCoordination, JsError> {
         Ok(Self {
-            inner: mc::ContinuousCoordination::new(power)?,
+            inner: mc::ContinuousCoordination::new(powers, compute_log, compute_exp)?,
         })
     }
 
-    /// `{ qlm, neighbors }`: `qlm` from `SteinhardtResult.qlm(l)`.
+    /// `{ cells }` from RadicalVoronoi or VoronoiCells.from_faces.
     pub fn compute(&self, data: &JsValue) -> Result<ContinuousCoordinationResult, JsError> {
         let data = Fields::new(data, "ContinuousCoordination")?;
-        let qlm = data.handle::<QlmTable>("qlm", "QlmTable")?;
-        let neighbors = data.neighbors("neighbors")?;
+        let cells = data.handle::<super::VoronoiCells>("cells", "VoronoiCells")?;
         let input = mc::ContinuousCoordinationInput {
-            qlm: &qlm.inner,
-            neighbors: &neighbors,
+            cells: &cells.inner,
         };
         Ok(self.inner.compute(input)?.into())
     }
@@ -233,12 +241,17 @@ impl Cubatic {
         Ok(Self { inner })
     }
 
-    /// `{ directors }`: `N × 3`.
+    /// `{ orientations }`: `N × 4`.
     pub fn compute(&self, data: &JsValue) -> Result<CubaticResult, JsError> {
         let data = Fields::new(data, "Cubatic")?;
-        let directors = data.matrix("directors", Some(3))?;
+        if data.opt_value("directors")?.is_some() {
+            return Err(JsError::new(
+                "Cubatic requires orientations as quaternion rows",
+            ));
+        }
+        let orientations = data.matrix("orientations", Some(4))?;
         let input = mc::CubaticInput {
-            directors: directors.view(),
+            orientations: orientations.view(),
         };
         Ok(self.inner.compute(input)?.into())
     }

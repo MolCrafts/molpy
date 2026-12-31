@@ -11,7 +11,7 @@
 //! |---------|-----------|
 //! | `f64` | a number when finite; `"NaN"`, `"Infinity"`, `"-Infinity"` otherwise |
 //! | `c64`, `c128` | `[re, im]`, each part an `f64` as above |
-//! | an integer | a number when `|v| ≤ 2⁵³`; its decimal string beyond |
+//! | an integer | a number when `abs(v) ≤ 2⁵³`; its decimal string beyond |
 //! | `bool`, `string` | itself |
 //!
 //! A reader accepts exactly these forms, plus an exact JSON integer beyond

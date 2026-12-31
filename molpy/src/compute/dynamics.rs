@@ -4,7 +4,10 @@
 
 use crate::array::ArrayArg3;
 use molrs::compute::{
-    Compute, PairPresence, PairPresenceInput, Presence, VanHove, VanHoveInput, VanHoveResult,
+    Accumulate, Compute, ContactFrame, ContactSurvival, ContactSurvivalAccumulator,
+    CoordinationEnvironment, CoordinationEnvironmentInput, CoordinationEnvironmentResult,
+    PairPresence, PairPresenceInput, Presence, SiteExchange, SiteExchangeInput, SiteExchangeResult,
+    Stream, VanHove, VanHoveInput, VanHoveResult,
 };
 use ndarray::Array2;
 use pyo3::prelude::*;
@@ -161,7 +164,151 @@ impl PyVanHove {
 
 described!(PyVanHove, VanHove);
 
+/// Continuous pair survival, conditioned on fully observed occupied origins.
+///
+/// Args:
+///     cutoff: Strict upper bound on the pair separation.
+///     max_lag: Largest lag in frames, inclusive.
+#[pyclass(module = "molpy.compute", name = "ContactSurvival", frozen)]
+struct PyContactSurvival {
+    inner: ContactSurvival,
+}
+#[pymethods]
+impl PyContactSurvival {
+    #[new]
+    fn new(cutoff: f64, max_lag: usize) -> Result<Self> {
+        Ok(Self {
+            inner: ContactSurvival::new(cutoff, max_lag)?,
+        })
+    }
+    /// Start an independent block with no active contacts.
+    fn accumulator(&self) -> PyContactSurvivalAccumulator {
+        PyContactSurvivalAccumulator {
+            inner: self.inner.accumulator(),
+        }
+    }
+}
+described!(PyContactSurvival, ContactSurvival);
+
+/// Active contacts and capped age counts.
+#[pyclass(module = "molpy.compute", name = "ContactSurvivalAccumulator")]
+struct PyContactSurvivalAccumulator {
+    inner: ContactSurvivalAccumulator,
+}
+#[pymethods]
+impl PyContactSurvivalAccumulator {
+    /// Add one neighbor table with stable indices and squared separations.
+    #[pyo3(signature=(pairs,*,dt))]
+    fn push(&mut self, pairs: &Bound<'_, PyAny>, dt: f64) -> Result<()> {
+        let source = PairSourceArg::extract(pairs)?;
+        self.inner.push(ContactFrame {
+            pairs: source.source()?,
+            dt,
+        })?;
+        Ok(())
+    }
+    /// Return a single-channel curve. Each lag must have eligible origins.
+    fn finish(&self) -> Result<super::time_series::PyTimeCorrelation> {
+        Ok(self.inner.finish()?.into())
+    }
+}
+
+py_result! {
+    /// Classify polymer donor sites by their bound ions and co-ligands.
+    PyCoordinationEnvironmentResult(CoordinationEnvironmentResult) as "CoordinationEnvironmentResult" {labels,nearest,coordination,ion_counts}
+}
+/// Classify polymer donor sites by their bound ions and co-ligands.
+#[pyclass(module = "molpy.compute", name = "CoordinationEnvironment", frozen)]
+struct PyCoordinationEnvironment {
+    inner: CoordinationEnvironment,
+}
+#[pymethods]
+impl PyCoordinationEnvironment {
+    #[new]
+    fn new(chain_length: usize, donor_cutoff: f64, ligand_cutoff: f64) -> Result<Self> {
+        Ok(Self {
+            inner: CoordinationEnvironment::new(chain_length, donor_cutoff, ligand_cutoff)?,
+        })
+    }
+    /// Classify polymer donor sites by their bound ions and co-ligands.
+    ///
+    /// Args:
+    ///     donors: Ion queries against chain-major donor sites.
+    ///     ligands: The same ion queries against co-ligands.
+    ///
+    /// Returns:
+    ///     CoordinationEnvironmentResult with labels, nearest, coordination, ion_counts.
+    #[pyo3(signature=(*,donors,ligands))]
+    fn compute(
+        &self,
+        donors: &Bound<'_, PyAny>,
+        ligands: &Bound<'_, PyAny>,
+    ) -> Result<PyCoordinationEnvironmentResult> {
+        let donors = PairSourceArg::extract(donors)?;
+        let ligands = PairSourceArg::extract(ligands)?;
+        Ok(self
+            .inner
+            .compute(CoordinationEnvironmentInput {
+                donors: donors.source()?,
+                ligands: ligands.source()?,
+            })?
+            .into())
+    }
+}
+described!(PyCoordinationEnvironment, CoordinationEnvironment);
+
+py_result! {
+    /// Count persistent site changes within and between linear chains.
+    PySiteExchangeResult(SiteExchangeResult) as "SiteExchangeResult" {intra,inter,intra_rate,inter_rate,unbound}
+}
+/// Count persistent site changes within and between linear chains.
+#[pyclass(module = "molpy.compute", name = "SiteExchange", frozen)]
+struct PySiteExchange {
+    inner: SiteExchange,
+}
+#[pymethods]
+impl PySiteExchange {
+    #[new]
+    fn new(chain_length: usize, min_frames: usize) -> Result<Self> {
+        Ok(Self {
+            inner: SiteExchange::new(chain_length, min_frames)?,
+        })
+    }
+    /// Count persistent site changes within and between linear chains.
+    ///
+    /// Args:
+    ///     nearest: Frames × ions, nearest donor indices or −1.
+    ///     dt: Time between frames.
+    ///
+    /// Returns:
+    ///     SiteExchangeResult with intra, inter, intra_rate, inter_rate, unbound.
+    #[pyo3(signature=(*,nearest,dt))]
+    fn compute(
+        &self,
+        nearest: crate::array::ArrayArg2<'_, f64>,
+        dt: f64,
+    ) -> Result<PySiteExchangeResult> {
+        Ok(self
+            .inner
+            .compute(SiteExchangeInput {
+                nearest: nearest.as_array(),
+                dt,
+            })?
+            .into())
+    }
+}
+described!(PySiteExchange, SiteExchange);
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PySiteExchange>()?;
+    m.add_class::<PySiteExchangeResult>()?;
+
+    m.add_class::<PyCoordinationEnvironment>()?;
+    m.add_class::<PyCoordinationEnvironmentResult>()?;
+
+    m.add_class::<PyContactSurvival>()?;
+    m.add_class::<PyContactSurvivalAccumulator>()?;
+
     m.add_class::<PyPresence>()?;
     m.add_class::<PyVanHoveResult>()?;
     m.add_class::<PyPairPresence>()?;

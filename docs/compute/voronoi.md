@@ -84,6 +84,8 @@ radii = np.zeros(n_atoms)                       # equal radii -> plain Voronoi
 
 cells = RadicalVoronoi().compute(positions=xyz, simbox=box, radii=radii)
 volumes = cells.volumes
+coord = mp.compute.ContinuousCoordination().compute(cells=cells).coord
+print(coord.shape)  # -> (400, 3)
 
 print(volumes.shape)                                    # -> (400,)
 print(round(float(volumes.sum()), 1), box_length**3)    # -> 8000.0 8000.0
@@ -96,9 +98,36 @@ or the coordinates are wrong and nothing downstream is worth reading. On a
 trajectory, read `frame.coords` and `frame.box` from each frame and tessellate
 it; each snapshot is one call.
 
-`cells.neighbors(i)` lists the cells face-adjacent to cell `i`, `cells.faces[i]`
-the faces themselves with their areas, and `cells.total_volume()` the sum. For
-a mixture, pass real radii — that is the point of the radical construction:
+The [coordination indices](order.md#continuous-coordination) use each
+face's `pyramid_volume`, including repeated neighbors. For ordinary
+tessellations computed elsewhere, use
+`mp.compute.VoronoiCells.from_faces(volumes, offsets, neighbors, weights, distances, dimension)`.
+Group directed faces by generator with `np.uintp` offsets of length $N+1$
+starting at zero and ending at the face count, and `np.uintp` neighbor
+indices. Supply float64 cell volumes, face areas and image distances
+in Å³, Å² and Å. In two dimensions use cell areas and edge lengths
+instead. Keep every image's own distance. The supplied cell measures
+normalize the pyramids directly. Coordination and domain analysis accept
+both dimensions. Void analysis requires 3D cells because it reports cavity
+volumes in Å³.
+
+Rust and WebAssembly builds with the `compute` feature can import faces
+and evaluate all three indices. Enable `voronoi` to construct cells from
+positions with `RadicalVoronoi`.
+
+Imported faces provide distances only, so their `vector` and the imported
+cells’ `vertices` are `None`. For cells computed by `RadicalVoronoi`,
+`cells.vertices[i]` is an unordered float64 array of shape `(V_i, 3)` in Å.
+The vertices surround the original input image of generator `i` and may extend
+outside the box. An empty power cell has shape `(0, 3)` and no faces.
+
+Each face in `cells.faces[i]` has an `area` in Å² and a `vector` in Å from
+generator `i` to the image of `face.neighbor` across that face. Several images
+can share one index, including images of the generator itself. Only
+`cells.neighbors(i)` removes repeated indices. With unequal radii the plane
+can move away from the midpoint while the vector stays fixed.
+
+Use `cells.total_volume()` for the sum. For a mixture, pass real radii.
 
 ```python
 mixed = rng.uniform(0.5, 1.5, n_atoms)

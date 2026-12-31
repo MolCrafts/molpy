@@ -18,7 +18,7 @@ use pyo3::types::{PyDict, PyList};
 use super::PySink;
 use crate::core::frame::PyFrame;
 use crate::error::io_error_to_pyerr;
-use crate::ff::forcefield::PyForceField;
+use crate::ff::forcefield::ForceFieldArg;
 
 /// One ``fix bond/react`` reaction: the pre-reaction template, the same
 /// atoms after the reaction, and the atoms its map file names.
@@ -210,7 +210,7 @@ pub fn write_lammps_bond_react_system(
     py: Python<'_>,
     workdir: PyPath,
     frame: &PyFrame,
-    forcefield: PyRef<'_, PyForceField>,
+    forcefield: ForceFieldArg<'_>,
     templates: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
     let named: Vec<(String, Py<PyBondReactTemplate>)> = if let Ok(dict) = templates.cast::<PyDict>()

@@ -45,11 +45,14 @@ measurement stays identical. Every optional setting has its default in the
 native core; `LocalDensity.spec()` lists them, and an instance reports its own
 through `.tunables()`.
 
-### Three computes are streams
+### Streaming over frames
 
-`Msd`, `Vacf` and `Rdf` average over a whole trajectory, so they have no
-`.compute(...)`. Their second beat is a stream: `.accumulator()` hands out an
-accumulator, you `push` one frame at a time, and `finish()` reads the result
+`Unwrap` can process a whole array or return a continuous frame from each
+`push`. This lets a displacement calculation consume that frame immediately.
+
+`Msd`, [`Rmsf`](rmsf.md), `Vacf`, `Rdf`, `ContactSurvival`, `PersistenceLength` and `EnergyDrift` accumulate results over a trajectory.
+Call `.accumulator()` to start, `push` one frame at a time and read the result
+with `finish()`
 over every frame pushed so far — without consuming the accumulator, so a run
 can be inspected and continued. Memory stays bounded however long the
 trajectory is:
@@ -82,12 +85,12 @@ groups by, a `SteinhardtResult` the feature matrix `Pca` reads, a
 
 ### You read the columns; the compute reads arrays
 
-A compute never touches a `Frame`. Which columns feed an analysis — unwrapped
+`ResidueContacts` uses a `Frame` for topology. Which columns feed an analysis — unwrapped
 or wrapped coordinates, which charges, which molecules — is a decision only
 you can make, so you make it with the Frame/Block API (`frame.coords`,
 `frame["atoms"]["q"]`, `frame.box`) and hand the arrays over. A trajectory is
 one `np.stack` of per-frame coordinates into a `(T, N, 3)` array — or, for
-the three streams, one `push` per frame.
+a stream, one `push` per frame.
 
 Transport and dielectric analyses take those time series and follow an
 explicit **compose** pattern: a series is built, a raw correlation comes out of
@@ -254,8 +257,9 @@ The pages are grouped the way the questions group, not the way the classes do.
 |---|---|---|
 | Which atoms are near which? | [NeighborList](neighborlist.md) | `NeighborList` |
 | How are neighbours spaced? | [RDF](rdf.md) | `Rdf` |
-| Where is the matter, in space? | [Density](density.md) | `LocalDensity`, `GaussianDensity`, `SphereVoxelization` |
-| How much of the cell is empty, and how wide are the pores? | [Porosity](porosity.md) | `FreeVolume`, `PoreSizeDistribution` |
+| Where is the matter, in space? | [Density](density.md) | `LocalDensity`, `GaussianDensity`, `LabDensity`, `SphereVoxelization` |
+| How do mass and charge vary across a slab? | [Density](density.md#cartesian-slab-profiles) | `LinearDensity` |
+| How much volume and surface area can a probe reach, and how wide are the pores? | [Porosity](porosity.md) | `FreeVolume`, `PoreSizeDistribution`, `Sasa` |
 | What would a diffraction experiment see? | [Diffraction](diffraction.md) | `StaticStructureFactorDebye`, `StaticStructureFactorDirect`, `DiffractionPattern` |
 | Where do neighbours sit around an anisotropic particle? | [PMFT](pmft.md) | `PmftXy`, `PmftXyt`, `PmftXyz`, `PmftR12` |
 | How are bond lengths, angles, torsions distributed? | [Distribution](distribution.md) | `DistributionFunction`, `CombinedDistribution` |
@@ -277,7 +281,9 @@ The pages are grouped the way the questions group, not the way the classes do.
 
 | Question | Page | Entry points |
 |---|---|---|
+| How far does backbone direction persist? | [Polymer persistence length](shape.md#polymer-persistence-length) | `PersistenceLength` |
 | How far do atoms wander? (self-diffusion) | [MSD](msd.md) | `Msd` → `LinearFit` |
+| How much does each atom fluctuate around its mean position? | [RMSF](rmsf.md) | `Rmsf` |
 | What does the velocity remember? | [VACF](vacf.md) | `Vacf` → `CumulativeTrapezoid` → `Plateau` |
 | Ionic conductivity, from displacements? | [PMSD](pmsd.md) | `DipoleMoment` → `Msd` → `LinearFit` |
 | …and from currents? | [JACF](jacf.md) | `CurrentAcf` → `CumulativeTrapezoid` |

@@ -15,14 +15,48 @@
 //! All length quantities are in the unit of the stored coordinates (Å in
 //! molrs).
 
-use crate::array::{ArrayArg1, ArrayArg2};
-use molrs::core::{BoxError, Cell, SimBox};
+use super::topology::PyTopology;
+use crate::array::{ArrayArg1, ArrayArg2, ArrayArgDyn};
+use crate::error::molrs_error_to_pyerr;
+use molrs::core::{BoxError, Cell, CovalentIssue, CovalentLimits, CovalentViolation, SimBox};
 use molrs::op::{F, I};
 use ndarray::{Array2, Axis};
-use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayDyn};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyTuple;
+use pyo3::types::{PyBool, PyTuple};
+
+/// Keep booleans separate from row indices and name malformed paths.
+fn index_paths<const N: usize>(values: &Bound<'_, PyAny>) -> PyResult<Vec<[usize; N]>> {
+    values
+        .try_iter()?
+        .enumerate()
+        .map(|(i, path)| {
+            let mut result = [0; N];
+            let mut count = 0;
+            for (j, entry) in path?.try_iter()?.enumerate() {
+                let item = entry?;
+                if j >= N || item.is_instance_of::<PyBool>() {
+                    return Err(PyValueError::new_err(format!(
+                        "path {i} requires {N} integer atom rows"
+                    )));
+                }
+                result[j] = item.extract::<usize>().map_err(|_| {
+                    PyValueError::new_err(format!(
+                        "expected nonnegative atom row at path {i}, site {j}"
+                    ))
+                })?;
+                count += 1;
+            }
+            if count != N {
+                return Err(PyValueError::new_err(format!(
+                    "path {i} requires {N} atom rows"
+                )));
+            }
+            Ok(result)
+        })
+        .collect()
+}
 
 /// Coerce a Python array to N×3 points. The bool is true when the input was shape `(3,)`.
 fn delta_points_nx3(arg: &Bound<'_, PyAny>) -> PyResult<(Array2<F>, bool)> {
@@ -45,6 +79,9 @@ fn delta_points_nx3(arg: &Bound<'_, PyAny>) -> PyResult<(Array2<F>, bool)> {
 
 /// `Box.wrap`'s `(wrapped, shifts)`.
 type WrapResult<'py> = (Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<I>>);
+
+type CoordinatePair<'py> = (Bound<'py, PyArrayDyn<F>>, Bound<'py, PyArrayDyn<F>>);
+type RatioBounds = (Option<(F, F)>, Option<(F, F)>);
 
 /// Reject a coordinate array that is not `(N, 3)`.
 fn check_nx3(view: &ndarray::ArrayView2<'_, F>, label: &str) -> PyResult<()> {
@@ -589,6 +626,298 @@ impl PyBox {
         }
     }
 
+    /// Measure covalent distance ratios over all supplied frames.
+    ///
+    /// Args:
+    ///     positions: Float64 array of shape (atoms, 3) or (frames, atoms, 3).
+    ///     topology: Bond graph in position row order.
+    ///     radii: One positive covalent radius per atom.
+    ///
+    /// Returns:
+    ///     The minimum and maximum for bonds, then for all other distinct
+    ///     pairs, using None for a category without pairs.
+    ///
+    /// Raises:
+    ///     ValueError: Invalid positions, topology, radii or nonfinite result.
+    fn covalent_ratio_bounds(
+        &self,
+        positions: ArrayArgDyn<'_, F>,
+        topology: &PyTopology,
+        radii: Vec<F>,
+    ) -> PyResult<RatioBounds> {
+        let [bonds, other] = self
+            .inner
+            .covalent_ratio_bounds(positions.as_array(), &topology.inner, &radii)
+            .map_err(molrs_error_to_pyerr)?;
+        Ok((bonds.map(Into::into), other.map(Into::into)))
+    }
+
+    /// Check the supplied graph without changing bonds or coordinates.
+    ///
+    /// Args:
+    ///     positions: A float64 array of shape (atoms, 3) or (frames, atoms, 3).
+    ///     topology: Bond graph in position row order.
+    ///     radii: One positive radius per atom, in the same units as positions.
+    ///     bond_ratio: Inclusive bounds for the distance divided by the sum of radii.
+    ///     min_contact_ratio: Inclusive lower bound for that ratio on nonbonded pairs.
+    ///     bond_length: Optional exclusive bounds for the bond distance.
+    ///
+    /// Returns:
+    ///     Violations in ascending frame and atom pair order, using minimum images.
+    ///
+    /// Raises:
+    ///     ValueError: Mismatched rows, self-bonds, non-finite inputs or invalid limits.
+    #[pyo3(signature=(positions,topology,radii,*,bond_ratio,min_contact_ratio,bond_length=None))]
+    fn covalent_violations(
+        &self,
+        positions: ArrayArgDyn<'_, f64>,
+        topology: &PyTopology,
+        radii: Vec<f64>,
+        bond_ratio: [f64; 2],
+        min_contact_ratio: f64,
+        bond_length: Option<[f64; 2]>,
+    ) -> PyResult<Vec<PyCovalentViolation>> {
+        let limits = CovalentLimits {
+            bond_ratio,
+            min_contact_ratio,
+            bond_length,
+        };
+        let issues = self
+            .inner
+            .covalent_violations(positions.as_array(), &topology.inner, &radii, limits)
+            .map_err(molrs_error_to_pyerr)?;
+        Ok(issues
+            .into_iter()
+            .map(|inner| PyCovalentViolation { inner })
+            .collect())
+    }
+
+    /// Minimum-image distances between indexed pairs of atoms.
+    ///
+    /// Args:
+    ///     positions: Cartesian float64 array of shape (atoms, 3) or (frames, atoms, 3).
+    ///     pairs: Paths of 2 distinct zero-based atom rows each.
+    ///
+    /// Returns:
+    ///     One value per path with the optional leading frame axis preserved.
+    ///     Each bond vector uses its own minimum image on the periodic axes.
+    ///
+    /// Raises:
+    ///     ValueError: Malformed or nonfinite coordinates, invalid rows.
+    fn bond_lengths<'py>(
+        &self,
+        py: Python<'py>,
+        positions: ArrayArgDyn<'_, f64>,
+        pairs: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
+        let rows = index_paths(pairs)?;
+        self.inner
+            .bond_lengths(positions.as_array(), &rows)
+            .map(|output| output.into_pyarray(py))
+            .map_err(molrs_error_to_pyerr)
+    }
+
+    /// Measure shortest and longest distances without constructing a pair matrix.
+    ///
+    /// Args:
+    ///     positions: Float64 coordinates of shape (atoms, 3) or (frames, atoms, 3).
+    ///
+    /// Returns:
+    ///     An array of minimum and maximum distances with the optional frame
+    ///     axis preserved. The minimum image is applied to each distinct pair.
+    ///
+    /// Raises:
+    ///     ValueError: Fewer than two atoms, malformed input or nonfinite distance.
+    fn pair_distance_bounds<'py>(
+        &self,
+        py: Python<'py>,
+        positions: ArrayArgDyn<'_, F>,
+    ) -> PyResult<Bound<'py, PyArrayDyn<F>>> {
+        self.inner
+            .pair_distance_bounds(positions.as_array())
+            .map(|output| output.into_pyarray(py))
+            .map_err(molrs_error_to_pyerr)
+    }
+
+    /// Minimum and maximum bond length of each molecule in a packed table.
+    ///
+    /// Args:
+    ///     positions: Float64 array of shape (total atoms, 3).
+    ///     pairs: Int64 array of shape (total bonds, 2). Atom rows restart
+    ///         at zero for each molecule.
+    ///     sizes: Int64 array of shape (molecules, 2) giving consecutive
+    ///         atom and bond counts. Exclude any padding from all arrays.
+    ///
+    /// Returns:
+    ///     Array of shape (molecules, 2) with the shortest and longest
+    ///     minimum-image distances for each molecule in input order.
+    ///
+    /// Raises:
+    ///     ValueError: Bad sizes, unused rows, invalid positions or bonds.
+    fn bond_length_bounds<'py>(
+        &self,
+        py: Python<'py>,
+        positions: ArrayArg2<'_, F>,
+        pairs: ArrayArg2<'_, i64>,
+        sizes: ArrayArg2<'_, i64>,
+    ) -> PyResult<Bound<'py, PyArray2<F>>> {
+        self.inner
+            .bond_length_bounds(positions.as_array(), pairs.as_array(), sizes.as_array())
+            .map(|output| output.into_pyarray(py))
+            .map_err(molrs_error_to_pyerr)
+    }
+
+    /// Sine and cosine of each bond angle from the two unit arms.
+    ///
+    /// Args:
+    ///     positions: Cartesian float64 array of shape (atoms, 3) or (frames, atoms, 3).
+    ///     triples: Paths of three distinct zero-based rows with the vertex in the middle.
+    ///
+    /// Returns:
+    ///     The sine array followed by the cosine array, each with one value
+    ///     per triple and the optional frame axis preserved.
+    ///
+    /// Raises:
+    ///     ValueError: Invalid paths or positions, or undefined directions.
+    fn bond_angle_components<'py>(
+        &self,
+        py: Python<'py>,
+        positions: ArrayArgDyn<'_, F>,
+        triples: &Bound<'_, PyAny>,
+    ) -> PyResult<CoordinatePair<'py>> {
+        self.inner
+            .bond_angle_components(positions.as_array(), &index_paths(triples)?)
+            .map(|(s, c)| (s.into_pyarray(py), c.into_pyarray(py)))
+            .map_err(molrs_error_to_pyerr)
+    }
+
+    /// Bond angles in radians from zero to π, vertex in the middle.
+    ///
+    /// Args:
+    ///     positions: Cartesian float64 array of shape (atoms, 3) or (frames, atoms, 3).
+    ///     triples: Paths of 3 distinct zero-based atom rows each.
+    ///
+    /// Returns:
+    ///     One value per path with the optional leading frame axis preserved.
+    ///     Each bond vector uses its own minimum image on the periodic axes.
+    ///
+    /// Raises:
+    ///     ValueError: Malformed or nonfinite coordinates, invalid rows or coincident arms.
+    fn bond_angles<'py>(
+        &self,
+        py: Python<'py>,
+        positions: ArrayArgDyn<'_, f64>,
+        triples: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
+        let rows = index_paths(triples)?;
+        self.inner
+            .bond_angles(positions.as_array(), &rows)
+            .map(|output| output.into_pyarray(py))
+            .map_err(molrs_error_to_pyerr)
+    }
+
+    /// Signed dihedral angles in radians in (−π, π].
+    ///
+    /// Args:
+    ///     positions: Cartesian float64 array of shape (atoms, 3) or (frames, atoms, 3).
+    ///     quadruples: Paths of 4 distinct zero-based atom rows each.
+    ///
+    /// Returns:
+    ///     One value per path with the optional leading frame axis preserved.
+    ///     Each bond vector uses its own minimum image on the periodic axes.
+    ///
+    /// Raises:
+    ///     ValueError: Malformed or nonfinite coordinates, invalid rows or undefined planes.
+    fn dihedral_angles<'py>(
+        &self,
+        py: Python<'py>,
+        positions: ArrayArgDyn<'_, f64>,
+        quadruples: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
+        let rows = index_paths(quadruples)?;
+        self.inner
+            .dihedral_angles(positions.as_array(), &rows)
+            .map(|output| output.into_pyarray(py))
+            .map_err(molrs_error_to_pyerr)
+    }
+
+    /// Measure bond lengths and their local Cartesian gradients.
+    ///
+    /// Args:
+    ///     positions: Cartesian float64 positions of shape (atoms, 3) or (frames, atoms, 3).
+    ///     pairs: Paths of two distinct zero-based atom rows.
+    ///
+    /// Returns:
+    ///     Lengths and gradients. Gradients append axes (2, 3) in path order.
+    ///     Each derivative holds the chosen minimum image fixed.
+    ///
+    /// Raises:
+    ///     ValueError: Invalid rows or positions, or a bond without a direction.
+    fn bond_length_gradients<'py>(
+        &self,
+        py: Python<'py>,
+        positions: ArrayArgDyn<'_, F>,
+        pairs: &Bound<'_, PyAny>,
+    ) -> PyResult<CoordinatePair<'py>> {
+        self.inner
+            .bond_length_gradients(positions.as_array(), &index_paths(pairs)?)
+            .map(|(values, grad)| (values.into_pyarray(py), grad.into_pyarray(py)))
+            .map_err(molrs_error_to_pyerr)
+    }
+
+    /// Measure angles in radians and their local Cartesian gradients.
+    ///
+    /// Args:
+    ///     positions: Cartesian float64 positions of shape (atoms, 3) or (frames, atoms, 3).
+    ///     triples: Three distinct atom rows, with the vertex in the middle.
+    ///     linear_zero: Return a zero row for a straight angle at π. Use only
+    ///         for energy terms whose slope vanishes there.
+    ///
+    /// Returns:
+    ///     Angles and derivatives with the minimum image held fixed.
+    ///     Gradients append axes (3, 3) in path order.
+    ///
+    /// Raises:
+    ///     ValueError: Invalid rows or positions, a collapsed bend or an
+    ///         undefined angular gradient.
+    #[pyo3(signature=(positions, triples, *, linear_zero=false))]
+    fn bond_angle_gradients<'py>(
+        &self,
+        py: Python<'py>,
+        positions: ArrayArgDyn<'_, F>,
+        triples: &Bound<'_, PyAny>,
+        linear_zero: bool,
+    ) -> PyResult<CoordinatePair<'py>> {
+        self.inner
+            .bond_angle_gradients(positions.as_array(), &index_paths(triples)?, linear_zero)
+            .map(|(values, grad)| (values.into_pyarray(py), grad.into_pyarray(py)))
+            .map_err(molrs_error_to_pyerr)
+    }
+
+    /// Measure dihedral cosines and their local Cartesian gradients.
+    ///
+    /// Args:
+    ///     positions: Cartesian float64 positions of shape (atoms, 3) or (frames, atoms, 3).
+    ///     quadruples: Four distinct atom rows in dihedral order.
+    ///
+    /// Returns:
+    ///     Cosines and their derivatives with the minimum image held fixed.
+    ///     Gradients append axes (4, 3) in path order.
+    ///
+    /// Raises:
+    ///     ValueError: Invalid rows or positions, or an undefined torsion plane.
+    fn dihedral_cosine_gradients<'py>(
+        &self,
+        py: Python<'py>,
+        positions: ArrayArgDyn<'_, F>,
+        quadruples: &Bound<'_, PyAny>,
+    ) -> PyResult<CoordinatePair<'py>> {
+        self.inner
+            .dihedral_cosine_gradients(positions.as_array(), &index_paths(quadruples)?)
+            .map(|(values, grad)| (values.into_pyarray(py), grad.into_pyarray(py)))
+            .map_err(molrs_error_to_pyerr)
+    }
+
     /// Row-wise minimum-image distances between equally sized point arrays.
     fn distances<'py>(
         &self,
@@ -620,21 +949,46 @@ impl PyBox {
         Ok(self.inner.pairwise_delta(points1, points2).into_pyarray(py))
     }
 
-    /// All pairwise minimum-image distances.
+    /// Minimum-image distances between two point sets in each frame.
+    ///
+    /// Args:
+    ///     points1: Float64 array of shape (N, 3) or (frames, N, 3).
+    ///     points2: Float64 array of shape (M, 3) or (frames, M, 3).
+    ///
+    /// Returns:
+    ///     Distances of shape (N, M) or (frames, N, M). A single frame
+    ///     can be paired with every frame of the other set.
+    ///
+    /// Raises:
+    ///     ValueError: Invalid shapes or incompatible frame counts.
     fn pairwise_distances<'py>(
         &self,
         py: Python<'py>,
-        points1: ArrayArg2<'_, f64>,
-        points2: ArrayArg2<'_, f64>,
-    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-        let points1 = points1.as_array();
-        let points2 = points2.as_array();
-        check_nx3(&points1, "points1")?;
-        check_nx3(&points2, "points2")?;
-        Ok(self
-            .inner
-            .pairwise_distances(points1, points2)
-            .into_pyarray(py))
+        points1: ArrayArgDyn<'_, f64>,
+        points2: ArrayArgDyn<'_, f64>,
+    ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
+        self.inner
+            .pairwise_distances_batch(points1.as_array(), points2.as_array())
+            .map(|a| a.into_pyarray(py))
+            .map_err(molrs_error_to_pyerr)
+    }
+
+    /// Test for a close pair, stopping at the first hit.
+    ///
+    /// Args:
+    ///     points: Finite positions of shape (N, 3) in Å.
+    ///     cutoff: Positive finite search distance in Å.
+    ///
+    /// Returns:
+    ///     True if two distinct rows are at most `cutoff` apart under
+    ///     the minimum-image convention. No pair table is stored.
+    ///
+    /// Raises:
+    ///     ValueError: Invalid positions or cutoff.
+    fn has_close_pair(&self, points: ArrayArg2<'_, F>, cutoff: F) -> PyResult<bool> {
+        self.inner
+            .has_close_pair(points.as_array(), cutoff)
+            .map_err(molrs_error_to_pyerr)
     }
 
     /// Return a box whose cell matrix is right-multiplied by `transformation`.
@@ -681,4 +1035,43 @@ impl PyBox {
 /// Convert a [`BoxError`] to a Python `ValueError` carrying its message.
 pub(crate) fn box_error_to_pyerr(e: BoxError) -> PyErr {
     PyValueError::new_err(e.to_string())
+}
+
+/// One pair rejected by the geometric limits on a known graph.
+#[pyclass(module = "molpy.core", name = "CovalentViolation", frozen)]
+pub struct PyCovalentViolation {
+    inner: CovalentViolation,
+}
+
+#[pymethods]
+impl PyCovalentViolation {
+    /// Zero-based frame row, zero for a single structure.
+    #[getter]
+    fn frame(&self) -> usize {
+        self.inner.frame
+    }
+    /// Two zero-based atom rows in increasing order.
+    #[getter]
+    fn pair(&self) -> (usize, usize) {
+        self.inner.pair.into()
+    }
+    /// Either short_bond, long_bond or short_contact.
+    #[getter]
+    fn kind(&self) -> &'static str {
+        match self.inner.kind {
+            CovalentIssue::ShortBond => "short_bond",
+            CovalentIssue::LongBond => "long_bond",
+            CovalentIssue::ShortContact => "short_contact",
+        }
+    }
+    /// Minimum-image distance in the coordinates' length unit.
+    #[getter]
+    fn distance(&self) -> f64 {
+        self.inner.distance
+    }
+    /// Distance divided by the sum of the two radii.
+    #[getter]
+    fn ratio(&self) -> f64 {
+        self.inner.ratio
+    }
 }

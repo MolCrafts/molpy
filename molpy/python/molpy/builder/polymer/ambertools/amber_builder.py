@@ -413,7 +413,7 @@ def _linear_path(sites: CoarseGrain) -> list[Bead]:
     if len(beads) < 2:
         raise ValueError(
             "AmberPolymerBuilder needs at least a head site and a tail site; "
-            "type one molecule natively (AtdTypifier, GaffTypifier)"
+            "type one molecule natively (AtdTypifier, then GaffTypifier or Gaff2Typifier)"
         )
     bonds = list(sites.bonds)
     by_handle = {bead.handle: bead for bead in beads}

@@ -199,6 +199,8 @@ pub struct InputSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum InputKind {
+    /// A topology frame with atom metadata.
+    Frame,
     /// One snapshot's positions, `N × 3`.
     Positions,
     /// One snapshot's per-item vectors (velocities, directors, projection
@@ -219,6 +221,8 @@ pub enum InputKind {
     Count,
     /// A list of item indices.
     Indices,
+    /// A list of exact string labels.
+    Strings,
     /// A list of `(i, j)` index pairs.
     IndexPairs,
     /// A list of index lists of any lengths (rings, residues).

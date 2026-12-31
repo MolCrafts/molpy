@@ -283,7 +283,34 @@ pub(crate) fn structural_hash(g: &impl Graph) -> u64 {
 
 /// `g.canonical_order()`; see [`MolGraph::canonical_order`].
 pub(crate) fn canonical_order(g: &impl Graph) -> Vec<NodeId> {
-    let view = GraphView::build(g.graph());
+    canonical_view(&GraphView::build(g.graph()))
+}
+
+/// Canonical traversal with additional atom labels, optionally treating all
+/// aromatic bonds alike. The structural hash and equality are unchanged.
+pub(crate) fn labeled_order(
+    g: &impl Graph,
+    delocalized: bool,
+    label: impl Fn(NodeId) -> [u64; 3],
+) -> Vec<NodeId> {
+    let mut view = GraphView::build(g.graph());
+    for (i, &atom) in view.nodes.iter().enumerate() {
+        let extra = label(atom);
+        if extra != [0; 3] {
+            view.init_colors[i] = hash_u64_slice(view.init_colors[i], &extra);
+        }
+        if delocalized {
+            for (_, edge) in &mut view.adj[i] {
+                if *edge >> 32 == AROMATIC_BOND_TYPE {
+                    *edge = AROMATIC_BOND_TYPE << 32;
+                }
+            }
+        }
+    }
+    canonical_view(&view)
+}
+
+fn canonical_view(view: &GraphView) -> Vec<NodeId> {
     // Canonicalize connected components independently. Repeated molecules
     // must not create a factorial search over interchangeable components.
     let mut visited = vec![false; view.nodes.len()];

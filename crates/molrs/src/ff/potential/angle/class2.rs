@@ -6,8 +6,8 @@ use molrs::op::F;
 /// LAMMPS `angle_style class2`'s bend:
 /// `E = k2 (θ − θ0)² + k3 (θ − θ0)³ + k4 (θ − θ0)⁴`, `theta0` in degrees.
 ///
-/// The bond-bond and bond-angle cross terms of LAMMPS's style are not part of
-/// this style (its codec writes them at zero and refuses them otherwise).
+/// The compiler refuses active bond-bond and bond-angle coupling before
+/// dispatch to this scalar bending kernel.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Class2;
 

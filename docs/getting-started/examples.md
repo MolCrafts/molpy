@@ -194,7 +194,7 @@ ff = built.forcefield  # units real, AMBER 1-4 scaling declared
 ```
 
 `ff` merges with the force field of a small molecule typed natively
-(`AtdTypifier`, `Am1BccModel`, `GaffTypifier`), as the AmberTools guide does
+(`AtdTypifier`, `Am1BccModel`, `Gaff2Typifier`), as the AmberTools guide does
 for TFSI.
 
 See also: [AmberTools Integration](../user-guide/13_ambertools_integration.md) ·

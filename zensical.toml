@@ -7,7 +7,7 @@ site_url = "https://docs.molcrafts.org/molpy/"
 repo_url = "https://github.com/MolCrafts/molpy"
 repo_name = "MolCrafts/molpy"
 site_description = "MolPy: the Python toolkit that ties molecular modeling together."
-copyright = "Copyright &copy; 2024 - 2026 MolCrafts Team"
+copyright = "Copyright &copy; 2025-2026 MolCrafts"
 docs_dir = "docs"
 site_dir = "site"
 
@@ -99,6 +99,7 @@ nav = [
     ] },
     { "Distributions" = [
       { "Distribution" = "compute/distribution.md" },
+      { "Protein torsions" = "compute/protein-torsions.md" },
       { "Spatial" = "compute/spatial.md" },
     ] },
     { "Order" = [
@@ -112,10 +113,13 @@ nav = [
     ] },
     { "Bonds & Voronoi" = [
       { "HBond" = "compute/hbond.md" },
+      { "Helix geometry" = "compute/helix.md" },
       { "Voronoi" = "compute/voronoi.md" },
     ] },
     { "Transport" = [
+      { "RMSD" = "compute/rmsd.md" },
       { "MSD" = "compute/msd.md" },
+      { "RMSF" = "compute/rmsf.md" },
       { "PMSD" = "compute/pmsd.md" },
       { "JACF" = "compute/jacf.md" },
       { "Onsager" = "compute/onsager.md" },
@@ -152,6 +156,7 @@ nav = [
     { "I/O" = "api/io.md" },
     { "Tool" = "api/tool.md" },
     # High-level operations
+    { "Simulation" = "api/simulation.md" },
     { "Engine" = "api/engine.md" },
     { "Config" = "api/config.md" },
     { "Optimization" = "api/optimize.md" },

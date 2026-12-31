@@ -162,23 +162,25 @@ fn parse_properties(spec: &str) -> Option<Vec<PropertySpec>> {
     Some(out)
 }
 
+fn plain_comment(title: &str) -> ExtxyzComment {
+    ExtxyzComment {
+        kv: HashMap::from([(
+            "comment".to_string(),
+            ExtxyzValue::Scalar(ExtxyzScalar::Str(title.to_owned())),
+        )]),
+        properties: None,
+        comment: None,
+        is_plain_xyz: true,
+    }
+}
+
 fn parse_comment_line(line: &str) -> std::result::Result<ExtxyzComment, String> {
     let original = line.to_string();
     let input = line.trim();
 
     // Quick check: if no '=' present, treat as plain xyz comment
     if !input.contains('=') {
-        let mut kv = HashMap::new();
-        kv.insert(
-            "comment".to_string(),
-            ExtxyzValue::Scalar(ExtxyzScalar::Str(original)),
-        );
-        return Ok(ExtxyzComment {
-            kv,
-            properties: None,
-            comment: None,
-            is_plain_xyz: true,
-        });
+        return Ok(plain_comment(line));
     }
 
     let bytes = input.as_bytes();
@@ -524,6 +526,7 @@ fn build_block_from_props(
     n: usize,
     lines: &[String],
     props: &[PropertySpec],
+    plain: bool,
 ) -> Result<Block, String> {
     let cols = property_columns(props);
     let m_total: usize = cols.iter().map(|c| c.width).sum();
@@ -550,6 +553,13 @@ fn build_block_from_props(
 
     for (row_i, line) in lines.iter().enumerate() {
         let toks = line_to_tokens(line);
+        if plain && toks.len() != m_total {
+            return Err(format!(
+                "XYZ atom {}: expected {m_total} fields, got {}",
+                row_i + 1,
+                toks.len()
+            ));
+        }
         if toks.len() < m_total {
             return Err(format!(
                 "line {}: expected at least {} tokens, got {}",
@@ -567,9 +577,18 @@ fn build_block_from_props(
                     ColBuf::I(v) => v.push(tok.parse::<I>().map_err(|_| {
                         format!("line {} col {}: invalid int '{}", row_i, tok_idx, tok)
                     })?),
-                    ColBuf::R(v) => v.push(tok.parse::<F>().map_err(|_| {
-                        format!("line {} col {}: invalid float '{}", row_i, tok_idx, tok)
-                    })?),
+                    ColBuf::R(v) => {
+                        let value = tok.parse::<F>().map_err(|_| {
+                            format!("line {row_i} col {tok_idx}: invalid float '{tok}'")
+                        })?;
+                        if plain && !value.is_finite() {
+                            return Err(format!(
+                                "XYZ atom {}: non-finite coordinate '{tok}'",
+                                row_i + 1
+                            ));
+                        }
+                        v.push(value);
+                    }
                     ColBuf::L(v) => v.push(parse_bool_token(tok).ok_or_else(|| {
                         format!("line {} col {}: invalid bool '{}", row_i, tok_idx, tok)
                     })?),
@@ -797,7 +816,7 @@ fn parse_simbox(lattice: &ExtxyzValue, origin: Option<&ExtxyzValue>) -> std::io:
 
 /// Read one XYZ/EXTXYZ frame from the current position of a buffered reader.
 /// Returns Ok(None) on EOF before the first line.
-fn read_frame_from<R: BufRead>(reader: &mut R) -> std::io::Result<Option<Frame>> {
+fn read_frame_from<R: BufRead>(reader: &mut R, plain: bool) -> std::io::Result<Option<Frame>> {
     // Read first non-empty line as atom count
     let mut line = String::new();
     let n = loop {
@@ -823,12 +842,17 @@ fn read_frame_from<R: BufRead>(reader: &mut R) -> std::io::Result<Option<Frame>>
 
     // Read comment line (can be empty)
     line.clear();
-    let _ = reader.read_line(&mut line)?; // if EOF after count, it's malformed but we allow empty
+    if reader.read_line(&mut line)? == 0 {
+        return Err(invalid_data("missing XYZ comment line"));
+    }
     let comment = line.trim_end_matches(['\r', '\n']);
 
     // Parse comment to metadata and properties
-    let ec = parse_comment_line(comment)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let ec = if plain {
+        plain_comment(comment)
+    } else {
+        parse_comment_line(comment).map_err(invalid_data)?
+    };
     let mut kv_meta: HashMap<String, ExtxyzValue> = HashMap::new();
     let mut lattice_value: Option<ExtxyzValue> = None;
     let mut origin_value: Option<ExtxyzValue> = None;
@@ -853,7 +877,7 @@ fn read_frame_from<R: BufRead>(reader: &mut R) -> std::io::Result<Option<Frame>>
     }
 
     // Read N atom lines
-    let mut atom_lines: Vec<String> = Vec::with_capacity(n);
+    let mut atom_lines: Vec<String> = Vec::with_capacity(n.min(4096));
     for _ in 0..n {
         line.clear();
         let bytes = reader.read_line(&mut line)?;
@@ -870,7 +894,7 @@ fn read_frame_from<R: BufRead>(reader: &mut R) -> std::io::Result<Option<Frame>>
     let schema = build_complete_schema(&ec);
 
     // Parse columns according to schema -> atoms block
-    let atoms_block = build_block_from_props(n, &atom_lines, &schema)
+    let atoms_block = build_block_from_props(n, &atom_lines, &schema, plain)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
     let mut frame = Frame::new();
@@ -903,7 +927,7 @@ fn read_frame_from<R: BufRead>(reader: &mut R) -> std::io::Result<Option<Frame>>
 /// One frame of XYZ text through the stream parser — the tests' shorthand.
 #[cfg(test)]
 fn parse_frame_str(s: &str) -> std::result::Result<Frame, String> {
-    read_frame_from(&mut s.as_bytes())
+    read_frame_from(&mut s.as_bytes(), false)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "no frame in the text".to_owned())
 }
@@ -1038,6 +1062,7 @@ fn meta_to_extxyz(value: &MetaValue) -> String {
 pub struct XyzReader<R: BufRead> {
     reader: R,
     index: OnceLock<Vec<FrameOffset>>,
+    plain: bool,
 }
 
 impl XyzReader<Box<dyn crate::io::reader::ReadSeek>> {
@@ -1053,7 +1078,24 @@ impl<R: BufRead + Seek> XyzReader<R> {
         Self {
             reader,
             index: OnceLock::new(),
+            plain: false,
         }
+    }
+
+    /// Select plain XYZ. Preserve the comment under `meta["comment"]` even
+    /// when it contains equals signs. Require a label and exactly three
+    /// finite coordinates per row. The default detects extended XYZ.
+    ///
+    /// ```
+    /// use molrs::io::{reader::FrameReader, xyz::XyzReader};
+    /// let mut reader = XyzReader::open(b"1\nsample=2\nO 1 2 3\n")?;
+    /// reader.set_plain(true);
+    /// let frame = reader.read()?.unwrap();
+    /// assert!(frame.meta.contains_key("comment"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_plain(&mut self, enabled: bool) {
+        self.plain = enabled;
     }
 
     /// Index the file's frames ([`XyzIndexBuilder`], the one XYZ indexer).
@@ -1073,7 +1115,7 @@ impl<R: BufRead + Seek> XyzReader<R> {
     /// Read frame at specific offset
     fn read_at_offset(&mut self, offset: u64) -> std::io::Result<Option<Frame>> {
         self.reader.seek(SeekFrom::Start(offset))?;
-        read_frame_from(&mut self.reader)
+        read_frame_from(&mut self.reader, self.plain)
     }
 }
 
@@ -1084,6 +1126,7 @@ impl<R: BufRead + Seek> Reader for XyzReader<R> {
         Self {
             reader,
             index: OnceLock::new(),
+            plain: false,
         }
     }
 }
@@ -1091,7 +1134,7 @@ impl<R: BufRead + Seek> Reader for XyzReader<R> {
 impl<R: BufRead + Seek> FrameReader for XyzReader<R> {
     fn read(&mut self) -> std::io::Result<Option<Frame>> {
         // Always read the first frame from the current stream position.
-        read_frame_from(&mut self.reader)
+        read_frame_from(&mut self.reader, self.plain)
     }
 }
 
@@ -1106,7 +1149,7 @@ impl<R: BufRead + Seek> TrajectoryReader for XyzReader<R> {
             && self.index.get().is_none()
             && let Ok(start_pos) = self.reader.stream_position()
         {
-            let frame = read_frame_from(&mut self.reader)?;
+            let frame = read_frame_from(&mut self.reader, self.plain)?;
             self.reader.seek(SeekFrom::Start(start_pos))?;
             return Ok(frame);
         }
@@ -1330,6 +1373,29 @@ impl FrameIndexBuilder for XyzIndexBuilder {
 mod tests {
     use super::*;
     use crate::core::Cell;
+
+    #[test]
+    fn plain_xyz_preserves_the_title_and_checks_every_atom() {
+        let text = b"1\nProperties=species:S:1:pos:R:3 Energy=-5\nC 0 1 2\n1\nraw\nH 3 4 5 6\n";
+        let mut reader = XyzReader::open(text).unwrap();
+        reader.set_plain(true);
+        let first = reader.read_frame(0).unwrap().unwrap();
+        assert_eq!(
+            first.meta.get("comment"),
+            Some(&MetaValue::String(
+                "Properties=species:S:1:pos:R:3 Energy=-5".into()
+            ))
+        );
+        assert_eq!(reader.len().unwrap(), 2);
+        assert!(reader.read_frame(1).is_err());
+        reader.set_plain(false);
+        assert!(reader.read_frame(1).is_ok());
+        for text in ["1\n\nC 0 nan 2\n", "1\n\nH 0 0 inf\n", "1\n\nH 1\n", "0\n"] {
+            let mut reader = XyzReader::open(text.as_bytes()).unwrap();
+            reader.set_plain(true);
+            assert!(reader.read().is_err(), "{text:?}");
+        }
+    }
 
     /// The index reads a file by the reader's rules: a line that is no atom
     /// count, or a last frame cut short, is refused rather than skipped.
@@ -1567,7 +1633,7 @@ mod tests {
     fn quoted_metadata_with_spaces_stays_a_string() {
         let data = b"1\ntitle=\"Water box\" Properties=species:S:1:pos:R:3\nH 0 0 0\n";
         let mut cursor = std::io::Cursor::new(&data[..]);
-        let frame = read_frame_from(&mut cursor)
+        let frame = read_frame_from(&mut cursor, false)
             .expect("read XYZ")
             .expect("one frame");
 
@@ -1581,7 +1647,7 @@ mod tests {
     fn connct_comment_builds_zero_based_bonds() {
         let data = b"3\nname=water Connct=\"[0,1,0,2]\"\nO 0 0 0\nH 1 0 0\nH 0 1 0\n";
         let mut cursor = std::io::Cursor::new(&data[..]);
-        let frame = read_frame_from(&mut cursor)
+        let frame = read_frame_from(&mut cursor, false)
             .expect("read XYZ")
             .expect("one frame");
         let bonds = frame.get("bonds").expect("Connct creates bonds block");
@@ -1817,7 +1883,7 @@ mod tests {
 
         let data = b"abc\nComment\nH 0 0 0\n";
         let mut cursor = Cursor::new(&data[..]);
-        let err = read_frame_from(&mut cursor).unwrap_err();
+        let err = read_frame_from(&mut cursor, false).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     }
 

@@ -9,14 +9,19 @@
 
 use std::collections::HashMap;
 
+use crate::array::ArrayArgDyn;
+use crate::op::{matrices_from_array, points_from_array, points_to_py, vector_to_py};
 use molrs::builder::{
-    AssembleError, Assembler, AxisOrienter, GrowthPlacer, Orienter, Placer, SitePlacer,
+    AssembleError, Assembler, AxisOrienter, GrowthPlacer, Orienter, Placer, RigidPacker, SitePlacer,
 };
 use molrs::builder::{
     CarbonTubeBuilder, Coarsener, GrapheneBuilder, JunctionReport, Patch, Perceive, Retype,
     TubeExtent,
 };
+use molrs::builder::{ContactPoses, ContactScan, SurfaceGrid};
 use molrs::core::{Atomistic, CoarseGrain, Graph, MolGraph, NodeId, SimBox};
+use molrs::op::Vec3;
+use numpy::{IntoPyArray, PyArray1, PyArray2};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyMapping;
@@ -26,6 +31,302 @@ use crate::core::graph_views::{Leaf, PyRefs};
 use crate::core::molgraph::{PyAtomistic, PyCoarseGrain, PyJunction, PyMolGraph};
 use crate::core::simbox::PyBox;
 use crate::ff::typifier::PyTypifier;
+
+/// Unit directions shared across all atom-centered shells.
+///
+/// Args:
+///     directions: Finite unit vectors in a float64 array of shape (K, 3).
+///         Their components and ordering are preserved.
+///
+/// Raises:
+///     ValueError: The list is empty or contains a non-unit vector.
+#[pyclass(module = "molpy.builder", name = "SurfaceGrid", frozen)]
+pub struct PySurfaceGrid {
+    inner: SurfaceGrid,
+}
+
+#[pymethods]
+impl PySurfaceGrid {
+    #[new]
+    fn new(directions: ArrayArgDyn<'_, f64>) -> PyResult<Self> {
+        let rays = points_from_array(&directions, "directions")?;
+        let inner = SurfaceGrid::new(&rays).map_err(crate::error::py_value_err)?;
+        Ok(Self { inner })
+    }
+
+    /// Sample one point in each of count equal-area latitude bands.
+    ///
+    /// Args:
+    ///     count: Positive number of directions.
+    ///     phase: Azimuthal rotation in radians about the z axis.
+    ///
+    /// Returns:
+    ///     The grid of Fibonacci sphere directions.
+    ///
+    /// Raises:
+    ///     ValueError: An invalid count or non-finite phase.
+    #[staticmethod]
+    #[pyo3(signature=(count, *, phase=0.0))]
+    fn fibonacci(count: usize, phase: f64) -> PyResult<Self> {
+        let inner = SurfaceGrid::fibonacci(count, phase).map_err(crate::error::py_value_err)?;
+        Ok(Self { inner })
+    }
+
+    /// Unit vectors in sampling order, shape (K, 3).
+    #[getter]
+    fn directions<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
+        points_to_py(py, self.inner.directions())
+    }
+
+    /// Sample the exposed surface at the supplied radii in Å.
+    ///
+    /// Args:
+    ///     centers: Finite atom coordinates (N, 3) in Å.
+    ///     radii: One positive shell radius per atom in Å.
+    ///     margin: Absolute length in Å to subtract from each burial radius.
+    ///
+    /// Returns:
+    ///     Float64 points (M, 3) in atom and direction order, in Å.
+    ///
+    /// Raises:
+    ///     ValueError: Invalid inputs, margin outside [0, min(radii)) or
+    ///         a point that cannot be resolved.
+    #[pyo3(signature=(centers, radii, *, margin=0.0))]
+    fn shell<'py>(
+        &self,
+        py: Python<'py>,
+        centers: ArrayArgDyn<'_, f64>,
+        radii: Vec<f64>,
+        margin: f64,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let x = points_from_array(&centers, "centers")?;
+        let points = py
+            .detach(move || self.inner.shell(&x, &radii, margin))
+            .map_err(crate::error::py_value_err)?;
+        Ok(points_to_py(py, &points))
+    }
+
+    /// Place the grid around each atom and remove buried points.
+    ///
+    /// Args:
+    ///     centers: Finite atom coordinates (N, 3) in Å.
+    ///     radii: Positive radii in Å in atom order.
+    ///     scales: Positive shell multipliers in sampling order.
+    ///     tolerance: Dimensionless tolerance subtracted from the smallest
+    ///         multiplier to obtain the burial threshold.
+    ///     count: Optional positive sample count, evenly spaced in the
+    ///         exposed order. Repeats points when more samples are requested.
+    ///
+    /// Returns:
+    ///     Float64 points (M, 3) in shell, atom, direction order, in Å.
+    ///
+    /// Raises:
+    ///     ValueError: Invalid or incompatible inputs, or unresolved points.
+    #[pyo3(signature=(centers, radii, scales, *, tolerance=0.0, count=None))]
+    fn points<'py>(
+        &self,
+        py: Python<'py>,
+        centers: ArrayArgDyn<'_, f64>,
+        radii: Vec<f64>,
+        scales: Vec<f64>,
+        tolerance: f64,
+        count: Option<usize>,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let x = points_from_array(&centers, "centers")?;
+        let points = py
+            .detach(move || {
+                let points = self.inner.points(&x, &radii, &scales, tolerance)?;
+                match count {
+                    Some(k) => SurfaceGrid::resample(&points, k),
+                    None => Ok(points),
+                }
+            })
+            .map_err(crate::error::py_value_err)?;
+        Ok(points_to_py(py, &points))
+    }
+}
+
+/// Approach a target with a rigidly rotated probe along several directions.
+///
+/// Args:
+///     target: Float64 array of target coordinates (N, 3) in Å.
+///     target_radii: Positive radii in Å, one per target atom.
+///     probe: Float64 array of probe coordinates (M, 3) in Å. The rotation
+///         is about the origin of these coordinates.
+///     probe_radii: Positive radii in Å, one per probe atom.
+///
+/// Raises:
+///     ValueError: Either body is empty, or its coordinates or radii are invalid.
+#[pyclass(module = "molpy.builder", name = "ContactScan", frozen)]
+pub struct PyContactScan {
+    inner: ContactScan,
+}
+
+#[pymethods]
+impl PyContactScan {
+    #[new]
+    fn new(
+        target: ArrayArgDyn<'_, f64>,
+        target_radii: Vec<f64>,
+        probe: ArrayArgDyn<'_, f64>,
+        probe_radii: Vec<f64>,
+    ) -> PyResult<Self> {
+        let inner = ContactScan::new(
+            &points_from_array(&target, "target")?,
+            &target_radii,
+            &points_from_array(&probe, "probe")?,
+            &probe_radii,
+        )
+        .map_err(crate::error::py_value_err)?;
+        Ok(Self { inner })
+    }
+
+    /// Translate an unrotated probe towards the target on a single ray.
+    ///
+    /// Args:
+    ///     direction: Outward direction. Only its orientation is used.
+    ///     scale: Positive multiplier of the sums of atomic radii.
+    ///     offset: Translation at the ray endpoint in Å. Defaults to zero.
+    ///
+    /// Returns:
+    ///     Full translation in Å including the offset, or None for a miss.
+    ///
+    /// Raises:
+    ///     ValueError: Invalid input or numerically unresolved geometry.
+    #[pyo3(signature=(direction, *, scale, offset=None))]
+    fn first_contact<'py>(
+        &self,
+        py: Python<'py>,
+        direction: Vec3,
+        scale: f64,
+        offset: Option<Vec3>,
+    ) -> PyResult<Option<Bound<'py, PyArray1<f64>>>> {
+        let shift = py
+            .detach(move || {
+                self.inner
+                    .first_contact(direction, offset.unwrap_or([0.; 3]), scale)
+            })
+            .map_err(crate::error::py_value_err)?;
+        Ok(shift.map(|v| vector_to_py(py, &v)))
+    }
+
+    /// Stop at the first contact on each ray, starting from infinity.
+    ///
+    /// Args:
+    ///     directions: Float64 array (K, 3) of rays pointing from the
+    ///         origin towards the approaching probe. Lengths are ignored.
+    ///     rotations: Float64 array (K, 3, 3) of proper rotations acting
+    ///         on column vectors, one per direction.
+    ///     scale: Positive multiplier of the sums of atomic radii.
+    ///     site: Zero-based target atom row for reporting distance ratios.
+    ///
+    /// Returns:
+    ///     ContactPoses in input order. All atoms constrain the translation.
+    ///
+    /// Raises:
+    ///     ValueError: A ray misses the target, the site is out of range,
+    ///         or any of the inputs or resulting coordinates is invalid.
+    #[pyo3(signature=(directions, rotations, *, scale, site))]
+    fn approach(
+        &self,
+        py: Python<'_>,
+        directions: ArrayArgDyn<'_, f64>,
+        rotations: ArrayArgDyn<'_, f64>,
+        scale: f64,
+        site: usize,
+    ) -> PyResult<PyContactPoses> {
+        let rays = points_from_array(&directions, "directions")?;
+        let matrices = matrices_from_array(&rotations, "rotations")?;
+        let inner = py
+            .detach(move || self.inner.approach(&rays, &matrices, scale, site))
+            .map_err(crate::error::py_value_err)?;
+        Ok(PyContactPoses { inner })
+    }
+}
+
+/// Translations and closest site distance ratios from a ContactScan.
+#[pyclass(module = "molpy.builder", name = "ContactPoses", frozen)]
+pub struct PyContactPoses {
+    inner: ContactPoses,
+}
+
+#[pymethods]
+impl PyContactPoses {
+    /// One translation in Å per rotation, as a (K, 3) array.
+    #[getter]
+    fn translations<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
+        points_to_py(py, self.inner.translations())
+    }
+
+    /// Minimum distance divided by the sum of radii from the chosen
+    /// target atom to any probe atom, as a (K,) array.
+    #[getter]
+    fn ratios<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner.ratios().to_vec().into_pyarray(py)
+    }
+
+    /// Rank directions by increasing site ratio with stable ties.
+    ///
+    /// Args:
+    ///     atol: Absolute tolerance from each tie group's minimum ratio.
+    ///
+    /// Returns:
+    ///     Zero-based input rows. Tied rows retain their input order.
+    ///
+    /// Raises:
+    ///     ValueError: The tolerance is negative or non-finite.
+    #[pyo3(signature=(*,atol=0.0))]
+    fn order(&self, atol: f64) -> PyResult<Vec<usize>> {
+        self.inner.order(atol).map_err(crate::error::py_value_err)
+    }
+}
+
+/// Pack whole molecules into an orthorhombic periodic box by rigid motions.
+///
+/// Args:
+///     min_distance: Minimum distance between atoms of different molecules
+///         and periodic images in Å.
+///     seed: Seed of the initial placement and rotations.
+///     max_steps: Maximum number of relaxation steps.
+///
+/// Raises:
+///     ValueError: The distance is nonpositive or not finite, or the budget is zero.
+#[pyclass(module = "molpy.builder", name = "RigidPacker", frozen)]
+pub struct PyRigidPacker {
+    inner: RigidPacker,
+}
+
+#[pymethods]
+impl PyRigidPacker {
+    #[new]
+    #[pyo3(signature=(min_distance, *, seed=0, max_steps=2000))]
+    fn new(min_distance: f64, seed: u64, max_steps: usize) -> PyResult<Self> {
+        let inner =
+            RigidPacker::new(min_distance, seed, max_steps).map_err(crate::error::py_value_err)?;
+        Ok(Self { inner })
+    }
+
+    /// Place each distinct ``mol_id`` group as one rigid body.
+    ///
+    /// Args:
+    ///     frame: Whole molecules with unwrapped coordinates, an unsigned
+    ///         ``atoms.mol_id`` column and a fully periodic orthorhombic box.
+    ///
+    /// Returns:
+    ///     Float64 coordinates (N, 3) in Å in input row order. Centroids are
+    ///     inside the primary cell. Molecules crossing a face remain whole.
+    ///     The input frame is unchanged.
+    ///
+    /// Raises:
+    ///     ValueError: Invalid input, a bond between groups or unresolved contacts.
+    fn pack<'py>(&self, py: Python<'py>, frame: &PyFrame) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let source = frame.clone_core_frame()?;
+        let xyz = py
+            .detach(move || self.inner.pack(&source))
+            .map_err(crate::error::py_value_err)?;
+        Ok(xyz.into_pyarray(py))
+    }
+}
 
 /// Exact single-wall carbon nanotube builder.
 #[pyclass(module = "molpy.builder", name = "CarbonTubeBuilder", subclass)]
@@ -997,6 +1298,10 @@ fn py_update_junctions(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PySurfaceGrid>()?;
+    m.add_class::<PyContactScan>()?;
+    m.add_class::<PyContactPoses>()?;
+    m.add_class::<PyRigidPacker>()?;
     m.add_class::<PyCarbonTubeBuilder>()?;
     m.add_class::<PyGrapheneBuilder>()?;
     m.add_class::<PySitePlacer>()?;

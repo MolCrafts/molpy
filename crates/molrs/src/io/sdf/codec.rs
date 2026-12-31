@@ -1,4 +1,4 @@
-//! The SDF / MDL molfile codec (V2000 CTAB).
+//! The SDF / MDL molfile codec (V2000 and molecular V3000 CTAB).
 
 use crate::io::reader::{FrameReader, ReadSeek, Reader, TrajectoryReader};
 use crate::io::{Source, invalid_data};
@@ -6,7 +6,10 @@ use molrs::core::Block;
 use molrs::core::Frame;
 use molrs::op::{F, Idx};
 use ndarray::{Array1, IxDyn};
+use std::collections::HashSet;
 use std::io::{BufRead, Seek};
+
+mod v3000;
 
 fn to_array_float(vec: Vec<F>, len: usize) -> std::io::Result<ndarray::ArrayD<F>> {
     Ok(Array1::from_vec(vec)
@@ -28,7 +31,7 @@ fn substr(s: &str, start: usize, end: usize) -> &str {
     if start >= len {
         return "";
     }
-    &s[start..end.min(len)]
+    s.get(start..end.min(len)).unwrap_or_default()
 }
 
 /// Parsed V2000 counts line.
@@ -42,9 +45,8 @@ fn parse_counts_line(line: &str) -> std::io::Result<Counts> {
     if line.len() < 6 {
         return Err(invalid_data("counts line too short"));
     }
-    let version = substr(line, 33, 39).trim();
-    if version.eq_ignore_ascii_case("V3000") {
-        return Err(invalid_data("V3000 SDF not supported"));
+    if line.contains("V3") || !line.is_ascii() {
+        return Err(invalid_data("invalid V2000 counts line"));
     }
     let atoms = substr(line, 0, 3)
         .trim()
@@ -63,10 +65,115 @@ struct SdfAtom {
     x: F,
     y: F,
     z: F,
+    properties: AtomProperties,
+}
+
+/// Properties use MDL CTfile units. A zero map, isotope or radical code
+/// denotes an unstated property, not an atom or mass numbered zero.
+#[derive(Debug, Clone, Default)]
+struct AtomProperties {
+    charge: i64,
+    isotope: Idx,
+    map: Idx,
+    radical: Idx,
+    parity: Idx,
+    valence: Idx,
+}
+
+fn field(line: &str, start: usize, end: usize) -> std::io::Result<i32> {
+    let raw = substr(line, start, end).trim();
+    if raw.is_empty() {
+        return Ok(0);
+    }
+    raw.parse().map_err(invalid_data)
+}
+
+fn unsigned(v: i32, max: i32, what: &str) -> std::io::Result<Idx> {
+    if !(0..=max).contains(&v) {
+        return Err(invalid_data(format!("invalid SDF {what}: {v}")));
+    }
+    Ok(v as Idx)
+}
+
+// V2000 encodes an offset from the mass number of the principal
+// isotope. The usual rounded standard weight is not that mass number
+// (notably for B, Br, Cu, Zn and Se).
+fn isotope(symbol: &str, difference: i32) -> std::io::Result<Idx> {
+    if difference == 0 {
+        return Ok(0);
+    }
+    if !(-3..=4).contains(&difference) {
+        return Err(invalid_data("SDF mass difference outside -3..4"));
+    }
+    let mass = match symbol {
+        "H" => 1,
+        "He" => 4,
+        "Li" => 7,
+        "Be" => 9,
+        "B" => 11,
+        "C" => 12,
+        "N" => 14,
+        "O" => 16,
+        "F" => 19,
+        "Ne" => 20,
+        "Na" => 23,
+        "Mg" => 24,
+        "Al" => 27,
+        "Si" => 28,
+        "P" => 31,
+        "S" => 32,
+        "Cl" => 35,
+        "Ar" => 40,
+        "K" => 39,
+        "Ca" => 40,
+        "Sc" => 45,
+        "Ti" => 48,
+        "V" => 51,
+        "Cr" => 52,
+        "Mn" => 55,
+        "Fe" => 56,
+        "Co" => 59,
+        "Ni" => 58,
+        "Cu" => 63,
+        "Zn" => 64,
+        "Ga" => 69,
+        "Ge" => 74,
+        "As" => 75,
+        "Se" => 80,
+        "Br" => 79,
+        "Kr" => 84,
+        "Rb" => 85,
+        "Sr" => 88,
+        "Y" => 89,
+        "Zr" => 90,
+        "Nb" => 93,
+        "Mo" => 98,
+        "Ru" => 102,
+        "Rh" => 103,
+        "Pd" => 106,
+        "Ag" => 107,
+        "Cd" => 114,
+        "In" => 115,
+        "Sn" => 120,
+        "Sb" => 121,
+        "Te" => 130,
+        "I" => 127,
+        "Xe" => 132,
+        _ => {
+            return Err(invalid_data(format!(
+                "unknown mass difference reference for {symbol}, use M  ISO"
+            )));
+        }
+    };
+    let value = mass + difference;
+    if value <= 0 {
+        return Err(invalid_data("nonpositive isotope mass number"));
+    }
+    Ok(value as Idx)
 }
 
 fn parse_atom_line(line: &str) -> std::io::Result<SdfAtom> {
-    if line.len() < 34 {
+    if line.len() < 34 || !line.is_ascii() {
         return Err(invalid_data("atom line too short"));
     }
     let x = substr(line, 0, 10)
@@ -89,7 +196,22 @@ fn parse_atom_line(line: &str) -> std::io::Result<SdfAtom> {
             "atom line has a blank atom symbol (columns 32-34): {line:?}"
         )));
     }
-    Ok(SdfAtom { element, x, y, z })
+    let code = unsigned(field(line, 36, 39)?, 7, "atom charge code")?;
+    let properties = AtomProperties {
+        charge: if code == 0 { 0 } else { 4 - code as i64 },
+        radical: if code == 4 { 2 } else { 0 },
+        map: unsigned(field(line, 60, 63)?, 999, "atom map")?,
+        isotope: isotope(&element, field(line, 34, 36)?)?,
+        parity: unsigned(field(line, 39, 42)?, 3, "atom parity")?,
+        valence: unsigned(field(line, 48, 51)?, 15, "atom valence")?,
+    };
+    Ok(SdfAtom {
+        element,
+        x,
+        y,
+        z,
+        properties,
+    })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -97,6 +219,7 @@ struct SdfBond {
     i: Idx, // 1-based in source
     j: Idx,
     order: Idx,
+    stereo: Idx,
 }
 
 fn parse_bond_line(line: &str) -> std::io::Result<SdfBond> {
@@ -115,10 +238,81 @@ fn parse_bond_line(line: &str) -> std::io::Result<SdfBond> {
         .trim()
         .parse::<Idx>()
         .map_err(invalid_data)?;
-    Ok(SdfBond { i, j, order })
+    let stereo = unsigned(field(line, 9, 12)?, 6, "bond stereo")?;
+    if !matches!(stereo, 0 | 1 | 3 | 4 | 6) {
+        return Err(invalid_data("invalid V2000 bond stereo code"));
+    }
+    Ok(SdfBond {
+        i,
+        j,
+        order,
+        stereo,
+    })
 }
 
-fn build_frame(atoms: &[SdfAtom], bonds: &[SdfBond]) -> std::io::Result<Frame> {
+// V2000 M CHG/RAD supersede the atom-block charge code together. M ISO
+// similarly replaces all mass differences. Lists can span several lines.
+#[derive(Default)]
+struct PropertyLists {
+    charges: bool,
+    isotopes: bool,
+}
+
+impl PropertyLists {
+    fn read(&mut self, line: &str, atoms: &mut [SdfAtom]) -> std::io::Result<()> {
+        let mut words = line.split_ascii_whitespace();
+        if words.next() != Some("M") {
+            return Ok(());
+        }
+        let Some(kind @ ("CHG" | "RAD" | "ISO")) = words.next() else {
+            return Ok(());
+        };
+        if kind == "ISO" && !self.isotopes {
+            for a in atoms.iter_mut() {
+                a.properties.isotope = 0;
+            }
+            self.isotopes = true;
+        } else if kind != "ISO" && !self.charges {
+            for a in atoms.iter_mut() {
+                a.properties.charge = 0;
+                a.properties.radical = 0;
+            }
+            self.charges = true;
+        }
+        let mut read = || -> std::io::Result<i32> {
+            words
+                .next()
+                .ok_or_else(|| invalid_data("short SDF property list"))?
+                .parse()
+                .map_err(invalid_data)
+        };
+        let count = read()?;
+        if !(1..=8).contains(&count) {
+            return Err(invalid_data("invalid SDF property count"));
+        }
+        for _ in 0..count {
+            let index = read()?;
+            let atom = usize::try_from(index)
+                .ok()
+                .and_then(|i| i.checked_sub(1))
+                .and_then(|i| atoms.get_mut(i))
+                .ok_or_else(|| invalid_data("SDF property references out-of-range atom"))?;
+            let value = read()?;
+            match kind {
+                "CHG" if (-15..=15).contains(&value) => atom.properties.charge = i64::from(value),
+                "ISO" if value > 0 => atom.properties.isotope = unsigned(value, 999, "isotope")?,
+                "RAD" if (1..=3).contains(&value) => atom.properties.radical = value as Idx,
+                _ => return Err(invalid_data(format!("invalid M  {kind} value {value}"))),
+            }
+        }
+        if words.next().is_some() {
+            return Err(invalid_data("extra values in SDF property list"));
+        }
+        Ok(())
+    }
+}
+
+fn build_frame(atoms: &[SdfAtom], bonds: &[SdfBond], program: &str) -> std::io::Result<Frame> {
     let n = atoms.len();
     let mut x_vec = Vec::with_capacity(n);
     let mut y_vec = Vec::with_capacity(n);
@@ -127,6 +321,9 @@ fn build_frame(atoms: &[SdfAtom], bonds: &[SdfBond]) -> std::io::Result<Frame> {
     let mut elements = Vec::with_capacity(n);
 
     for (i, a) in atoms.iter().enumerate() {
+        if !a.x.is_finite() || !a.y.is_finite() || !a.z.is_finite() {
+            return Err(invalid_data("non-finite SDF coordinate"));
+        }
         x_vec.push(a.x);
         y_vec.push(a.y);
         z_vec.push(a.z);
@@ -155,7 +352,53 @@ fn build_frame(atoms: &[SdfAtom], bonds: &[SdfBond]) -> std::io::Result<Frame> {
         .insert("element", elements_arr, None)
         .map_err(invalid_data)?;
 
+    let charges = Array1::from_iter(atoms.iter().map(|a| a.properties.charge)).into_dyn();
+    atoms_block
+        .insert("formal_charge", charges, None)
+        .map_err(invalid_data)?;
+    for (name, column) in [
+        (
+            "atom_map",
+            atoms.iter().map(|a| a.properties.map).collect::<Vec<_>>(),
+        ),
+        (
+            "isotope",
+            atoms.iter().map(|a| a.properties.isotope).collect(),
+        ),
+        (
+            "sdf_radical",
+            atoms.iter().map(|a| a.properties.radical).collect(),
+        ),
+        (
+            "sdf_parity",
+            atoms.iter().map(|a| a.properties.parity).collect(),
+        ),
+        (
+            "sdf_valence",
+            atoms.iter().map(|a| a.properties.valence).collect(),
+        ),
+    ] {
+        if column.iter().any(|&val| val != 0) {
+            if matches!(name, "atom_map" | "isotope") {
+                atoms_block
+                    .insert(name, to_array_uint(column, n)?, None)
+                    .map_err(invalid_data)?;
+            } else {
+                // Unregistered integer fields have the graph's own integer width.
+                let codes = Array1::from_iter(column.into_iter().map(|n| n as i32)).into_dyn();
+                atoms_block
+                    .insert(name, codes, None)
+                    .map_err(invalid_data)?;
+            }
+        }
+    }
     let mut frame = Frame::new();
+    let dimension = if substr(program, 20, 22) == "3D" || atoms.iter().any(|a| a.z != 0.0) {
+        "3D"
+    } else {
+        "2D"
+    };
+    frame.meta.insert("sdf_dimension", dimension);
     frame.insert("atoms", atoms_block);
 
     if !bonds.is_empty() {
@@ -163,7 +406,17 @@ fn build_frame(atoms: &[SdfAtom], bonds: &[SdfBond]) -> std::io::Result<Frame> {
         let mut i_vec: Vec<Idx> = Vec::with_capacity(bn);
         let mut j_vec: Vec<Idx> = Vec::with_capacity(bn);
         let mut order_vec: Vec<Idx> = Vec::with_capacity(bn);
+        let mut seen = HashSet::new();
         for b in bonds {
+            if b.i == b.j || !seen.insert((b.i.min(b.j), b.i.max(b.j))) {
+                return Err(invalid_data("SDF self-bond or duplicate bond"));
+            }
+            if !(1..=4).contains(&b.order) {
+                return Err(invalid_data(format!(
+                    "unsupported SDF bond type {}",
+                    b.order
+                )));
+            }
             if b.i == 0 || b.j == 0 || (b.i as usize) > n || (b.j as usize) > n {
                 return Err(invalid_data(format!(
                     "bond references out-of-range atom: {}-{}",
@@ -185,14 +438,20 @@ fn build_frame(atoms: &[SdfAtom], bonds: &[SdfBond]) -> std::io::Result<Frame> {
         // §14: an MDL bond block states integer orders (4 = aromatic in the
         // SDF query alphabet), so it maps onto both facts. An aromatic entry
         // carries no Kekulé phase — that is left `Unknown` for standardization.
-        let types: Vec<Idx> = order_vec
-            .iter()
-            .map(|&v| if v == 4 { 4 } else { v.min(3) })
-            .collect();
         let numbers: Vec<Idx> = order_vec
             .iter()
-            .map(|&v| if v == 4 { 0 } else { v.min(4) })
+            .map(|&v| if v == 4 { 0 } else { v })
             .collect();
+        let types = order_vec;
+        if bonds.iter().any(|b| b.stereo != 0) {
+            bonds_block
+                .insert(
+                    "sdf_stereo",
+                    Array1::from_iter(bonds.iter().map(|b| b.stereo as i32)).into_dyn(),
+                    None,
+                )
+                .map_err(invalid_data)?;
+        }
         bonds_block
             .insert("bond_type", to_array_uint(types, bn)?, None)
             .map_err(invalid_data)?;
@@ -205,21 +464,24 @@ fn build_frame(atoms: &[SdfAtom], bonds: &[SdfBond]) -> std::io::Result<Frame> {
     Ok(frame)
 }
 
-/// V2000 SDF / MDL molfile reader.
+/// V2000 and molecular V3000 SDF / MDL molfile reader.
 ///
 /// Multi-record SDF files are supported; `read_frame` returns one record
 /// per call and advances past the `$$$$` terminator.
 ///
 /// Parses the connection table (CTAB) inside MDL `.mol` files and the record
-/// blocks of `.sdf` files. V2000 only — V3000 records are rejected.
+/// blocks of SDF files. V3000 accepts molecular atom and bond blocks.
+/// Unsupported query bond orders, invalid references and malformed charge,
+/// isotope and radical lists are errors. The dimension is available as
+/// metadata "sdf_dimension" ("2D" or "3D").
 ///
-/// Each record is a [`Frame`] with:
-/// - `"atoms"` block: `element` (string, the raw atom symbol; no
-///   `atomic_number` is synthesized — call `Element::fill_atomic_numbers`),
-///   `id` (u32, 1-based),
-///   `x`, `y`, `z` (F, angstrom)
-/// - `"bonds"` block (if any): `atomi`, `atomj` (u32, 0-based indices
-///   into the atoms block), `order` (u32)
+/// Atoms have their raw element symbol, one-based id, coordinates (Å)
+/// and formal charge. Atom map, isotope, sdf_radical (1 singlet, 2 doublet,
+/// 3 triplet), sdf_parity and sdf_valence are present when stated. Zero
+/// denotes an absent value. Bonds have zero-based endpoints, bond_type,
+/// bond_number and optional sdf_stereo (V2000 codes). The latter two
+/// stereo fields describe CTAB conventions, not a CIP assignment.
+/// Call Element::fill_atomic_numbers before building an Atomistic.
 ///
 /// Over a seekable stream it is also a [`TrajectoryReader`]: records by
 /// index, located by [`SdfIndexBuilder`] on first use.
@@ -251,34 +513,40 @@ impl<R: BufRead> SdfReader<R> {
         if self.reader.read_line(&mut counts_line)? == 0 {
             return Err(invalid_data("missing counts line"));
         }
-        let counts = parse_counts_line(&counts_line)?;
-        if counts.atoms == 0 {
-            return Err(invalid_data("SDF record has zero atoms"));
-        }
-
-        // Atom block.
-        let mut atoms = Vec::with_capacity(counts.atoms);
-        for _ in 0..counts.atoms {
-            let mut line = String::new();
-            if self.reader.read_line(&mut line)? == 0 {
-                return Err(invalid_data("unexpected EOF in atom block"));
+        let is_v3000 = counts_line.trim_end().ends_with("V3000");
+        let (mut atoms, bonds) = if is_v3000 {
+            v3000::read(&mut self.reader)?
+        } else {
+            let counts = parse_counts_line(&counts_line)?;
+            if counts.atoms == 0 {
+                return Err(invalid_data("SDF record has zero atoms"));
             }
-            atoms.push(parse_atom_line(&line)?);
-        }
 
-        // Bond block.
-        let mut bonds = Vec::with_capacity(counts.bonds);
-        for _ in 0..counts.bonds {
-            let mut line = String::new();
-            if self.reader.read_line(&mut line)? == 0 {
-                return Err(invalid_data("unexpected EOF in bond block"));
+            // Atom block.
+            let mut atoms = Vec::with_capacity(counts.atoms);
+            for _ in 0..counts.atoms {
+                let mut line = String::new();
+                if self.reader.read_line(&mut line)? == 0 {
+                    return Err(invalid_data("unexpected EOF in atom block"));
+                }
+                atoms.push(parse_atom_line(&line)?);
             }
-            bonds.push(parse_bond_line(&line)?);
-        }
 
-        // Drain remaining lines of this record (properties, data items)
-        // until `M  END` or `$$$$` (record terminator in multi-record SDF).
+            // Bond block.
+            let mut bonds = Vec::with_capacity(counts.bonds);
+            for _ in 0..counts.bonds {
+                let mut line = String::new();
+                if self.reader.read_line(&mut line)? == 0 {
+                    return Err(invalid_data("unexpected EOF in bond block"));
+                }
+                bonds.push(parse_bond_line(&line)?);
+            }
+
+            (atoms, bonds)
+        };
         let mut line = String::new();
+        let mut properties = PropertyLists::default();
+        let mut in_ctab = true;
         loop {
             line.clear();
             if self.reader.read_line(&mut line)? == 0 {
@@ -288,9 +556,17 @@ impl<R: BufRead> SdfReader<R> {
             if trimmed == "$$$$" {
                 break;
             }
+            if trimmed == "M  END" {
+                in_ctab = false;
+            } else if in_ctab && !is_v3000 {
+                properties.read(trimmed, &mut atoms)?;
+            }
         }
-
-        let frame = build_frame(&atoms, &bonds)?;
+        if in_ctab {
+            return Err(invalid_data("missing M  END in SDF"));
+        }
+        let mut frame = build_frame(&atoms, &bonds, &header[1])?;
+        frame.meta.insert("title", header[0].trim_end().to_string());
         // Every door reads through here, so every door checks here.
         crate::io::reader::check_read_frame(&frame)?;
         Ok(Some(frame))
@@ -504,7 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_v3000() {
+    fn rejects_v3000_without_ctab() {
         let bad = "name\n\n\n  0  0  0  0  0  0  0  0  0  0999 V3000\n";
         let mut reader = SdfReader::new(Cursor::new(bad.as_bytes()));
         assert!(reader.read().is_err());

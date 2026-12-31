@@ -346,59 +346,40 @@ fn torsion_lookup(
     k: u8,
     l: u8,
 ) -> Option<(bool, TorParams)> {
-    let mut iter: i32 = 0;
-    let mut max_iter = 5i32;
-    let mut can_tor = tor_type.0;
-    let mut secondary = false;
-    // Mirrors the RDKit `while` guard: keep iterating while we have not yet
-    // found a hit (we return on the first), with the special last-resort
-    // restart when torType is (5, secondary).
-    loop {
-        let cont = (iter < max_iter) || (iter == 4 && tor_type.0 == 5 && tor_type.1 != 0);
-        if !cont {
-            break;
-        }
-        if max_iter == 5 && iter == 4 {
-            max_iter = 4;
-            iter = 0;
-            can_tor = tor_type.1;
-            secondary = true;
-        }
-        let (mut i_wild, mut l_wild) = (iter as usize, iter as usize);
-        if iter == 1 {
-            i_wild = 1;
-            l_wild = 3;
-        } else if iter == 2 {
-            i_wild = 3;
-            l_wild = 1;
-        }
-        let mut ci = eq_level(i, i_wild);
-        let mut cj = j;
-        let mut ck = k;
-        let mut cl = eq_level(l, l_wild);
-        if cj > ck {
-            std::mem::swap(&mut cj, &mut ck);
-            std::mem::swap(&mut ci, &mut cl);
-        } else if cj == ck && ci > cl {
-            std::mem::swap(&mut ci, &mut cl);
-        }
-        let hit = match variant {
-            MmffVariant::Mmff94s => {
-                mmff_tor_s(can_tor, ci, cj, ck, cl).or_else(|| mmff_tor(can_tor, ci, cj, ck, cl))
+    // In a conjugated five-ring, a double-wildcard ring default does
+    // not override the underlying bond class. Exact and single-wildcard
+    // ring rows still take precedence. Search each class at most once.
+    for (secondary, can_tor) in [(false, tor_type.0), (true, tor_type.1)] {
+        for (i_wild, l_wild) in [(0, 0), (1, 3), (3, 1), (3, 3)] {
+            if !secondary && tor_type.0 == 5 && tor_type.1 != 0 && (i_wild, l_wild) == (3, 3) {
+                break;
             }
-            MmffVariant::Mmff94 => mmff_tor(can_tor, ci, cj, ck, cl),
-        };
-        if let Some(t) = hit {
-            return Some((
-                secondary,
-                TorParams {
-                    v1: t.v1,
-                    v2: t.v2,
-                    v3: t.v3,
-                },
-            ));
+            let mut ci = eq_level(i, i_wild);
+            let mut cj = j;
+            let mut ck = k;
+            let mut cl = eq_level(l, l_wild);
+            if cj > ck {
+                std::mem::swap(&mut cj, &mut ck);
+                std::mem::swap(&mut ci, &mut cl);
+            } else if cj == ck && ci > cl {
+                std::mem::swap(&mut ci, &mut cl);
+            }
+            let hit = match variant {
+                MmffVariant::Mmff94s => mmff_tor_s(can_tor, ci, cj, ck, cl)
+                    .or_else(|| mmff_tor(can_tor, ci, cj, ck, cl)),
+                MmffVariant::Mmff94 => mmff_tor(can_tor, ci, cj, ck, cl),
+            };
+            if let Some(t) = hit {
+                return Some((
+                    secondary,
+                    TorParams {
+                        v1: t.v1,
+                        v2: t.v2,
+                        v3: t.v3,
+                    },
+                ));
+            }
         }
-        iter += 1;
     }
     None
 }
@@ -428,12 +409,16 @@ fn bond_empirical(topo: &MmffTopology, i: usize, j: usize) -> Option<BondParams>
     let c = if an1 == 1 || an2 == 1 { 0.050 } else { 0.085 };
     let n = 1.4;
     let r0 = cr1.r0 + cr2.r0 - c * (cr1.chi - cr2.chi).abs().powf(n);
-    let kb = if let Some(bndk) = mmff_bndk(an1, an2) {
+    // Both fallback tables store an unordered pair once, smaller key first.
+    // Stretch-bend queries the same bond in both directions. Sorting the
+    // MMFF atom types at the explicit lookup does not sort atomic numbers.
+    let kb = if let Some(bndk) = mmff_bndk(an1.min(an2), an1.max(an2)) {
         let coeff = bndk.r0 / r0;
         let coeff2 = coeff * coeff;
         bndk.kb * coeff2 * coeff2 * coeff2
     } else {
-        let hl = mmff_herschbach_laurie(periodic_row_hl(an1), periodic_row_hl(an2))?;
+        let (p, q) = (periodic_row_hl(an1), periodic_row_hl(an2));
+        let hl = mmff_herschbach_laurie(p.min(q), p.max(q))?;
         10f64.powf(-(r0 - hl.a_ij) / hl.d_ij)
     };
     Some(BondParams { r0, kb })
@@ -659,15 +644,14 @@ pub(crate) fn out_of_plane_params(
 /// Which rule produced a torsion's `(v1, v2, v3)`, carrying every input that
 /// rule reads beyond the principal torsion type and the four atom types.
 ///
-/// Whether the principal pass hits is itself fixed by `(principal, i, j, k, l)`
-/// and the variant, so a label that names the source together with those five
-/// names exactly one parameter set.
+/// Each source together with the principal type and the four atom types
+/// names exactly one parameter set within an MMFF variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TorSource {
     /// A table row under the principal torsion type.
     Principal,
-    /// No row under the principal type; a row found on the restart under this
-    /// secondary torsion type.
+    /// A secondary type supplied the row after exhausting the applicable
+    /// principal levels, or displacing a generic five-ring default.
     Secondary(u8),
     /// No row under either type: the MMFF.V empirical rules, which read the j–k
     /// bond class (the atom types of `j` and `k` fix the rest — element,
@@ -881,4 +865,37 @@ fn torsion_empirical(
         }
     }
     Some(tor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conjugated_five_ring_torsions_prefer_secondary_over_double_wildcard() {
+        for variant in [MmffVariant::Mmff94, MmffVariant::Mmff94s] {
+            for (tt, types, secondary, coeff) in [
+                ((5, 2), [2, 3, 1, 6], true, [0.0, 0.5, 0.35]),
+                ((5, 1), [6, 2, 2, 1], true, [0.0, 1.8, 0.0]),
+                ((5, 2), [2, 3, 6, 1], true, [0.0, 5.5, 0.0]),
+                ((5, 2), [6, 1, 3, 3], true, [0.0, 0.5, 0.35]),
+                // Retain the ordinary ring default and more specific ring hits.
+                ((5, 0), [6, 2, 2, 1], false, [0.0, 12.0, 0.0]),
+                ((5, 2), [1, 1, 2, 2], false, [0.0, 0.0, -0.65]),
+            ] {
+                let [i, j, k, l] = types;
+                for [a, b, c, d] in [types, [l, k, j, i]] {
+                    let (via_secondary, t) = torsion_lookup(variant, tt, a, b, c, d).unwrap();
+                    assert_eq!([t.v1, t.v2, t.v3], coeff, "{tt:?} {types:?}");
+                    assert_eq!(via_secondary, secondary);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_secondary_torsion_yields_an_empirical_lookup() {
+        // A complete miss exhausts the four equivalence levels exactly once per class.
+        assert!(torsion_lookup(MmffVariant::Mmff94, (5, 2), 1, 99, 99, 1).is_none());
+    }
 }

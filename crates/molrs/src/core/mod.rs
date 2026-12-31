@@ -84,6 +84,8 @@ pub(crate) mod typed_json;
 
 // The molecular graph.
 mod adjacency;
+mod atom_map;
+mod atom_partition;
 mod atomistic;
 pub(crate) mod bond_order;
 mod coarsegrain;
@@ -101,6 +103,8 @@ mod topology;
 
 // Space.
 pub(crate) mod bvh;
+mod covalent;
+mod internal_coordinates;
 mod mesh;
 pub(crate) mod neighbors;
 mod periodic;
@@ -140,21 +144,28 @@ pub use trajectory::{ObservableKind, ObservableRecord, ObservableValues, Traject
 pub use type_labels::{BlockTypeLabels, TypeLabels, TypeName};
 
 pub use adjacency::{AdjacencyKind, Adjacent, BondsOnly, NeighborKinds, Wide};
+pub use atom_map::AtomMap;
+pub use atom_partition::AtomPartition;
 pub use atomistic::{Atomistic, ExtractedAtomistic};
 pub use bond_order::{BondNumber, BondOrder};
 pub use coarsegrain::{CoarseGrain, ExtractedCoarseGrain};
+pub use covalent::{CovalentIssue, CovalentLimits, CovalentViolation};
 pub use element::Element;
 pub use entity_table::{EntityCell, EntityColumn, EntityDtype, EntityTable, Validity};
 pub use extract::{ExtractedBall, InducedSubgraph};
 pub use graph::Graph;
 pub(crate) use graph::GraphAccess;
-pub(crate) use link::{BatchConflict, BatchPair, LinkRequest, PortPlan, batch_conflicts};
+#[cfg(any(feature = "builder", feature = "smiles"))]
+pub(crate) use link::LinkRequest;
+#[cfg(feature = "builder")]
+pub(crate) use link::{BatchConflict, BatchPair, PortPlan, batch_conflicts};
 pub use link::{Junction, LinkError, LinkManyError};
 pub use molgraph::{KindId, MolGraph, NodeId, PropValue, Props, Relation, RelationId};
 pub use molgraph_geometry::CenterError;
 pub use port::{Port, PortKind};
 pub use topology::{Topology, TopologyError};
 
+pub(crate) use internal_coordinates::position_frames;
 pub use mesh::{DEGENERATE_AREA2, TriMesh};
 pub use neighbors::{
     AabbQuery, BruteForce, CellGrid, CutoffError, LinkCell, NeighborColumns, NeighborList,

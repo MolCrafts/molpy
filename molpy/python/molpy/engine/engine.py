@@ -6,14 +6,19 @@ chemistry programs (LAMMPS, CP2K, OpenMM, …).  Each concrete engine handles
 command construction, file management, and subprocess execution for its
 specific program.
 
-The two supported usage modes are:
+The LAMMPS, GROMACS and OpenMM engines are used in three ways:
 
-1. **Generate-only** — write input files to disk without executing anything
-   (LAMMPS, GROMACS and OpenMM; ``paths["input"]`` is the runnable input)::
+1. **Generate** — write the inputs of a :class:`molpy.simulation.Simulation`
+   without running anything (``paths["input"]`` is the runnable input)::
 
-       paths = engine.generate_inputs(frame, ff, "./output")
+       paths = engine.generate_inputs(frame, ff, simulation, "./output")
 
-2. **Execute** — write the scripts *and* run the engine subprocess::
+2. **Simulate** — write the inputs, run every stage and read the final
+   structure back::
+
+       final = engine.simulate(frame, ff, simulation, workdir="./calc")
+
+3. **Execute** — run scripts written by hand::
 
        result = engine.run(script, workdir="./calc")
 
@@ -40,11 +45,16 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
+import numpy as np
+
 from molpy.engine.script import Script
+from molpy.tool.process import ToolError, tail_of
 from molpy.tool.tool import Tool
 
 if TYPE_CHECKING:
     from molcfg import Config
+
+    from molpy.core import Frame
 
 
 class Engine(Tool, ABC):
@@ -200,9 +210,7 @@ class Engine(Tool, ABC):
             ValueError: If *scripts* is an empty list.
         """
         normalised = _as_scripts(scripts)
-        run_dir = Path(workdir) if workdir is not None else self.workdir
-        if run_dir is None:
-            run_dir = Path(tempfile.mkdtemp())
+        run_dir = self._run_directory(workdir)
         run_dir.mkdir(parents=True, exist_ok=True)
 
         written = [
@@ -217,6 +225,62 @@ class Engine(Tool, ABC):
             for script in normalised
         ]
         return run_dir, written[0]
+
+    def _run_directory(self, workdir: str | Path | None) -> Path:
+        """*workdir*, else :attr:`workdir`, else a new temporary directory."""
+        run_dir = Path(workdir) if workdir is not None else self.workdir
+        return run_dir if run_dir is not None else Path(tempfile.mkdtemp())
+
+    def _written(self, path: Path, *, log: Path | None = None) -> Path:
+        """*path*, which the finished run must have written.
+
+        Raises:
+            ToolError: If the run exited cleanly but left *path* unwritten;
+                the error carries the tail of *log*.
+        """
+        if not path.is_file():
+            self.logger.error("output missing", output=str(path))
+            raise ToolError(
+                self.key,
+                f"finished but did not write {path.name}"
+                + (f" (log: {log})" if log is not None else ""),
+                returncode=0,
+                tail=tail_of(log),
+            )
+        return path
+
+    def _with_final_state(self, frame: Frame, final: Frame, *, by_id: bool) -> Frame:
+        """A copy of *frame* in the state *final*, the run's last structure.
+
+        The coordinates are *final*'s, matched by atom ``id`` when *by_id*
+        and *frame* carries ids (LAMMPS renumbers nothing it read), else by
+        row. A periodic *frame* takes *final*'s box, which a barostat
+        changed; a frame without a box stays without one. Every other column
+        and block is *frame*'s; neither input is changed.
+
+        Raises:
+            ToolError: If *final* holds a different number of atoms.
+        """
+        final_atoms = final["atoms"]
+        new = frame.copy()
+        atoms = new["atoms"]
+        if final_atoms.n_rows != atoms.n_rows:
+            raise ToolError(
+                self.key,
+                f"the final structure holds {final_atoms.n_rows} atoms, the "
+                f"simulated frame {atoms.n_rows}",
+            )
+        if by_id and "id" in atoms:
+            row_of = {int(i): k for k, i in enumerate(final_atoms["id"])}
+            rows = np.array([row_of[int(i)] for i in atoms["id"]], dtype=np.intp)
+        elif by_id:
+            rows = np.argsort(final_atoms["id"], kind="stable")
+        else:
+            rows = np.arange(atoms.n_rows)
+        atoms["x", "y", "z"] = final_atoms["x", "y", "z"][rows]
+        if frame.box is not None:
+            new.box = final.box
+        return new
 
 
 def _as_scripts(scripts: Script | Path | Sequence[Script | Path]) -> list[Script]:

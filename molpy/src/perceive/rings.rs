@@ -3,6 +3,7 @@
 
 use molrs::core::NodeId;
 use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyTuple};
 
 use crate::core::graph_views::{Leaf, PyNodeRef};
 use crate::core::molgraph::PyAtomistic;
@@ -54,6 +55,61 @@ impl PyRingSet {
 
 #[pymethods]
 impl PyRingSet {
+    /// Distinct ring sizes at each atom in the molecule's row order.
+    ///
+    /// Returns:
+    ///     Sorted sizes for each atom. Acyclic atoms have an empty list.
+    fn atom_ring_sizes(&self, py: Python<'_>) -> PyResult<Vec<Vec<usize>>> {
+        let mol = self.mol.bind(py).try_borrow()?;
+        Ok(mol
+            .core()
+            .atom_ids()
+            .map(|id| self.inner.atom_ring_sizes(id))
+            .collect())
+    }
+
+    /// Minimum ring size containing each consecutive path in a single ring.
+    ///
+    /// Args:
+    ///     max_atoms: Maximum number of distinct atoms along a path.
+    ///
+    /// Returns:
+    ///     Sizes keyed by tuples of atom rows in both directions. Lengths
+    ///     two, three and four describe bonds, angles and proper torsions.
+    ///
+    /// Raises:
+    ///     ValueError: A bound below two or a removed ring atom.
+    fn path_ring_sizes<'py>(
+        &self,
+        py: Python<'py>,
+        max_atoms: usize,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let mol = self.mol.bind(py).try_borrow()?;
+        let atoms = mol.core().atom_table();
+        let result = PyDict::new(py);
+        let paths = self
+            .inner
+            .path_ring_sizes(max_atoms)
+            .map_err(crate::error::py_value_err)?;
+        let mut rows = Vec::with_capacity(paths.len());
+        for (path, size) in paths {
+            let indices = path
+                .into_iter()
+                .map(|id| {
+                    atoms.row(id).ok_or_else(|| {
+                        pyo3::exceptions::PyValueError::new_err("ring atom no longer exists")
+                    })
+                })
+                .collect::<PyResult<Vec<_>>>()?;
+            rows.push((indices, size));
+        }
+        rows.sort_unstable();
+        for (indices, size) in rows {
+            result.set_item(PyTuple::new(py, indices)?, size)?;
+        }
+        Ok(result)
+    }
+
     /// Every ring, as the atoms of a closed path.
     fn rings<'py>(&self, py: Python<'py>) -> PyResult<Vec<Vec<Bound<'py, PyAny>>>> {
         self.views(py, self.inner.rings())
@@ -121,4 +177,48 @@ pub(super) fn perceive_rings_py(mol: &Bound<'_, PyAtomistic>) -> PyResult<PyRing
         inner: molrs::perceive::perceive_rings(mol.try_borrow()?.core()),
         mol: mol.clone().unbind(),
     })
+}
+
+/// The union of minimum cycle bases, including symmetry-related alternatives.
+#[pyfunction]
+pub(super) fn perceive_relevant_rings(mol: &Bound<'_, PyAtomistic>) -> PyResult<PyRingSet> {
+    Ok(PyRingSet {
+        inner: molrs::perceive::perceive_relevant_rings(mol.try_borrow()?.core()),
+        mol: mol.clone().unbind(),
+    })
+}
+
+type SignatureRows = (Vec<(u8, i32, bool)>, Vec<(usize, usize, u32)>);
+
+/// Canonical labels and edges of the ring and linker scaffold.
+///
+/// Args:
+///     mol: Molecular graph with aromaticity assigned.
+///     acyclic_heavy: For an empty scaffold, use the non-hydrogen atoms.
+///         Retain every atom of a hydrogen-only graph in this mode.
+///
+/// Returns:
+///     Atom tuples (atomic number, formal charge, aromatic flag) and
+///     sorted bond tuples (lower row, upper row, bond class). Atom maps,
+///     stereo, isotope labels and the aromatic Kekulé phase are ignored.
+///
+/// Raises:
+///     ValueError: Invalid scaffold, atom properties or bond class.
+#[pyfunction(signature=(mol, *, acyclic_heavy=false))]
+pub(super) fn perceive_scaffold_signature(
+    mol: &PyAtomistic,
+    acyclic_heavy: bool,
+) -> PyResult<SignatureRows> {
+    molrs::perceive::perceive_scaffold_signature(mol.core(), acyclic_heavy)
+        .map(|key| (key.atoms, key.bonds))
+        .map_err(crate::error::molrs_error_to_pyerr)
+}
+
+/// The Bemis–Murcko ring and linker scaffold, as views on the input molecule.
+#[pyfunction]
+pub(super) fn perceive_scaffold<'py>(
+    mol: &Bound<'py, PyAtomistic>,
+) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let ids = molrs::perceive::perceive_scaffold(mol.try_borrow()?.core());
+    super::atom_views(&Leaf::of(mol.as_any())?, &ids)
 }

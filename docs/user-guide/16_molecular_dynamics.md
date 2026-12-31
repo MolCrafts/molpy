@@ -90,7 +90,7 @@ sim.set_evaluator(mp.ff.potential.PairLjCut(0.238, 3.405, 8.5))  # kcal/mol, Å
 sim.set_thermostat(mp.md.FixLangevin(120.0, 200.0, seed=7))  # K, fs
 sim.run(frame, 200)
 
-print(sim.step, frame.meta["energy"], frame.meta["kinetic"])
+print(sim.step, frame.meta["potential_energy"], frame.meta["kinetic_energy"])
 ```
 
 `MaxwellBoltzmann` sets velocities as LAMMPS `velocity all create` does: it
@@ -100,6 +100,37 @@ LAMMPS `compute temp` counts it — is exactly the one asked for. `FixLangevin` 
 random force at `post_force`. Its noise is keyed by the run's step and each
 atom's id, so a run is reproducible from its seed. `sim.step` counts across
 calls to `run`: two runs of 100 steps are one run of 200.
+
+## Rigid molecules
+
+Molecular constraints remove internal velocities. For a whole, unwrapped
+molecule, `rigid_velocities` projects the mass-weighted draw onto translation
+and rotation. A three-site water has three translational and three rotational
+degrees of freedom. A linear molecule has five in total and a single atom
+has three. The temperature calculation subtracts three global degrees of
+freedom as in `velocities`.
+
+The following two water molecules have nine independent velocity components.
+The relative velocity of either hydrogen along its O–H bond vanishes.
+
+```python
+import molpy as mp
+import numpy as np
+
+water = np.array([[0., 0., 0.], [0.9572, 0., 0.], [-0.24, 0.927, 0.]])
+positions = np.vstack([water, water + [4., 0., 0.]])
+masses = np.tile([15.999, 1.008, 1.008], 2)
+labels = np.repeat(np.array([12, 24], dtype=np.uint64), 3)
+draw = mp.md.MaxwellBoltzmann(298.15, units="real", seed=137)
+vel = draw.rigid_velocities(positions, masses, labels)
+np.testing.assert_allclose(masses @ vel, 0, atol=1e-12)
+for oxygen in (0, 3):
+    for h in (oxygen + 1, oxygen + 2):
+        assert abs((vel[h] - vel[oxygen]) @ (positions[h] - positions[oxygen])) < 1e-12
+```
+
+This prepares initial velocities. The integrator must also enforce rigidity
+throughout the trajectory.
 
 ## Pressure
 
@@ -185,7 +216,7 @@ n_atoms = frame["atoms"].n_rows
 drift = mp.compute.EnergyDrift(n_atoms).accumulator()
 for _ in range(20):
     nve.run(frame, 10)
-    total = frame.meta["energy"] + frame.meta["kinetic"]
+    total = frame.meta["potential_energy"] + frame.meta["kinetic_energy"]
     drift.push(time=nve.step * 2.0, energy=total)  # fs, kcal/mol
 result = drift.finish()
 print(result.drift, result.rms)  # kcal/mol per atom per fs, kcal/mol per atom

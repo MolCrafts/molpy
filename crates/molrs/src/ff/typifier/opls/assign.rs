@@ -1,4 +1,5 @@
-//! OPLS-AA bonded-parameter matching (bonds / angles / dihedrals).
+//! OPLS-AA bonded-parameter matching (bonds / angles / dihedrals; impropers in
+//! [`improper`](super::improper)).
 //!
 //! Given the `opls_NNN` type of every atom the atom typing assigned, this module
 //! enumerates every bond / angle / dihedral and resolves the most specific
@@ -17,9 +18,8 @@
 //! deliberate (see the spec's "Out of scope"); the specificity ranking is the
 //! **typifier's** job and lives here.
 //!
-//! The ranking is `(score, layer)`: [`end_score`] per endpoint, summed by
-//! [`sequence_score`] over the better orientation, ties broken by the
-//! candidate's overlay layer.
+//! The ranking is `(score, layer)`: [`sequence_score`] over the better
+//! orientation, ties broken by the candidate's overlay layer.
 //!
 //! # Wildcard
 //!
@@ -29,85 +29,40 @@
 //!
 //! # No match
 //!
-//! A term that matches no candidate follows the configured [`NoMatch`] policy:
-//! `Err` when strict, left unparametrized otherwise.
+//! A term that matches no candidate goes to the typifier's [`Missing`] policy.
 
 use std::collections::HashMap;
 
 use molrs::core::schema::block_names::{ANGLES, BONDS, DIHEDRALS};
-use molrs::core::{Atomistic, NodeId};
+use molrs::core::{Atomistic, NodeId, Relation, TypeName, keys};
 
 use crate::ff::forcefield::{ForceField, TypeDef};
 use crate::ff::ir::Params;
-use crate::ff::typifier::{Annotation, TypeAssignment};
+use crate::ff::typifier::estimate::{Estimate, Gap, Missing, TypedMolecule};
+use crate::ff::typifier::specificity::{AtomKeys, AtomNames, is_wildcard, sequence_score};
+use crate::ff::typifier::{Annotation, BondedTerm, TypeAssignment};
 
 use super::typing_metadata::OplsTypingMetadata;
-
-/// Specificity of one bonded-type *end pattern* against one atom.
-///
-/// - exact `opls_NNN` type match → `3`;
-/// - class match → `1`;
-/// - wildcard (`""`) → `0`;
-/// - no match → `None`.
-///
-/// `pattern` is the bonded-type endpoint name (a class name, a wildcard, or — in
-/// principle — a type name). `atom_type` is the atom's `opls_NNN` type;
-/// `atom_class` is its resolved class (`None` if the type has no class mapping).
-fn end_score(pattern: &str, atom_type: &str, atom_class: Option<&str>) -> Option<i64> {
-    if is_wildcard(pattern) {
-        return Some(0);
-    }
-    if pattern == atom_type {
-        return Some(3);
-    }
-    if let Some(cls) = atom_class
-        && pattern == cls
-    {
-        return Some(1);
-    }
-    None
-}
-
-/// Best specificity of an ordered bonded-term pattern against an ordered atom
-/// list, trying forward and end-for-end-reversed orientations.
-///
-/// Bonded terms are symmetric under reversal, so both orientations are scored and the larger total returned. An
-/// orientation in which any end scores `None` is rejected; the whole call
-/// returns `None` only if *both* orientations have a non-matching end.
-///
-/// `atoms` is `[(type, class), ...]`, the same length as `pattern`.
-fn sequence_score<P: AsRef<str>>(pattern: &[P], atoms: &[(&str, Option<&str>)]) -> Option<i64> {
-    debug_assert_eq!(pattern.len(), atoms.len());
-    let score_in = |order: &mut dyn Iterator<Item = &(&str, Option<&str>)>| -> Option<i64> {
-        let mut total = 0;
-        for (pat, (at_type, at_class)) in pattern.iter().zip(order) {
-            total += end_score(pat.as_ref(), at_type, *at_class)?;
-        }
-        Some(total)
-    };
-    let forward = score_in(&mut atoms.iter());
-    let reversed = score_in(&mut atoms.iter().rev());
-    match (forward, reversed) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (Some(a), None) | (None, Some(a)) => Some(a),
-        (None, None) => None,
-    }
-}
 
 /// The bond style the candidate tables are read from.
 const BOND_STYLE: &str = "harmonic";
 /// The angle style the candidate tables are read from.
 const ANGLE_STYLE: &str = "harmonic";
+/// The improper style the candidate tables are read from: the one whose atom
+/// order has the centre third.
+const IMPROPER_STYLE: &str = "periodic";
+
 /// A bonded-term candidate from the force field: its type name, endpoint class
 /// pattern (length 2 / 3 / 4), the precomputed overlay layer, and the params to
 /// write on a match.
-struct Candidate {
+pub(super) struct Candidate {
     /// Force-field type name (e.g. `"CT-CT"`), the term's `type`.
     name: String,
     /// Endpoint pattern (class names / wildcards), e.g. `["X", "CT", "CT", "X"]`.
-    pattern: Vec<String>,
+    pub(super) pattern: Vec<String>,
     /// Overlay layer = max layer over the pattern's classes (CL&P / CL&Pol).
-    layer: u32,
+    /// A class belongs to the lowest layer that declares it.
+    pub(super) layer: u32,
     /// The type's params (e.g. `k`/`r0`), defined and stamped for the term.
     params: Params,
     /// The style the type is defined under.
@@ -116,26 +71,26 @@ struct Candidate {
 
 /// Per-arity candidate tables, built once from the force field.
 ///
-/// Built from the `bond/harmonic` and `angle/harmonic` styles and every
-/// `dihedral` style of the force field (an OpenMM-XML read stores
+/// Built from the `bond/harmonic`, `angle/harmonic` and `improper/periodic`
+/// styles and every `dihedral` style of the force field (an OpenMM-XML read stores
 /// `<RBTorsionForce>` rows as `multi/harmonic`).
 pub struct CandidateTables {
     bonds: Vec<Candidate>,
     angles: Vec<Candidate>,
     dihedrals: Vec<Candidate>,
-    /// `opls_NNN` → class (for resolving each atom's class at match time).
-    type_to_class: HashMap<String, String>,
+    pub(super) impropers: Vec<Candidate>,
+    /// Every atom type and class the metadata declares.
+    names: AtomNames,
 }
 
 impl CandidateTables {
-    /// Build the candidate tables and the type→class map from a force field +
+    /// Build the candidate tables and the atom names from a force field +
     /// typing metadata.
     ///
-    /// The class→layer map (used to compute each candidate's overlay layer) is
-    /// derived from `meta`: `class → max(layer)` over every type carrying that
-    /// class ([`build_type_class_layer`]).
+    /// A candidate's overlay layer comes from the classes it names
+    /// ([`class_layers`]).
     pub fn build(ff: &ForceField, meta: &OplsTypingMetadata) -> Self {
-        let (type_to_class, class_to_layer) = build_type_class_layer(meta);
+        let class_to_layer = class_layers(meta);
 
         let layer_of = |classes: &[&str]| -> u32 {
             classes
@@ -168,6 +123,7 @@ impl CandidateTables {
         };
         let bonds = candidates("bond", BOND_STYLE);
         let angles = candidates("angle", ANGLE_STYLE);
+        let impropers = candidates("improper", IMPROPER_STYLE);
         let dihedrals = ff
             .get_styles("dihedral")
             .into_iter()
@@ -184,22 +140,23 @@ impl CandidateTables {
             bonds,
             angles,
             dihedrals,
-            type_to_class,
+            impropers,
+            names: AtomNames::new(
+                meta.iter()
+                    .map(|(name, row)| (name.as_str(), row.class.as_str())),
+            ),
         }
     }
 
-    /// Resolve an atom's `(type, class)` pair from its `opls_NNN` type name.
-    fn atom_of<'a>(&'a self, atom_type: &'a str) -> (&'a str, Option<&'a str>) {
-        (
-            atom_type,
-            self.type_to_class.get(atom_type).map(String::as_str),
-        )
+    /// Every atom type and class of the force field.
+    pub(super) fn names(&self) -> &AtomNames {
+        &self.names
     }
 
     /// Pick the best-ranked candidate for `atoms` from `table`. Highest
     /// `(score, layer)` wins, the earlier on a tie; `None` if no candidate
     /// matches.
-    fn best(table: &[Candidate], atoms: &[(&str, Option<&str>)]) -> Option<usize> {
+    fn best(table: &[Candidate], atoms: &[AtomKeys]) -> Option<usize> {
         let mut best_key: Option<(i64, u32)> = None;
         let mut best: Option<usize> = None;
         for (k, cand) in table.iter().enumerate() {
@@ -215,190 +172,189 @@ impl CandidateTables {
         best
     }
 
-    /// The annotations of one bonded term with endpoint atoms `ends`, matched
-    /// against `table`.
-    ///
-    /// The winner depends only on the endpoints' types, read either way, so
-    /// it is ranked once per such tuple and kept in `ranked`: a molecule has
-    /// few distinct tuples and many terms, and a table thousands of rows.
-    ///
-    /// A match is `type` → [`Annotation::Type`] named by the winning
-    /// candidate, with its endpoint pattern and params. A term with an
-    /// untyped endpoint, or that no candidate covers, follows `policy`: [`NoMatch::Skip`] gives it no annotation, [`NoMatch::Error`]
-    /// is an `Err`.
-    fn annotate<'t>(
-        &self,
-        graph: &Atomistic,
-        types: &'t HashMap<NodeId, String>,
-        ends: &[NodeId],
-        table: &[Candidate],
-        ranked: &mut HashMap<Vec<&'t str>, Option<usize>>,
-        policy: NoMatch,
-    ) -> Result<Vec<(String, Annotation)>, String> {
-        let Some(mut names) = ends
-            .iter()
-            .map(|id| types.get(id).map(String::as_str))
-            .collect::<Option<Vec<&'t str>>>()
-        else {
-            untyped_endpoint(graph, types, ends, policy)?;
-            return Ok(Vec::new());
-        };
-        // Canonical orientation: a term scores alike read either way.
-        if names.iter().rev().lt(names.iter()) {
-            names.reverse();
-        }
-        let won = match ranked.get(&names) {
-            Some(&won) => won,
-            None => {
-                let atoms: Vec<(&str, Option<&str>)> =
-                    names.iter().map(|t| self.atom_of(t)).collect();
-                let won = Self::best(table, &atoms);
-                ranked.insert(names.clone(), won);
-                won
-            }
-        };
-        if let Some(cand) = won.map(|k| &table[k]) {
-            return Ok(vec![(
-                "type".to_owned(),
-                Annotation::Type {
-                    style: cand.style.clone(),
-                    name: cand.name.clone(),
-                    endpoints: cand.pattern.clone(),
-                    params: cand.params.clone(),
-                },
-            )]);
-        }
-        match policy {
-            NoMatch::Error => Err(format!("OPLS: no bonded type for {}", names.join("-"))),
-            NoMatch::Skip => Ok(Vec::new()), // leave the term unparametrized
+    /// How `table` answers a term over the atom types `names`: the winning
+    /// candidate, or the term's place in `gaps`.
+    fn rank(&self, names: &[&str], table: &[Candidate], gaps: &mut Vec<Gap>) -> Ranked {
+        let atoms: Vec<AtomKeys> = names.iter().map(|t| self.names.keys(t)).collect();
+        Self::best(table, &atoms).map_or_else(
+            || {
+                gaps.push(Gap {
+                    term: BondedTerm::proper(names),
+                    wildcard: false,
+                });
+                Ranked::Gap(gaps.len() - 1)
+            },
+            Ranked::Row,
+        )
+    }
+}
+
+/// What a candidate table says of one tuple of atom types.
+#[derive(Debug, Clone, Copy)]
+enum Ranked {
+    /// The candidate that wins, by index.
+    Row(usize),
+    /// No candidate matches: the gap, by index.
+    Gap(usize),
+}
+
+impl Candidate {
+    pub(super) fn annotation(&self) -> Annotation {
+        Annotation::Type {
+            style: self.style.clone(),
+            name: self.name.clone(),
+            endpoints: self.pattern.clone(),
+            params: self.params.clone(),
         }
     }
 }
 
-/// Whether an endpoint pattern is the IR's wildcard, `""`: what the OpenMM
-/// reader transcribes an absent class as and what the OPLS tables are
-/// generated with.
-fn is_wildcard(pattern: &str) -> bool {
-    pattern.is_empty()
-}
-
-/// Map each `opls_NNN` type to its class, and each class to its highest overlay
-/// layer, from the [`OplsTypingMetadata`] rows (each carries `class` + `layer`).
-fn build_type_class_layer(
-    meta: &OplsTypingMetadata,
-) -> (HashMap<String, String>, HashMap<String, u32>) {
-    let mut type_to_class = HashMap::new();
-    let mut class_to_layer: HashMap<String, u32> = HashMap::new();
-    for (name, row) in meta.iter() {
-        type_to_class.insert(name.clone(), row.class.clone());
+/// Each class's lowest overlay layer, from the [`OplsTypingMetadata`] rows
+/// (each carries `class` + `layer`).
+///
+/// The lowest: an overlay type may reuse a class of the base (CL&P's alkyl
+/// carbons are OPLS-AA's `CT`), and that must not lift the base's rows over one
+/// another on a molecule the overlay does not touch.
+fn class_layers(meta: &OplsTypingMetadata) -> HashMap<&str, u32> {
+    let mut layers: HashMap<&str, u32> = HashMap::new();
+    for (_, row) in meta.iter() {
         if !is_wildcard(&row.class) {
-            let e = class_to_layer.entry(row.class.clone()).or_insert(0);
-            *e = (*e).max(row.layer);
+            layers
+                .entry(row.class.as_str())
+                .and_modify(|layer| *layer = row.layer.min(*layer))
+                .or_insert(row.layer);
         }
     }
-    (type_to_class, class_to_layer)
-}
-
-/// Strict-mode policy for a term that matches no candidate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoMatch {
-    /// Strict: a missing bonded parameter is a hard error.
-    Error,
-    /// Lenient: leave the term unparametrized and continue.
-    Skip,
+    layers
 }
 
 /// The bonded annotations of a graph whose atoms carry the OPLS `types`,
 /// choosing each term's type by the OPLS specificity + layer ranking.
 ///
-/// For every enumerated bond / angle / dihedral:
-/// 1. resolve each endpoint atom's `(type, class)`;
-/// 2. scan the matching candidate table for the highest `(score, layer)`;
-/// 3. on a match, annotate `type` with the winning type (name, endpoint
-///    pattern, params);
-/// 4. on no match, apply `policy`.
+/// Every bond / angle / dihedral takes the candidate of the highest
+/// `(score, layer)` for its atoms' `(type, class)`: `type` → that type's name,
+/// endpoint pattern and params. The winner depends only on the endpoints'
+/// types, read either way, so it is ranked once per such tuple: a molecule has
+/// few distinct tuples and many terms, and a table thousands of rows. The
+/// tuples no candidate matches go to `missing`, all at once.
 ///
 /// Angles and dihedrals are enumerated onto `graph` from the bond graph via
 /// the shared typifier topology helper (clearing any pre-existing generated
 /// ones), mirroring the MMFF typifier; the returned [`TypeAssignment`] holds `bonds`,
 /// `angles` and `dihedrals`, positional against `graph` after that
-/// enumeration. Only atoms in `types` participate: under [`NoMatch::Error`] a
-/// term with any untyped endpoint is an `Err` naming that endpoint; under
-/// [`NoMatch::Skip`] the term gets no annotation.
+/// enumeration. Only atoms in `types` participate: a term with an untyped
+/// endpoint gets no annotation under [`Missing::Skip`].
 ///
 /// # Errors
 ///
-/// Returns `Err` if `policy` is [`NoMatch::Error`] and a term has an untyped
-/// endpoint or a term matches no candidate; or if topology enumeration
-/// fails.
+/// A term with an untyped endpoint, unless `missing` is [`Missing::Skip`];
+/// every term `missing` refuses, each named once; a topology that cannot be
+/// enumerated.
 pub(crate) fn typify_bonded_with(
     graph: &mut Atomistic,
     types: &HashMap<NodeId, String>,
     tables: &CandidateTables,
-    policy: NoMatch,
+    missing: &Missing,
 ) -> Result<TypeAssignment, String> {
-    let mut m = TypeAssignment::default();
-    let mut ranked = HashMap::new();
-
-    // --- bonds (already present from the input topology) ---
-    let bonds: Vec<[NodeId; 2]> = graph
-        .bonds()
-        .map(|(_, b)| [b.nodes[0], b.nodes[1]])
-        .collect();
-    *m.link_mut(BONDS) = bonds
-        .iter()
-        .map(|ends| tables.annotate(graph, types, ends, &tables.bonds, &mut ranked, policy))
-        .collect::<Result<_, _>>()?;
-
-    // --- enumerate angles + dihedrals from the bond graph (clear existing) ---
     graph
         .generate_topology(true, true, false, true, true)
         .map_err(|e| e.to_string())?;
+    let blocks: [(&str, &[Candidate], Vec<Relation>); 3] = [
+        (
+            BONDS,
+            &tables.bonds,
+            graph.bonds().map(|(_, term)| term).collect(),
+        ),
+        (
+            ANGLES,
+            &tables.angles,
+            graph.angles().map(|(_, term)| term).collect(),
+        ),
+        (
+            DIHEDRALS,
+            &tables.dihedrals,
+            graph.dihedrals().map(|(_, term)| term).collect(),
+        ),
+    ];
 
-    let angles: Vec<[NodeId; 3]> = graph
-        .angles()
-        .map(|(_, a)| [a.nodes[0], a.nodes[1], a.nodes[2]])
-        .collect();
-    *m.link_mut(ANGLES) = angles
-        .iter()
-        .map(|ends| tables.annotate(graph, types, ends, &tables.angles, &mut ranked, policy))
+    let mut gaps: Vec<Gap> = Vec::new();
+    let mut ranked: HashMap<Vec<&str>, Ranked> = HashMap::new();
+    let mut found: Vec<Vec<Option<Ranked>>> = Vec::with_capacity(blocks.len());
+    for (_, table, terms) in &blocks {
+        let mut block = Vec::with_capacity(terms.len());
+        for Relation { nodes: ends, .. } in terms {
+            let names: Option<Vec<&str>> = ends
+                .iter()
+                .map(|id| types.get(id).map(String::as_str))
+                .collect();
+            block.push(match names {
+                Some(names) => {
+                    let names = TypeName::orient(&names);
+                    Some(match ranked.get(&names) {
+                        Some(&won) => won,
+                        None => {
+                            let won = tables.rank(&names, table, &mut gaps);
+                            ranked.insert(names, won);
+                            won
+                        }
+                    })
+                }
+                None if matches!(missing, Missing::Skip) => None,
+                None => return Err(untyped_endpoint(graph, types, ends)),
+            });
+        }
+        found.push(block);
+    }
+
+    let type_of = types.iter().map(|(&id, t)| (id, t.as_str())).collect();
+    let molecule = TypedMolecule {
+        graph,
+        type_of: &type_of,
+    };
+    let estimates = missing.resolve(&molecule, &gaps).map_err(|refused| {
+        let terms: Vec<String> = refused
+            .iter()
+            .map(|r| format!("no bonded type for {r}"))
+            .collect();
+        format!("OPLS: {}", terms.join("; "))
+    })?;
+    let borrowed: Vec<Option<Annotation>> = estimates
+        .into_iter()
+        .map(|estimate| estimate.map(Estimate::annotation).transpose())
         .collect::<Result<_, _>>()?;
 
-    let dihedrals: Vec<[NodeId; 4]> = graph
-        .dihedrals()
-        .map(|(_, d)| [d.nodes[0], d.nodes[1], d.nodes[2], d.nodes[3]])
-        .collect();
-    *m.link_mut(DIHEDRALS) = dihedrals
-        .iter()
-        .map(|ends| tables.annotate(graph, types, ends, &tables.dihedrals, &mut ranked, policy))
-        .collect::<Result<_, _>>()?;
-
+    let mut m = TypeAssignment::default();
+    for ((block, table, _), rows) in blocks.iter().zip(&found) {
+        *m.link_mut(block) = rows
+            .iter()
+            .map(|ranked| {
+                let annotation = match ranked {
+                    Some(Ranked::Row(k)) => Some(table[*k].annotation()),
+                    Some(Ranked::Gap(k)) => borrowed[*k].clone(),
+                    None => None,
+                };
+                annotation
+                    .map(|a| (keys::TYPE.to_owned(), a))
+                    .into_iter()
+                    .collect()
+            })
+            .collect();
+    }
     Ok(m)
 }
 
-/// Apply `policy` to a bonded term whose endpoints `ends` include an untyped
-/// atom: [`NoMatch::Skip`] accepts (the caller skips the term);
-/// [`NoMatch::Error`] refuses, naming every untyped endpoint.
-fn untyped_endpoint(
-    mol: &Atomistic,
-    types: &HashMap<NodeId, String>,
-    ends: &[NodeId],
-    policy: NoMatch,
-) -> Result<(), String> {
-    match policy {
-        NoMatch::Skip => Ok(()),
-        NoMatch::Error => {
-            let untyped: Vec<NodeId> = ends
-                .iter()
-                .copied()
-                .filter(|id| !types.contains_key(id))
-                .collect();
-            Err(format!(
-                "OPLS: bonded term has untyped endpoint {}",
-                crate::ff::typifier::name_atoms(mol, &untyped)
-            ))
-        }
-    }
+/// The refusal of a bonded term whose endpoints `ends` include an untyped
+/// atom, naming every untyped endpoint.
+fn untyped_endpoint(mol: &Atomistic, types: &HashMap<NodeId, String>, ends: &[NodeId]) -> String {
+    let untyped: Vec<NodeId> = ends
+        .iter()
+        .copied()
+        .filter(|id| !types.contains_key(id))
+        .collect();
+    format!(
+        "OPLS: bonded term has untyped endpoint {}",
+        crate::ff::typifier::name_atoms(mol, &untyped)
+    )
 }
 
 #[cfg(test)]
@@ -406,73 +362,6 @@ mod tests {
     use super::*;
     use crate::props;
     use molrs::core::Element;
-    use molrs::core::keys;
-
-    // --- end_score: 3 / 1 / 0 / None ---------------------------------------
-
-    #[test]
-    fn end_score_exact_type_is_3() {
-        assert_eq!(end_score("opls_135", "opls_135", Some("CT")), Some(3));
-    }
-
-    #[test]
-    fn end_score_class_is_1() {
-        // Pattern is the class name (OPLS bonded forces key on class).
-        assert_eq!(end_score("CT", "opls_135", Some("CT")), Some(1));
-    }
-
-    #[test]
-    fn end_score_wildcard_is_0() {
-        // The empty string is the wildcard; `*` and `X` are names like any other.
-        assert_eq!(end_score("", "opls_135", Some("CT")), Some(0));
-        assert_eq!(end_score("*", "opls_135", Some("CT")), None);
-        assert_eq!(end_score("X", "opls_135", Some("CT")), None);
-    }
-
-    #[test]
-    fn end_score_no_match_is_none() {
-        assert_eq!(end_score("OH", "opls_135", Some("CT")), None);
-        // Class given but does not equal the pattern, and no type match either.
-        assert_eq!(end_score("HC", "opls_140", Some("CT")), None);
-    }
-
-    #[test]
-    fn end_score_no_class_falls_through_to_none() {
-        // No class resolved, pattern is neither the type nor a wildcard => None.
-        assert_eq!(end_score("CT", "opls_135", None), None);
-    }
-
-    // --- sequence_score: additive, symmetric, None-propagating -------------
-
-    #[test]
-    fn sequence_score_sums_per_end() {
-        // CT-CT bond against two CT atoms: 1 + 1 = 2.
-        let atoms = [("opls_135", Some("CT")), ("opls_136", Some("CT"))];
-        assert_eq!(sequence_score(&["CT", "CT"], &atoms), Some(2));
-    }
-
-    #[test]
-    fn sequence_score_is_reversal_symmetric() {
-        // Pattern CT-OH matched against atoms (OH, CT) only works reversed.
-        let atoms = [("opls_154", Some("OH")), ("opls_135", Some("CT"))];
-        assert_eq!(sequence_score(&["CT", "OH"], &atoms), Some(2));
-        // Forward-only would fail (CT vs OH-class, OH vs CT-class) -> reversed wins.
-    }
-
-    #[test]
-    fn sequence_score_returns_best_orientation() {
-        // Forward: exact(3) + wildcard(0) = 3; reversed: wildcard(0)+class(1)=1.
-        // Best = 3.
-        let atoms = [("opls_135", Some("CT")), ("opls_140", Some("HC"))];
-        assert_eq!(sequence_score(&["opls_135", ""], &atoms), Some(3));
-    }
-
-    #[test]
-    fn sequence_score_none_when_no_orientation_matches() {
-        let atoms = [("opls_135", Some("CT")), ("opls_140", Some("HC"))];
-        // Pattern OH-OH matches neither end in either orientation.
-        assert_eq!(sequence_score(&["OH", "OH"], &atoms), None);
-    }
 
     // --- ranking: specificity beats wildcard; layer breaks ties ------------
 
@@ -491,7 +380,10 @@ mod tests {
         // Two bond candidates both match a CT-HC bond: the fully class-resolved
         // CT-HC (score 2) must beat the wildcard X-HC (score 0+1=1).
         let table = vec![cand(&["", "HC"], 0, 1.0), cand(&["CT", "HC"], 0, 2.0)];
-        let atoms = [("opls_135", Some("CT")), ("opls_140", Some("HC"))];
+        let atoms = [
+            (Some("opls_135"), Some("CT")),
+            (Some("opls_140"), Some("HC")),
+        ];
         let best = &table[CandidateTables::best(&table, &atoms).expect("a match")];
         assert_eq!(
             best.params.get("k").and_then(|v| v.as_num()),
@@ -505,7 +397,10 @@ mod tests {
         // Two CT-HC candidates with equal specificity; the higher overlay layer
         // (CL&P/CL&Pol) wins the tie.
         let table = vec![cand(&["CT", "HC"], 0, 1.0), cand(&["CT", "HC"], 2, 9.0)];
-        let atoms = [("opls_135", Some("CT")), ("opls_140", Some("HC"))];
+        let atoms = [
+            (Some("opls_135"), Some("CT")),
+            (Some("opls_140"), Some("HC")),
+        ];
         let best = &table[CandidateTables::best(&table, &atoms).expect("a match")];
         assert_eq!(
             best.params.get("k").and_then(|v| v.as_num()),
@@ -517,28 +412,74 @@ mod tests {
     #[test]
     fn ranking_no_candidate_matches_is_none() {
         let table = vec![cand(&["OH", "OH"], 0, 1.0)];
-        let atoms = [("opls_135", Some("CT")), ("opls_140", Some("HC"))];
+        let atoms = [
+            (Some("opls_135"), Some("CT")),
+            (Some("opls_140"), Some("HC")),
+        ];
         assert!(CandidateTables::best(&table, &atoms).is_none());
     }
 
-    // --- build_type_class_layer (class -> max layer) -----------------------
+    // --- the overlay layer of a class, and a type spelled like a class ------
 
-    #[test]
-    fn class_to_layer_takes_the_max() {
+    /// Metadata of one base type and two overlay types: `CW` of the base is a
+    /// class, `CW` of the overlay an atom type of class `CX`.
+    fn overlay_meta() -> OplsTypingMetadata {
         use crate::ff::typifier::OplsTypeRow;
         let mut meta = OplsTypingMetadata::new();
-        let row = |class: &str, layer: u32| OplsTypeRow {
-            class: class.to_string(),
-            def: Some("[C]".into()),
-            overrides: Vec::new(),
-            priority: None,
-            layer,
-        };
-        meta.insert("opls_a", row("CT", 0));
-        meta.insert("opls_b", row("CT", 2)); // same class, higher layer
-        let (t2c, c2l) = build_type_class_layer(&meta);
-        assert_eq!(t2c.get("opls_a").map(String::as_str), Some("CT"));
-        assert_eq!(c2l.get("CT"), Some(&2), "class layer is the max over types");
+        for (name, class, layer) in [
+            ("opls_a", "CT", 0),
+            ("opls_b", "CW", 0),
+            ("C1", "CT", 1),
+            ("CW", "CX", 1),
+        ] {
+            meta.insert(
+                name,
+                OplsTypeRow {
+                    class: class.to_string(),
+                    def: Some("[C]".into()),
+                    overrides: Vec::new(),
+                    priority: None,
+                    layer,
+                },
+            );
+        }
+        meta
+    }
+
+    /// The name of the bond row `tables` rank first for two atom types.
+    fn bond_row(rows: &[[&str; 2]], ends: [&str; 2]) -> Option<String> {
+        let mut ff = ForceField::new("overlay");
+        let style = ff.def_style("bond", "harmonic", Params::new()).unwrap();
+        for (k, row) in rows.iter().enumerate() {
+            style
+                .def_type(&row.join("-"), row, Params::from_iter([("k", k as f64)]))
+                .unwrap();
+        }
+        let tables = CandidateTables::build(&ff, &overlay_meta());
+        let atoms: Vec<AtomKeys> = ends.iter().map(|t| tables.names.keys(t)).collect();
+        CandidateTables::best(&tables.bonds, &atoms).map(|k| tables.bonds[k].name.clone())
+    }
+
+    /// `CT` is the base's class though an overlay type has it too, so the two
+    /// rows tie and the earlier wins, as without the overlay.
+    #[test]
+    fn a_class_the_base_declares_does_not_rise_with_an_overlay_type() {
+        let rows = [["", "CW"], ["CT", ""]];
+        assert_eq!(
+            bond_row(&rows, ["opls_a", "opls_b"]).as_deref(),
+            Some("-CW")
+        );
+    }
+
+    /// The base's `CT-CW` row is about its class `CW`, not about the overlay's
+    /// atom type of that name.
+    #[test]
+    fn a_type_spelled_like_a_class_takes_no_row_of_that_class() {
+        assert_eq!(bond_row(&[["CT", "CW"]], ["C1", "CW"]), None);
+        assert_eq!(
+            bond_row(&[["CT", "CW"], ["CT", "CX"]], ["C1", "CW"]).as_deref(),
+            Some("CT-CX")
+        );
     }
 
     // --- untyped endpoints vs the no-match policy ---------------------------
@@ -600,13 +541,13 @@ mod tests {
         (g, HashMap::from([(c, "opls_135".to_string())]))
     }
 
-    /// Strict policy refuses a bonded term with an untyped endpoint, naming the
+    /// The default policy refuses a bonded term with an untyped endpoint, naming the
     /// untyped atom (`atom {index} ({element})`, 0-based graph order).
     #[test]
     fn strict_policy_refuses_untyped_endpoint() {
         let (mut g, types) = half_typed_bond();
-        let err = typify_bonded_with(&mut g, &types, &wildcard_bond_tables(), NoMatch::Error)
-            .expect_err("strict bonded typing must refuse an untyped endpoint");
+        let err = typify_bonded_with(&mut g, &types, &wildcard_bond_tables(), &Missing::Error)
+            .expect_err("an untyped endpoint is refused");
         assert!(err.contains("atom 1 (O)"), "err names the untyped O: {err}");
     }
 
@@ -615,7 +556,7 @@ mod tests {
     #[test]
     fn skip_policy_leaves_untyped_endpoint_bond_unlabelled() {
         let (mut out, types) = half_typed_bond();
-        let mut m = typify_bonded_with(&mut out, &types, &wildcard_bond_tables(), NoMatch::Skip)
+        let mut m = typify_bonded_with(&mut out, &types, &wildcard_bond_tables(), &Missing::Skip)
             .expect("lenient bonded typing accepts an untyped endpoint");
         m.declare_styles_of(&wildcard_bond_ff());
         m.apply_to(&mut out, &mut ForceField::new("out"))

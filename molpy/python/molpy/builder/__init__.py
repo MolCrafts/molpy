@@ -35,6 +35,9 @@ Built on those, this module also holds:
   AmberTools;
 * virtual sites — :class:`DrudeBuilder` (CL&Pol; its shipped table is
   ``DrudeBuilder().polarizability``) and :class:`Tip4pBuilder`;
+* :class:`SurfaceGrid` for exposed points on atom-centered shells;
+* :class:`ContactScan` and :class:`ContactPoses` for rigid first contacts;
+* :class:`RigidPacker` — periodic placement of whole molecules by rigid motions;
 * :class:`PackingTemplate` — a built molecule's frame plus its hydrogen
   indices, for a packer's per-atom settings.
 
@@ -48,6 +51,8 @@ from molpy._core import (
     CarbonTubeBuilder,
     ChainSize,
     Coarsener,
+    ContactPoses,
+    ContactScan,
     Distribution,
     DrudeBuilder,
     Fragment,
@@ -60,10 +65,12 @@ from molpy._core import (
     PolymerError,
     Patch,
     Perceive,
+    RigidPacker,
     Site,
     SitePlacer,
     SpaceGroup,
     StochasticObject,
+    SurfaceGrid,
     SymOp,
     System,
     SystemSample,
@@ -85,6 +92,9 @@ __all__ = [
     "AxisOrienter",
     "CarbonTubeBuilder",
     "Coarsener",
+    "SurfaceGrid",
+    "ContactPoses",
+    "ContactScan",
     "GrapheneBuilder",
     "GrowthPlacer",
     "JunctionReport",
@@ -113,5 +123,6 @@ __all__ = [
     "DrudeBuilder",
     "Tip4pBuilder",
     "update_junctions",
+    "RigidPacker",
     "PackingTemplate",
 ]

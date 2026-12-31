@@ -31,7 +31,9 @@
 //! Cross pairs: an explicit cross row, else the style's `mixing` (LAMMPS's
 //! default for the CHARMM styles is `arithmetic`).
 
-use crate::ff::potential::form_kernel::{ParamColumns, ScalarForm, StyleRefusal, eval_by_term};
+use crate::ff::potential::form_kernel::{
+    Coefficients, ParamColumns, Prepare, ScalarForm, StyleRefusal, eval_by_term,
+};
 use molrs::op::F;
 
 /// CHARMM's energy switch between `inner` and `cutoff`.
@@ -107,16 +109,23 @@ impl ScalarForm for LjCharmm {
     }
 
     /// The law in `r²`, term for term LAMMPS's.
-    fn pair_law(&self, p: &ParamColumns<'_>) -> Option<impl Fn(F, &[F]) -> (F, F) + '_> {
-        let switch = Switch::of(p);
-        Some(move |rsq: F, x: &[F]| {
+    /// LAMMPS's `lj1..lj4`: `48εσ¹²`, `24εσ⁶`, `4εσ¹²`, `4εσ⁶`.
+    fn coefficients(&self, p: &ParamColumns<'_>) -> Option<Coefficients<impl Prepare + '_>> {
+        let _ = p;
+        Some(Coefficients::new(4, |x: &[F], out: &mut [F]| {
             let (eps, sigma) = (x[0], x[1]);
-            // LAMMPS's `lj1..lj4`: `48εσ¹²`, `24εσ⁶`, `4εσ¹²`, `4εσ⁶`.
             let s2 = sigma * sigma;
             let s6 = s2 * s2 * s2;
             let s12 = s6 * s6;
-            let (lj1, lj2) = (48.0 * eps * s12, 24.0 * eps * s6);
-            let (lj3, lj4) = (4.0 * eps * s12, 4.0 * eps * s6);
+            (out[0], out[1]) = (48.0 * eps * s12, 24.0 * eps * s6);
+            (out[2], out[3]) = (4.0 * eps * s12, 4.0 * eps * s6);
+        }))
+    }
+
+    fn pair_law(&self, p: &ParamColumns<'_>) -> Option<impl Fn(F, &[F]) -> (F, F) + '_> {
+        let switch = Switch::of(p);
+        Some(move |rsq: F, c: &[F]| {
+            let (lj1, lj2, lj3, lj4) = (c[0], c[1], c[2], c[3]);
             let r2inv = 1.0 / rsq;
             let r6inv = r2inv * r2inv * r2inv;
             let mut forcelj = r6inv * (lj1 * r6inv - lj2);
@@ -159,13 +168,20 @@ impl ScalarForm for CoulCharmm {
         eval_by_term(self, r, p, e, de);
     }
 
-    fn pointwise(&self, p: &ParamColumns<'_>) -> Option<impl Fn(F, &[F]) -> (F, F) + '_> {
+    /// The pair's `k·qᵢqⱼ`, `k = coulomb / dielectric`.
+    fn coefficients(&self, p: &ParamColumns<'_>) -> Option<Coefficients<impl Prepare + '_>> {
         let k = p.style_input("coulomb") / p.style_input("dielectric");
+        Some(Coefficients::new(1, move |x: &[F], out: &mut [F]| {
+            out[0] = k * (x[0] * x[1]);
+        }))
+    }
+
+    fn pointwise(&self, p: &ParamColumns<'_>) -> Option<impl Fn(F, &[F]) -> (F, F) + '_> {
         let switch = Switch::of(p);
-        Some(move |r: F, x: &[F]| {
+        Some(move |r: F, c: &[F]| {
             let rsq = r * r;
             let r2inv = 1.0 / rsq;
-            let mut forcecoul = k * (x[0] * x[1]) * r2inv.sqrt();
+            let mut forcecoul = c[0] * r2inv.sqrt();
             let mut ecoul = forcecoul;
             if rsq > switch.inner2 {
                 // LAMMPS switches the force as it switches the energy; the

@@ -69,6 +69,23 @@ impl Axis {
         })
     }
 
+    /// Build from lattice spacing. Recovering it from the rounded upper
+    /// edge can shift internal faces by one or more representable values.
+    pub(crate) fn from_spacing(min: F, width: F, n_bins: usize) -> Result<Self, ComputeError> {
+        let max = min + n_bins as F * width;
+        let axis = Self::new(min, max, n_bins)?;
+        // Rounding the upper face can shrink the effective voxel width.
+        for step in [width, axis.width] {
+            if !step.is_finite() || min + step <= min || max - step >= max {
+                return Err(ComputeError::OutOfRange {
+                    field: "LabDensity voxel width",
+                    value: step.to_string(),
+                });
+            }
+        }
+        Ok(Self { width, ..axis })
+    }
+
     /// Lower edge of bin 0.
     pub fn min(&self) -> F {
         self.min
@@ -84,7 +101,7 @@ impl Axis {
         self.n_bins
     }
 
-    /// Bin width, `(max − min) / n_bins`.
+    /// Bin width, supplied directly or computed as `(max − min) / n_bins`.
     pub fn width(&self) -> F {
         self.width
     }
@@ -118,16 +135,27 @@ impl Axis {
     /// scale) is hoisted out of the loop.
     #[inline]
     pub fn index(&self, x: F) -> Result<Option<usize>, ComputeError> {
-        // In range first: NaN fails both comparisons and ±∞ lies outside
-        // the finite bounds, so the finiteness check runs only off the hot
-        // path.
-        if x >= self.min && x < self.max {
-            return Ok(Some(self.locate(x)));
+        self.indexer(UpperEdge::Open)(x)
+    }
+
+    /// Prepare the lookup once when a dynamic visitor prevents
+    /// the compiler from hoisting the two divisions out of the pair loop.
+    #[inline]
+    pub(crate) fn indexer(
+        &self,
+        upper: UpperEdge,
+    ) -> impl Fn(F) -> Result<Option<usize>, ComputeError> {
+        let scale = self.n_bins as F / (self.max - self.min);
+        let margin = self.guess_margin();
+        move |x| {
+            if x >= self.min && (x < self.max || (upper == UpperEdge::Closed && x == self.max)) {
+                return Ok(Some(self.locate(x, scale, margin)));
+            }
+            if !x.is_finite() {
+                return Err(Self::non_finite());
+            }
+            Ok(None)
         }
-        if !x.is_finite() {
-            return Err(Self::non_finite());
-        }
-        Ok(None)
     }
 
     /// Like [`index`](Self::index), with the upper edge closed: `x = max` is
@@ -139,13 +167,7 @@ impl Axis {
     /// [`ComputeError::NonFinite`] for a NaN or infinite sample.
     #[inline]
     pub fn index_closed(&self, x: F) -> Result<Option<usize>, ComputeError> {
-        if !x.is_finite() {
-            return Err(Self::non_finite());
-        }
-        if x < self.min || x > self.max {
-            return Ok(None);
-        }
-        Ok(Some(self.locate(x)))
+        self.indexer(UpperEdge::Closed)(x)
     }
 
     /// The bin holding `x` under the `upper` edge rule: [`index`](Self::index)
@@ -174,15 +196,14 @@ impl Axis {
     /// correction decides, which makes the result independent of how the
     /// guess rounds.
     #[inline]
-    fn locate(&self, x: F) -> usize {
+    fn locate(&self, x: F, scale: F, margin: F) -> usize {
         let last = self.n_bins - 1;
-        let t = (x - self.min) * (self.n_bins as F / (self.max - self.min));
+        let t = (x - self.min) * scale;
         let guess = (t as usize).min(last);
         // Exact: `guess as F` is an integer in `[t − 1, t]` (Sterbenz), so
         // the subtraction does not round. A clamped guess (`t ≥ n_bins`) has
         // `frac ≥ 1` and takes the edge path.
         let frac = t - guess as F;
-        let margin = self.guess_margin();
         if frac > margin && frac < 1.0 - margin {
             return guess;
         }
@@ -210,7 +231,10 @@ impl Axis {
     /// `n · u · (4.01 + |min| / (max − min))` bins. A margin above their sum
     /// orders `x` against both edges of `⌊t⌋` the way the comparison would.
     /// This returns `n · 2u · (8 + (|min| + |max|) / (max − min))`, over
-    /// twice the sum; a margin of ½ or more disables the shortcut.
+    /// twice the sum for a bounds-derived width. With supplied spacing,
+    /// rounding `min + n · width` instead adds at most another `n · u ·
+    /// (2 + |max| / (max − min))` bins, also covered by this margin.
+    /// A margin of ½ or more disables the shortcut.
     #[inline]
     fn guess_margin(&self) -> F {
         self.n_bins as F
@@ -383,6 +407,19 @@ mod tests {
                     by_edges(&axis, x),
                     "axis ({min}, {max}, {n}), x = {x:e}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn supplied_spacing_matches_explicit_faces() {
+        for (min, width) in [(0., 0.1), (-1.3, 0.2), (1.0e6, 0.07)] {
+            let axis = Axis::from_spacing(min, width, 3).unwrap();
+            for i in 1..3 {
+                let face = min + i as F * width;
+                assert_eq!(axis.index_closed(face.next_down()).unwrap(), Some(i - 1));
+                assert_eq!(axis.index_closed(face).unwrap(), Some(i));
+                assert_eq!(axis.index_closed(face.next_up()).unwrap(), Some(i));
             }
         }
     }

@@ -2,28 +2,54 @@
 
 use std::sync::LazyLock;
 
+use crate::compute::ElapsedMsd;
+use crate::compute::HelixGeometry;
+use crate::compute::LinearDensity;
+use crate::compute::PersistenceLength;
+use crate::compute::ProteinTorsions;
+use crate::compute::Rmsd;
+use crate::compute::Rmsf;
+use crate::compute::SiteRdf;
 use crate::compute::{
-    AngularSeparationGlobal, AngularSeparationNeighbor, BondOrientationalOrder, CenterOfMass,
-    CloseContacts, Cluster, CombinedDistribution, ComputeSpec, ConductivitySumRule,
-    ContinuousCoordination, CorrelationFunction, Correlator, Cubatic, CumulativeTrapezoid,
-    CurrentAcf, DebyeFit, Derivative, Described, DiffractionPattern, DipoleAcf,
-    DipoleAutocorrelationSpectrum, DipoleMoment, DipoleRateCrossSpectrum, DistributionFunction,
-    EinsteinHelfandSpectrum, EnergyDrift, EnvironmentMatch, FreeVolume, GaussianDensity,
-    GreenKuboSpectrum, GyrationTensor, HBonds, Hexatic, InertiaTensor, InternalCoordinate,
-    KineticEnergy, Kmeans, KramersKronig, LinearFit, LocalBondProjection, LocalDensity,
-    LocalDescriptors, Msd, Nematic, OnsagerCorrelation, PairPresence, Pca, Percolation, Plateau,
-    Pmft, PolarizabilityParts, PoreSizeDistribution, R12, RamanSpectrum, Rdf, ReorientationAcf,
-    RingPiercing, RotationalAutocorrelation, RouteAgreement, SolidLiquid, SpatialDistribution,
-    Spectrum, SphereVoxelization, StaticDielectric, StaticStructureFactorDebye,
-    StaticStructureFactorDirect, Steinhardt, Survival, Ttcf, Unwrap, Vacf, VanHove, Xy, Xyt, Xyz,
+    AngularSeparationGlobal, AngularSeparationNeighbor, BinaryTransport, BondOrientationalOrder,
+    CenterOfMass, CloseContacts, Cluster, CombinedDistribution, ComputeSpec, ConductivitySumRule,
+    ContactSurvival, ContinuousCoordination, CoordinationEnvironment, CorrelationFunction,
+    Correlator, Cubatic, CumulativeTrapezoid, CurrentAcf, DebyeFit, Derivative, Described,
+    DiffractionPattern, DipoleAcf, DipoleAutocorrelationSpectrum, DipoleMoment,
+    DipoleRateCrossSpectrum, DisplacementShells, DistributionFunction, EinsteinHelfandSpectrum,
+    EnergyDrift, EnvironmentMatch, FreeVolume, GaussianDensity, GreenKuboSpectrum, GyrationTensor,
+    HBonds, Hexatic, InertiaTensor, InternalCoordinate, KineticEnergy, Kmeans, KramersKronig,
+    LabDensity, LinearFit, LocalBondProjection, LocalDensity, LocalDescriptors, MassDensity, Msd,
+    Nematic, OnsagerCorrelation, OriginMoments, PairPresence, Pca, Percolation, Plateau, Pmft,
+    PolarizabilityParts, PoreSizeDistribution, R12, RamanSpectrum, Rdf, ReorientationAcf,
+    RingPiercing, RotationalAutocorrelation, RouseModes, RouteAgreement, SiteExchange, SolidLiquid,
+    SpatialDistribution, Spectrum, SphereVoxelization, StateTransitions, StaticDielectric,
+    StaticStructureFactorDebye, StaticStructureFactorDirect, Steinhardt, Survival, TorsionStates,
+    Ttcf, Unwrap, Vacf, VanHove, Xy, Xyt, Xyz,
 };
+use crate::compute::{Bat, BatCartesian, BatOrder};
 
 static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
     [
         // time series: the estimator, its surfaces, the series operations
         Correlator::spec(),
         Msd::spec(),
+        ElapsedMsd::spec(),
+        PersistenceLength::spec(),
         Vacf::spec(),
+        BinaryTransport::spec(),
+        Rmsd::spec(),
+        RouseModes::spec(),
+        OriginMoments::spec(),
+        BatOrder::spec(),
+        Bat::spec(),
+        BatCartesian::spec(),
+        ProteinTorsions::spec(),
+        TorsionStates::spec(),
+        StateTransitions::spec(),
+        CoordinationEnvironment::spec(),
+        SiteExchange::spec(),
+        DisplacementShells::spec(),
         OnsagerCorrelation::spec(),
         DipoleAcf::spec(),
         CurrentAcf::spec(),
@@ -31,7 +57,9 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         ReorientationAcf::spec(),
         RotationalAutocorrelation::spec(),
         Survival::spec(),
+        ContactSurvival::spec(),
         EnergyDrift::spec(),
+        Rmsf::spec(),
         Derivative::spec(),
         Unwrap::spec(),
         Spectrum::spec(),
@@ -55,10 +83,14 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         RamanSpectrum::spec(),
         // binned and gridded structure
         Rdf::spec(),
+        SiteRdf::spec(),
         CorrelationFunction::spec(),
+        MassDensity::spec(),
+        LinearDensity::spec(),
         LocalDensity::spec(),
         GaussianDensity::spec(),
         SphereVoxelization::spec(),
+        LabDensity::spec(),
         SpatialDistribution::spec(),
         DistributionFunction::<InternalCoordinate>::spec(),
         CombinedDistribution::<2>::spec(),
@@ -69,6 +101,7 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         PairPresence::spec(),
         VanHove::spec(),
         HBonds::spec(),
+        HelixGeometry::spec(),
         // order and environment
         Steinhardt::spec(),
         Hexatic::spec(),
@@ -91,12 +124,14 @@ static ALL: LazyLock<Vec<ComputeSpec>> = LazyLock::new(|| {
         Percolation::spec(),
         RingPiercing::spec(),
         CloseContacts::spec(),
+        crate::compute::ResidueContacts::spec(),
         CenterOfMass::spec(),
         GyrationTensor::spec(),
         InertiaTensor::spec(),
         Pca::spec(),
         Kmeans::spec(),
         FreeVolume::spec(),
+        crate::compute::Sasa::spec(),
         PoreSizeDistribution::spec(),
     ]
     .into_iter()

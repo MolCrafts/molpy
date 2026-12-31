@@ -2,7 +2,7 @@
 //! [`Correlator`], its named surfaces ([`Msd`], [`Vacf`], …), and the series
 //! operations ([`Derivative`], [`Unwrap`], [`Spectrum`]).
 //!
-//! The sample interval `dt` is data: it is a field of every `compute` call.
+//! Regular samples supply `dt`. ElapsedMsd takes each frame’s physical `time`.
 //! `Msd` and `Vacf` are frame-form, as their core types are accumulator-only:
 //! `compute` takes one record per frame and folds them, in order, through
 //! the core accumulator (`accumulator → push → finish`).
@@ -120,6 +120,42 @@ impl Msd {
                 a: a.view(),
                 b: None,
                 dt: data.scalar("dt")?,
+                simbox: simbox.as_ref(),
+            })?;
+        }
+        Ok(accumulator.finish()?.into())
+    }
+}
+
+output! {
+    /// Sorted lag_times, origin counts (all frames at zero), mean and per_item MSD.
+    ElapsedMsdResult => mc::ElapsedMsdResult
+}
+
+/// All-origin MSD grouped by exact elapsed time.
+#[derive(Default)]
+#[wasm_bindgen]
+pub struct ElapsedMsd {
+    inner: mc::ElapsedMsd,
+}
+
+#[wasm_bindgen]
+impl ElapsedMsd {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records with continuous positions `a`, strictly increasing `time` and optional `simbox`.
+    pub fn compute(&self, frames: &JsValue) -> Result<ElapsedMsdResult, JsError> {
+        let mut accumulator = self.inner.accumulator();
+        for frame in records(frames, "ElapsedMsd")? {
+            let data = Fields::new(&frame, "ElapsedMsd")?;
+            let a = data.matrix("a", Some(3))?;
+            let simbox = data.opt_simbox("simbox")?;
+            accumulator.push(mc::ElapsedMsdFrame {
+                a: a.view(),
+                time: data.scalar("time")?,
                 simbox: simbox.as_ref(),
             })?;
         }
@@ -540,10 +576,323 @@ impl Spectrum {
     }
 }
 
+/// Continuous pair survival conditional on fully observed occupied origins.
+#[wasm_bindgen]
+pub struct ContactSurvival {
+    inner: mc::ContactSurvival,
+}
+#[wasm_bindgen]
+impl ContactSurvival {
+    #[wasm_bindgen(constructor)]
+    pub fn new(cutoff: f64, max_lag: usize) -> Result<ContactSurvival, JsError> {
+        Ok(Self {
+            inner: mc::ContactSurvival::new(cutoff, max_lag)?,
+        })
+    }
+    /// One `{ pairs, dt }` record per snapshot.
+    pub fn compute(&self, frames: &JsValue) -> Result<TimeCorrelation, JsError> {
+        let mut acc = self.inner.accumulator();
+        for frame in records(frames, "ContactSurvival")? {
+            let data = Fields::new(&frame, "ContactSurvival")?;
+            let pairs = data.neighbors("pairs")?;
+            acc.push(mc::ContactFrame {
+                pairs: &*pairs,
+                dt: data.scalar("dt")?,
+            })?;
+        }
+        Ok(acc.finish()?.into())
+    }
+}
+
+output! {
+    /// Einstein coefficients in m²/s, conductivities in mS/cm and t_plus.
+    BinaryTransportResult => mc::BinaryTransportResult
+}
+/// Einstein transport of a 1:1 salt.
+#[wasm_bindgen]
+pub struct BinaryTransport {
+    inner: mc::BinaryTransport,
+}
+#[wasm_bindgen]
+impl BinaryTransport {
+    #[wasm_bindgen(constructor)]
+    pub fn new(charge: f64) -> Result<BinaryTransport, JsError> {
+        Ok(Self {
+            inner: mc::BinaryTransport::new(charge)?,
+        })
+    }
+    /// `{ correlation, pairs, volume, temperature }`, with volume in nm³.
+    pub fn compute(&self, data: &JsValue) -> Result<BinaryTransportResult, JsError> {
+        let data = Fields::new(data, "BinaryTransport")?;
+        let curve = data.handle::<TimeCorrelation>("correlation", "TimeCorrelation")?;
+        Ok(self
+            .inner
+            .compute(mc::BinaryTransportInput {
+                correlation: &curve.inner,
+                pairs: data.index("pairs")?,
+                volume: data.scalar("volume")?,
+                temperature: data.scalar("temperature")?,
+            })?
+            .into())
+    }
+}
+
+output! {
+    /// Cosine modes of contiguous equal-length linear chains.
+    RouseModesResult => mc::RouseModesResult
+}
+/// Cosine modes of contiguous equal-length linear chains.
+#[wasm_bindgen]
+pub struct RouseModes {
+    inner: mc::RouseModes,
+}
+#[wasm_bindgen]
+impl RouseModes {
+    #[wasm_bindgen(constructor)]
+    pub fn new(beads: usize, modes: usize) -> Result<RouseModes, JsError> {
+        Ok(Self {
+            inner: mc::RouseModes::new(beads, modes)?,
+        })
+    }
+    /// Supply `{ positions }`.
+    pub fn compute(&self, data: &JsValue) -> Result<RouseModesResult, JsError> {
+        let data = Fields::new(data, "RouseModes")?;
+        let positions = data.cube("positions")?;
+        Ok(self
+            .inner
+            .compute(mc::RouseModesInput {
+                positions: positions.view(),
+            })?
+            .into())
+    }
+}
+
+output! {
+    /// Lagged vector moments grouped by the label at each time origin.
+    OriginMomentsResult => mc::OriginMomentsResult
+}
+/// Lagged vector moments grouped by the label at each time origin.
+#[wasm_bindgen]
+pub struct OriginMoments {
+    inner: mc::OriginMoments,
+}
+#[wasm_bindgen]
+impl OriginMoments {
+    #[wasm_bindgen(constructor)]
+    pub fn new(n_groups: usize, stride: usize) -> Result<OriginMoments, JsError> {
+        Ok(Self {
+            inner: mc::OriginMoments::new(n_groups, stride)?,
+        })
+    }
+    /// Supply `{ vectors, groups, lags }`.
+    pub fn compute(&self, data: &JsValue) -> Result<OriginMomentsResult, JsError> {
+        let data = Fields::new(data, "OriginMoments")?;
+        let vectors = data.cube("vectors")?;
+        let groups = data.matrix("groups", None)?;
+        let lags = data.indices("lags")?;
+        Ok(self
+            .inner
+            .compute(mc::OriginMomentsInput {
+                vectors: vectors.view(),
+                groups: groups.view(),
+                lags: &lags,
+            })?
+            .into())
+    }
+}
+
+output! {
+    /// Signed rotamers, unit-circle coordinates and adjacent simultaneous jumps.
+    TorsionStatesResult => mc::TorsionStatesResult
+}
+/// Signed rotamers, unit-circle coordinates and adjacent simultaneous jumps.
+#[wasm_bindgen]
+pub struct TorsionStates {
+    inner: mc::TorsionStates,
+}
+#[wasm_bindgen]
+impl TorsionStates {
+    #[wasm_bindgen(constructor)]
+    pub fn new(trans_cutoff: f64, chain_length: usize) -> Result<TorsionStates, JsError> {
+        Ok(Self {
+            inner: mc::TorsionStates::new(trans_cutoff, chain_length)?,
+        })
+    }
+    /// Supply `{ angles }`.
+    pub fn compute(&self, data: &JsValue) -> Result<TorsionStatesResult, JsError> {
+        let data = Fields::new(data, "TorsionStates")?;
+        let angles = data.matrix("angles", None)?;
+        Ok(self
+            .inner
+            .compute(mc::TorsionStatesInput {
+                angles: angles.view(),
+            })?
+            .into())
+    }
+}
+
+output! {
+    /// Lagged transition kinetics and Chapman–Kolmogorov diagnostics.
+    StateTransitionsResult => mc::StateTransitionsResult
+}
+/// Lagged transition kinetics and Chapman–Kolmogorov diagnostics.
+#[wasm_bindgen]
+pub struct StateTransitions {
+    inner: mc::StateTransitions,
+}
+#[wasm_bindgen]
+impl StateTransitions {
+    #[wasm_bindgen(constructor)]
+    pub fn new(n_states: usize, n_groups: usize) -> Result<StateTransitions, JsError> {
+        Ok(Self {
+            inner: mc::StateTransitions::new(n_states, n_groups)?,
+        })
+    }
+    /// Supply `{ states, groups, lag, dt }`.
+    pub fn compute(&self, data: &JsValue) -> Result<StateTransitionsResult, JsError> {
+        let data = Fields::new(data, "StateTransitions")?;
+        let states = data.matrix("states", None)?;
+        let groups = data.matrix("groups", None)?;
+        let lag = data.index("lag")?;
+        let dt = data.scalar("dt")?;
+        Ok(self
+            .inner
+            .compute(mc::StateTransitionsInput {
+                states: states.view(),
+                groups: groups.view(),
+                lag,
+                dt,
+            })?
+            .into())
+    }
+}
+
+output! {
+    /// Classify polymer donor sites by their bound ions and co-ligands.
+    CoordinationEnvironmentResult => mc::CoordinationEnvironmentResult
+}
+/// Classify polymer donor sites by their bound ions and co-ligands.
+#[wasm_bindgen]
+pub struct CoordinationEnvironment {
+    inner: mc::CoordinationEnvironment,
+}
+#[wasm_bindgen]
+impl CoordinationEnvironment {
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        chain_length: usize,
+        donor_cutoff: f64,
+        ligand_cutoff: f64,
+    ) -> Result<CoordinationEnvironment, JsError> {
+        Ok(Self {
+            inner: mc::CoordinationEnvironment::new(chain_length, donor_cutoff, ligand_cutoff)?,
+        })
+    }
+    /// Supply `{ donors, ligands }`.
+    pub fn compute(&self, data: &JsValue) -> Result<CoordinationEnvironmentResult, JsError> {
+        let data = Fields::new(data, "CoordinationEnvironment")?;
+        let donors = data.neighbors("donors")?;
+        let ligands = data.neighbors("ligands")?;
+        Ok(self
+            .inner
+            .compute(mc::CoordinationEnvironmentInput {
+                donors: &*donors,
+                ligands: &*ligands,
+            })?
+            .into())
+    }
+}
+
+output! {
+    /// Count persistent site changes within and between linear chains.
+    SiteExchangeResult => mc::SiteExchangeResult
+}
+/// Count persistent site changes within and between linear chains.
+#[wasm_bindgen]
+pub struct SiteExchange {
+    inner: mc::SiteExchange,
+}
+#[wasm_bindgen]
+impl SiteExchange {
+    #[wasm_bindgen(constructor)]
+    pub fn new(chain_length: usize, min_frames: usize) -> Result<SiteExchange, JsError> {
+        Ok(Self {
+            inner: mc::SiteExchange::new(chain_length, min_frames)?,
+        })
+    }
+    /// Supply `{ nearest, dt }`.
+    pub fn compute(&self, data: &JsValue) -> Result<SiteExchangeResult, JsError> {
+        let data = Fields::new(data, "SiteExchange")?;
+        let nearest = data.matrix("nearest", None)?;
+        let dt = data.scalar("dt")?;
+        Ok(self
+            .inner
+            .compute(mc::SiteExchangeInput {
+                nearest: nearest.view(),
+                dt,
+            })?
+            .into())
+    }
+}
+
+output! {
+    /// Distinct displacement dot products by initial radial or chain separation.
+    DisplacementShellsResult => mc::DisplacementShellsResult
+}
+/// Distinct displacement dot products by initial radial or chain separation.
+#[wasm_bindgen]
+pub struct DisplacementShells {
+    inner: mc::DisplacementShells,
+}
+#[wasm_bindgen]
+impl DisplacementShells {
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        n_bins: usize,
+        stride: usize,
+        self_query: bool,
+        chain_length: usize,
+    ) -> Result<DisplacementShells, JsError> {
+        Ok(Self {
+            inner: mc::DisplacementShells::new(n_bins, stride, self_query, chain_length)?,
+        })
+    }
+    /// Supply `{ a, b, initial_a, initial_b, boxes, lags }`.
+    pub fn compute(&self, data: &JsValue) -> Result<DisplacementShellsResult, JsError> {
+        let data = Fields::new(data, "DisplacementShells")?;
+        let a = data.cube("a")?;
+        let b = data.cube("b")?;
+        let initial_a = data.cube("initial_a")?;
+        let initial_b = data.cube("initial_b")?;
+        let boxes = data.boxes("boxes")?;
+        let lags = data.indices("lags")?;
+        Ok(self
+            .inner
+            .compute(mc::DisplacementShellsInput {
+                a: a.view(),
+                b: b.view(),
+                initial_a: initial_a.view(),
+                initial_b: initial_b.view(),
+                boxes: &boxes,
+                lags: &lags,
+            })?
+            .into())
+    }
+}
+
 described!(
     Correlator => mc::Correlator,
+    ElapsedMsd => mc::ElapsedMsd,
     Msd => mc::Msd,
     Vacf => mc::Vacf,
+    BinaryTransport => mc::BinaryTransport,
+    RouseModes => mc::RouseModes,
+    OriginMoments => mc::OriginMoments,
+    TorsionStates => mc::TorsionStates,
+    StateTransitions => mc::StateTransitions,
+    CoordinationEnvironment => mc::CoordinationEnvironment,
+    SiteExchange => mc::SiteExchange,
+    DisplacementShells => mc::DisplacementShells,
     OnsagerCorrelation => mc::OnsagerCorrelation,
     DipoleAcf => mc::DipoleAcf,
     CurrentAcf => mc::CurrentAcf,
@@ -551,6 +900,7 @@ described!(
     ReorientationAcf => mc::ReorientationAcf,
     RotationalAutocorrelation => mc::RotationalAutocorrelation,
     Survival => mc::Survival,
+    ContactSurvival => mc::ContactSurvival,
     EnergyDrift => mc::EnergyDrift,
     Derivative => mc::Derivative,
     Unwrap => mc::Unwrap,

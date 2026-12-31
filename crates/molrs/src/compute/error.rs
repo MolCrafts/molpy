@@ -1,10 +1,8 @@
 //! [`ComputeError`] — the one error type of every [`Compute`](crate::compute::Compute),
 //! [`Accumulate`](crate::compute::Accumulate) and configuration setter.
 //!
-//! Compute reads no frames, so no variant speaks of a missing block, column or
-//! box: whatever an analysis needs is a typed field of its `Input`, and the
-//! compiler has already checked that it is there. What is left to go wrong is
-//! the data itself — a length that does not match, an array of the wrong
+//! Analysis inputs are typed, but their contents can still be invalid.
+//! Examples include missing topology metadata, a length mismatch, an array of the wrong
 //! shape, a NaN, a value outside its physical range, nothing to analyse, a
 //! name that is not one of a choice's canonical names, a trajectory still
 //! wrapped into its box. Each variant names the offending input, so the

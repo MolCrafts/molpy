@@ -32,7 +32,10 @@ def test_one_step_writes_energy_and_forces_onto_the_frame():
     sim.set_neighbor(mp.core.NeighborList(3.0), skin=0.5)
     sim.set_evaluator(mp.ff.potential.PairLjCut(1.0, 1.0, 2.5))
     sim.run(frame, 1)
-    assert np.isfinite(frame.meta["energy"]) and frame.meta["energy"] != 0.0
+    assert (
+        np.isfinite(frame.meta["potential_energy"])
+        and frame.meta["potential_energy"] != 0.0
+    )
     assert np.isfinite(np.asarray(frame["atoms"]["fx"])).all()
 
 

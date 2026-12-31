@@ -142,6 +142,25 @@ impl StyleRefusal {
     }
 }
 
+/// A form's per-term coefficients ([`ScalarForm::coefficients`]): `width`
+/// of them, written into `out[..width]` by `prepare(inputs, out)`.
+pub struct Coefficients<P> {
+    pub width: usize,
+    pub prepare: P,
+}
+
+/// What writes a term's coefficients from its inputs:
+/// `prepare(inputs, out)` ([`Coefficients`]).
+pub trait Prepare: Fn(&[F], &mut [F]) {}
+
+impl<P: Fn(&[F], &mut [F])> Prepare for P {}
+
+impl<P: Prepare> Coefficients<P> {
+    pub fn new(width: usize, prepare: P) -> Self {
+        Self { width, prepare }
+    }
+}
+
 /// An energy `E(q; p)` of one coordinate per term.
 ///
 /// `q[t]` is term `t`'s coordinate, the category's
@@ -185,11 +204,29 @@ pub trait ScalarForm: Send + Sync + 'static {
         Ok(())
     }
 
+    /// The part of the law that depends on a term's inputs alone, prepared
+    /// once from the style parameters: [`Coefficients`], whose `prepare(inputs,
+    /// out)` writes the term's `width` coefficients into `out` from its
+    /// per-term inputs (those of [`pointwise`](Self::pointwise)). A form that
+    /// states coefficients has a law reading them in place of the inputs, so
+    /// a combining rule, a mixed prefactor or a value at the cutoff is
+    /// computed once per term a kernel can resolve ahead (a compiled pair
+    /// list's rows, a type table's cells) instead of at every evaluation —
+    /// LAMMPS's `init_one`. Default: `None`, the law reads the inputs.
+    fn coefficients(&self, style: &ParamColumns<'_>) -> Option<Coefficients<impl Prepare + '_>>
+    where
+        Self: Sized,
+    {
+        let _ = style;
+        None::<Coefficients<fn(&[F], &mut [F])>>
+    }
+
     /// The force law of one term, prepared once from the style parameters
     /// `style` ([`ParamColumns::style_num`], [`ParamColumns::style_text`]):
-    /// `law(q, inputs)` is `(e, dE/dq)` of a term at `q` whose per-term
-    /// inputs — the form's [`inputs`](Self::inputs) that are not style
-    /// parameters, in that order — are `inputs`. It must price exactly what
+    /// `law(q, x)` is `(e, dE/dq)` of a term at `q` whose per-term inputs —
+    /// the form's [`inputs`](Self::inputs) that are not style parameters, in
+    /// that order — are `x`, or whose [`coefficients`](Self::coefficients)
+    /// are `x` when the form states them. It must price exactly what
     /// [`eval`](Self::eval) prices ([`eval_by_term`] is `eval` written over
     /// it).
     ///
@@ -206,9 +243,9 @@ pub trait ScalarForm: Send + Sync + 'static {
         None::<fn(F, &[F]) -> (F, F)>
     }
 
-    /// The force law of one **pair**, in the squared distance: `law(r², inputs)`
+    /// The force law of one **pair**, in the squared distance: `law(r², x)`
     /// is `(e, −(dE/dr)/r)` — LAMMPS's `fpair`, the factor of the separation
-    /// that is the force on the second atom — with the per-term inputs of
+    /// that is the force on the second atom — with the `x` of
     /// [`pointwise`](Self::pointwise). A monomorphized pair kernel calls this
     /// one; a law that is a function of `r²` (a 12-6 Lennard-Jones, CHARMM's
     /// switch) overrides it and writes [`pointwise`](Self::pointwise) over it,
@@ -219,9 +256,9 @@ pub trait ScalarForm: Send + Sync + 'static {
         Self: Sized,
     {
         let law = self.pointwise(style)?;
-        Some(move |r2: F, inputs: &[F]| {
+        Some(move |r2: F, x: &[F]| {
             let r = r2.sqrt();
-            let (e, de) = law(r, inputs);
+            let (e, de) = law(r, x);
             (e, -de / r)
         })
     }
@@ -229,8 +266,10 @@ pub trait ScalarForm: Send + Sync + 'static {
 
 /// `form`'s [`ScalarForm::eval`] written over its
 /// [`pointwise`](ScalarForm::pointwise) law: each term's per-term inputs
-/// gathered by name, the law applied term by term — what a form that
-/// provides a law states as its batch evaluation.
+/// gathered by name, prepared into its
+/// [`coefficients`](ScalarForm::coefficients) when the form states them, the
+/// law applied term by term — what a form that provides a law states as its
+/// batch evaluation.
 ///
 /// # Panics
 ///
@@ -245,6 +284,7 @@ pub fn eval_by_term<Fm: ScalarForm>(
     let law = form
         .pointwise(p)
         .expect("a form evaluated by term provides a pointwise law");
+    let coefficients = form.coefficients(p);
     let names: Vec<String> = form
         .inputs()
         .into_iter()
@@ -252,11 +292,19 @@ pub fn eval_by_term<Fm: ScalarForm>(
         .collect();
     let cols: Vec<&[F]> = names.iter().map(|name| p.input(name)).collect();
     let mut inputs = vec![0.0; cols.len()];
+    let mut prepared = vec![0.0; coefficients.as_ref().map_or(0, |c| c.width)];
     for t in 0..q.len() {
         for (v, col) in inputs.iter_mut().zip(&cols) {
             *v = col[t];
         }
-        (e[t], de_dq[t]) = law(q[t], &inputs);
+        let x = match &coefficients {
+            Some(c) => {
+                (c.prepare)(&inputs, &mut prepared);
+                &prepared[..]
+            }
+            None => &inputs[..],
+        };
+        (e[t], de_dq[t]) = law(q[t], x);
     }
 }
 

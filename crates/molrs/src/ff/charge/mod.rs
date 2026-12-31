@@ -1,4 +1,7 @@
-//! Charge models: molecule in, charges out.
+//! Charge models and local frames for permanent multipoles.
+//!
+//! [`EspGrid`] evaluates point multipoles and fits charges at a fixed molecular charge.
+//! [`MultipoleFrames`] assigns local axes from topology and evaluates them on conformations.
 //!
 //! One trait, [`ChargeModel`], and the models behind it:
 //!
@@ -87,12 +90,18 @@
 
 mod bcc;
 mod error;
+mod esp;
 mod gasteiger;
 mod model;
 mod mulliken;
+mod multipole;
+mod slater;
 
 pub use bcc::{BccModel, BccParameterSet};
 pub use error::ChargeError;
+pub use esp::EspGrid;
 pub use gasteiger::GasteigerModel;
 pub use model::ChargeModel;
 pub use mulliken::MullikenModel;
+pub use multipole::{MultipoleAxis, MultipoleFrames};
+pub use slater::{AtomicMultipoles, SlaterShells, molecular_dipoles, molecular_moments};

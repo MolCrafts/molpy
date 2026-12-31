@@ -1,11 +1,11 @@
 //! MMFF94 atom-type assignment.
 //!
-//! Faithful port of `MMFFMolProperties::setMMFFHeavyAtomType` and
+//! Based on `MMFFMolProperties::setMMFFHeavyAtomType` and
 //! `MMFFMolProperties::setMMFFHydrogenType` from RDKit
 //! `Code/GraphMol/ForceFieldHelpers/MMFF/AtomTyper.cpp`
-//! (BSD-3, RDKit contributors). The element-by-element decision tree is
-//! reproduced branch-for-branch; comments name the MMFF symbolic type for
-//! each numeric assignment, mirroring the source.
+//! (BSD-3, RDKit contributors). Comments give the symbolic type for each
+//! assignment. The nitrogen delocalization test combines evidence across
+//! all substituents so an unrelated neighbour cannot hide conjugation.
 //!
 //! Bond-type queries (`getBondType()`) read the post-aromaticity bond
 //! orders (ring bonds promoted to `Aromatic`); total-bond-order /
@@ -537,29 +537,21 @@ fn nitrogen_3nbr_deloc_type(
     let mut is_ncn_plus = false;
     let mut is_ngd_plus = false;
     let mut is_nnn_or_nnc = false;
-    let mut is_nbr_c = false;
-    let mut is_nbr_benzene_c = false;
-    let mut element_double_bonded_to_c: u8 = 0;
-    let mut element_triple_bonded_to_c: u8 = 0;
-    // The C++ source reads nObondedToC / nSbondedToC *after* the neighbour
-    // loop; they retain the values computed for the last carbon neighbour.
-    let mut n_o_bonded_to_c = 0usize;
-    let mut n_s_bonded_to_c = 0usize;
+    let mut conjugated = false;
+    let benzene_carbon =
+        |a: usize| topo.atno[a] == 6 && topo.is_atom_in_aromatic_ring_of_size(a, 6);
+    let is_nbr_benzene_c = topo.nbrs[i].iter().copied().any(benzene_carbon);
 
     for &nbr in &topo.nbrs[i] {
         if topo.atno[nbr] == 6 {
-            is_nbr_c = true;
-            if topo.is_aromatic[nbr] && topo.is_atom_in_ring_of_size(nbr, 6) {
-                is_nbr_benzene_c = true;
-            }
+            // Count a candidate NCN group locally. Evidence for delocalization
+            // or a competing functional group survives the next carbon.
+            let mut has_double_n = false;
+            let mut has_aromatic_os = false;
             let mut n_n2_bonded_to_c = 0;
             let mut n_n3_bonded_to_c = 0;
             let mut n_formal_charge = 0;
             let mut n_in_arom6 = 0;
-            n_o_bonded_to_c = 0;
-            n_s_bonded_to_c = 0;
-            element_double_bonded_to_c = 0;
-            element_triple_bonded_to_c = 0;
             for (p2, &nbr2) in topo.nbrs[nbr].iter().enumerate() {
                 let bo = topo.nbr_order[nbr][p2];
                 if bo == BondOrder::Double && (topo.atno[nbr2] == 8 || topo.atno[nbr2] == 16) {
@@ -571,10 +563,12 @@ fn nitrogen_3nbr_deloc_type(
                             || (topo.atno[nbr2] == 7
                                 && topo.rings.n_atom_rings(topo.id(nbr2)) == 1)))
                 {
-                    element_double_bonded_to_c = topo.atno[nbr2];
+                    has_double_n |= topo.atno[nbr2] == 7;
+                    conjugated |= matches!(topo.atno[nbr2], 6 | 7 | 15);
                 }
                 if bo == BondOrder::Triple {
-                    element_triple_bonded_to_c = topo.atno[nbr2];
+                    conjugated |= topo.atno[nbr2] == 6;
+                    *is_nso2_or_nso3_or_ncn |= topo.atno[nbr2] == 7;
                 }
                 if topo.atno[nbr2] == 7 && topo.total_degree(nbr2) == 3 {
                     if topo.formal_charge[nbr2] == 1 {
@@ -597,16 +591,10 @@ fn nitrogen_3nbr_deloc_type(
                 {
                     n_n2_bonded_to_c += 1;
                 }
-                if topo.is_aromatic[nbr2] {
-                    if topo.atno[nbr2] == 8 {
-                        n_o_bonded_to_c += 1;
-                    }
-                    if topo.atno[nbr2] == 16 {
-                        n_s_bonded_to_c += 1;
-                    }
-                }
+                has_aromatic_os |= topo.is_aromatic[nbr2] && matches!(topo.atno[nbr2], 8 | 16);
             }
-            if element_double_bonded_to_c == 7 {
+            conjugated |= benzene_carbon(nbr) && !has_aromatic_os;
+            if has_double_n {
                 if n_n3_bonded_to_c == 2
                     && n_n2_bonded_to_c == 0
                     && n_formal_charge > 0
@@ -650,25 +638,14 @@ fn nitrogen_3nbr_deloc_type(
         }
     }
 
-    if is_nbr_c {
-        if element_triple_bonded_to_c == 7 {
-            *is_nso2_or_nso3_or_ncn = true;
-        }
-        if is_ncn_plus {
-            return Some(55); // NCN+
-        }
-        if is_ngd_plus {
-            return Some(56); // NGD+
-        }
-        if (!is_nco_or_ncs && !*is_nso2_or_nso3_or_ncn)
-            && (((n_o_bonded_to_c == 0) && (n_s_bonded_to_c == 0) && is_nbr_benzene_c)
-                || (element_double_bonded_to_c == 6
-                    || element_double_bonded_to_c == 7
-                    || element_double_bonded_to_c == 15
-                    || element_triple_bonded_to_c == 6))
-        {
-            return Some(40); // NC=C/NC=N/NC=P/NC%C
-        }
+    if is_ncn_plus {
+        return Some(55); // NCN+
+    }
+    if is_ngd_plus {
+        return Some(56); // NGD+
+    }
+    if !is_nco_or_ncs && !*is_nso2_or_nso3_or_ncn && conjugated {
+        return Some(40); // NC=C/NC=N/NC=P/NC%C
     }
     if !*is_nso2_or_nso3_or_ncn && (is_nco_or_ncs || is_nnn_or_nnc) {
         return Some(10); // NC=O/NC=S/NN=C/NN=N

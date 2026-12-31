@@ -35,6 +35,8 @@
 
 mod distgeom;
 mod report;
+mod torsion;
+pub use torsion::{rotate_bond, set_dihedral};
 
 /// ETKDGv3 conformer-embedding pipeline (the active [`Conformer`] backend);
 /// reached only through [`Conformer::generate`].
@@ -142,6 +144,10 @@ mod tests {
     use molrs::core::NodeId;
     use molrs::core::PortKind;
     use molrs::core::keys;
+    #[cfg(feature = "smiles")]
+    use molrs::op::vec3::{norm, sub};
+    #[cfg(all(feature = "smiles", feature = "rayon"))]
+    use rayon::prelude::*;
 
     /// `H–C–C–H` with a `$` port on each C–H valence and a `frag_id` on every
     /// atom: four atoms, three bonds, two ports, two distinct fragment labels
@@ -313,36 +319,67 @@ mod tests {
         use crate::conformer::distgeom::DgConstraints;
         use molrs::io::smiles::SmilesIr;
 
-        for smiles in ["c1ccccc1C(=O)OC", "CC(=O)Nc1ccccc1"] {
+        let cases = ["c1ccccc1C(=O)OC", "CC(=O)Nc1ccccc1"]
+            .into_iter()
+            .flat_map(|smiles| (0..5).map(move |seed| (smiles, seed)));
+        #[cfg(feature = "rayon")]
+        let cases = cases.par_bridge();
+        cases.for_each(|(smiles, seed)| {
             let mol = SmilesIr::parse(smiles)
                 .expect("valid SMILES")
                 .to_atomistic()
                 .expect("graph");
-            for seed in 0..5 {
-                let embedder = Conformer::new(true, 0, Some(seed), false, true, true);
-                let (out, _report) = embedder.generate(&mol).expect("embeds");
-                let c = DgConstraints::from_graph(&out).expect("constraints");
-                let p = coords(&out);
-                let dist = |i: usize, j: usize| {
-                    ((p[i][0] - p[j][0]).powi(2)
-                        + (p[i][1] - p[j][1]).powi(2)
-                        + (p[i][2] - p[j][2]).powi(2))
-                    .sqrt()
-                };
-                let pairs = c
-                    .bonds
-                    .iter()
-                    .map(|&[i, j]| (i, j))
-                    .chain(c.angles.iter().map(|a| (a.atoms[0], a.atoms[2])));
-                for (i, j) in pairs {
-                    let (d, lo, hi) = (dist(i, j), c.bounds.lower(i, j), c.bounds.upper(i, j));
+            let embedder = Conformer::new(true, 0, Some(seed), false, true, true);
+            let (out, _) = embedder.generate(&mol).expect("embeds");
+            let c = DgConstraints::from_graph(&out).expect("constraints");
+            let p = coords(&out);
+            let pairs = c
+                .bonds
+                .iter()
+                .map(|&[i, j]| (i, j))
+                .chain(c.angles.iter().map(|a| (a.atoms[0], a.atoms[2])));
+            for (i, j) in pairs {
+                let d = norm(sub(p[i], p[j]));
+                let (lo, hi) = (c.bounds.lower(i, j), c.bounds.upper(i, j));
+                assert!(
+                    d > lo - 0.05 && d < hi + 0.05,
+                    "{smiles} seed {seed}: {i}-{j} at {d:.3} Å, bounds {lo:.3}..{hi:.3}"
+                );
+            }
+        });
+    }
+
+    /// Unspecified tetrahedra in a cage cannot all have the same signed
+    /// volume in atom-table order. Opposite bridges must stay apart.
+    #[cfg(feature = "smiles")]
+    #[test]
+    fn bridged_carbons_stay_separated_without_stereo_tags() {
+        use molrs::io::smiles::SmilesIr;
+
+        let cases = ["C1CC2CCC1C2", "C1C2CCC1CC2", "C12C3C4C1C5C2C3C45"]
+            .into_iter()
+            .flat_map(|text| [0, 140].into_iter().map(move |seed| (text, seed)));
+        #[cfg(feature = "rayon")]
+        let cases = cases.par_bridge();
+        cases.for_each(|(text, seed)| {
+            let m = SmilesIr::parse(text).unwrap().to_atomistic().unwrap();
+            let (mol, _) = Conformer::new(true, 0, Some(seed), false, true, true)
+                .generate(&m)
+                .expect("a bridged hydrocarbon embeds");
+            let x = coords(&mol);
+            let bounds = super::distgeom::DgConstraints::from_graph(&mol)
+                .unwrap()
+                .bounds;
+            for i in 1..m.n_atoms() {
+                for j in 0..i {
+                    let d = norm(sub(x[i], x[j]));
                     assert!(
-                        d > lo - 0.05 && d < hi + 0.05,
-                        "{smiles} seed {seed}: {i}-{j} at {d:.3} Å, bounds {lo:.3}..{hi:.3}"
+                        d > bounds.lower(i, j) * 0.8 && d < bounds.upper(i, j) * 1.2,
+                        "{text} seed {seed}: {i}-{j} distance {d}"
                     );
                 }
             }
-        }
+        });
     }
 
     /// A PEO heptamer's 3D refinement can relieve its torsion strain by
@@ -382,6 +419,130 @@ mod tests {
         ] {
             let (out, _report) = embedder.generate(&frag).expect("ethane embeds");
             assert_eq!(out.n_atoms(), 8);
+        }
+    }
+
+    /// Molecules that share no bond are embedded one by one and set side by
+    /// side: the result is as compact as its molecules, none overlaps another,
+    /// and each keeps its own geometry. Embedded as one problem, molecules
+    /// with no distance between them in the bounds land hundreds of ångströms
+    /// apart.
+    #[cfg(feature = "smiles")]
+    #[test]
+    fn separate_molecules_are_embedded_side_by_side() {
+        use molrs::io::smiles::SmilesIr;
+        use molrs::op::vec3::{norm, sub};
+
+        let mol = SmilesIr::parse("CCO.c1ccccc1.O")
+            .expect("valid SMILES")
+            .to_atomistic()
+            .expect("three molecules");
+        let (out, _report) = conformer().generate(&mol).expect("embeds");
+        assert_eq!(out.n_atoms(), 9 + 12 + 3);
+
+        // Each atom's molecule: the bond graph's components, by row.
+        let ids: Vec<_> = out.atom_ids().collect();
+        let row = |id| ids.iter().position(|&x| x == id).expect("live atom");
+        let mut parent: Vec<usize> = (0..ids.len()).collect();
+        fn root(parent: &mut [usize], mut i: usize) -> usize {
+            while parent[i] != i {
+                i = parent[i];
+            }
+            i
+        }
+        for (_, bond) in out.bonds() {
+            let (a, b) = (row(bond.nodes[0]), row(bond.nodes[1]));
+            let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+            parent[ra] = rb;
+        }
+        let xyz = coords(&out);
+        let molecule: Vec<usize> = (0..ids.len()).map(|i| root(&mut parent, i)).collect();
+
+        let mut extent = 0.0_f64;
+        let mut closest_apart = f64::INFINITY;
+        for i in 0..xyz.len() {
+            for j in i + 1..xyz.len() {
+                let d = norm(sub(xyz[i], xyz[j]));
+                extent = extent.max(d);
+                if molecule[i] != molecule[j] {
+                    closest_apart = closest_apart.min(d);
+                }
+            }
+        }
+        assert!(extent < 25.0, "three small molecules span {extent} Å");
+        assert!(
+            closest_apart > 2.0,
+            "atoms of two molecules {closest_apart} Å apart overlap"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "smiles"))]
+mod stereo_tests {
+    use super::Conformer;
+    use crate::core::keys::STEREO;
+    use crate::io::smiles::SmilesIr;
+    use crate::perceive::{add_hydrogens, assign_stereo};
+
+    fn check_labels(text: &str, seed: u64) {
+        let graph = SmilesIr::parse(text).unwrap().to_atomistic().unwrap();
+        let original = add_hydrogens(&graph).unwrap();
+        let (mut result, _) = Conformer::new(true, 0, Some(seed), false, true, true)
+            .generate(&graph)
+            .unwrap();
+        let mut declared = 0;
+        for id in result.atom_ids().collect::<Vec<_>>() {
+            if result.get_atom(id).unwrap().get_str(STEREO).is_some() {
+                result.clear_atom(id, STEREO).unwrap();
+            }
+        }
+        for id in result.bonds().map(|(id, _)| id).collect::<Vec<_>>() {
+            if result.get_bond(id).unwrap().props.get_str(STEREO).is_some() {
+                result.clear_bond(id, STEREO).unwrap();
+            }
+        }
+        assign_stereo(&mut result).unwrap();
+        for ((_, a), (_, b)) in original.atoms().zip(result.atoms()) {
+            if let Some(label) = a.get_str(STEREO) {
+                assert_eq!(Some(label), b.get_str(STEREO), "{text}, seed {seed}");
+                declared += 1;
+            }
+        }
+        for ((_, a), (_, b)) in original.bonds().zip(result.bonds()) {
+            if let Some(label) = a.props.get_str(STEREO) {
+                assert_eq!(Some(label), b.props.get_str(STEREO), "{text}, seed {seed}");
+                declared += 1;
+            }
+        }
+        assert!(declared > 0, "missing input descriptors for {text}");
+    }
+
+    #[test]
+    fn embedded_tetrahedra_follow_the_declared_bond_order() {
+        for text in [
+            "F[C@](Cl)(Br)I",
+            "F[C@@](Cl)(Br)I",
+            "N[C@@H](C)C(=O)O",
+            "C[C@H](F)[C@@H](Cl)Br",
+            "F[Si@@](Cl)(Br)I",
+        ] {
+            check_labels(text, 140);
+        }
+    }
+
+    #[test]
+    fn double_bond_geometry_survives_embedding_and_refinement() {
+        for text in [
+            "F/C=C/F",
+            r"F/C=C\F",
+            "C/C=N/O",
+            r"C/C=N\O",
+            r"C/C=C(/F)Cl",
+            r"F/C=C/C=C\Br",
+        ] {
+            for seed in [0, 140] {
+                check_labels(text, seed);
+            }
         }
     }
 }

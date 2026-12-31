@@ -16,6 +16,41 @@ def test_box_exposes_native_minimum_image_geometry():
     np.testing.assert_allclose(box.distances(r1[None], r2[None]), [2.0])
 
 
+def test_close_pair_uses_distinct_rows_and_the_box_boundary():
+    points = np.array([[0.0, 0.0, 0.0], [9.75, 0.0, 0.0]])
+    free = mp.Box(mp.core.Cell.undefined())
+    assert not free.has_close_pair(points, 0.25)
+    assert mp.Box.cube(10).has_close_pair(points[::-1], 0.25)
+    assert not mp.Box.cube(10).has_close_pair(points, np.nextafter(0.25, 0))
+    assert not free.has_close_pair(points[:1], 10)
+    assert not free.has_close_pair(points[:0], 10)
+    assert free.has_close_pair(np.zeros((2, 3)), 0.25)
+
+
+def test_close_pair_does_not_depend_on_empty_volume():
+    box = mp.Box(mp.core.Cell.undefined())
+    coords = np.zeros((512, 3))
+    coords[:, 2] = np.arange(len(coords)) * 1.0e6
+    assert not box.has_close_pair(coords, 0.25)
+    coords[-1, 2] = 0.25
+    assert box.has_close_pair(coords, 0.25)
+    coords[-1, 2] = np.nextafter(0.25, np.inf)
+    assert not box.has_close_pair(coords, 0.25)
+
+
+@pytest.mark.parametrize("cutoff", [-0.1, np.nan, np.inf])
+def test_close_pair_refuses_invalid_radii(cutoff):
+    with pytest.raises(ValueError, match="cutoff"):
+        mp.Box.cube(2).has_close_pair(np.zeros((2, 3)), cutoff)
+
+
+def test_close_pair_requires_finite_three_dimensional_positions():
+    box = mp.Box.cube(2)
+    for bad in (np.zeros((5, 2)), np.full((5, 3), np.nan)):
+        with pytest.raises(ValueError):
+            box.has_close_pair(bad, 1.0)
+
+
 def test_box_exposes_native_face_distances_and_corners():
     box = Box(Cell.lengths(np.array([10.0, 20.0, 30.0])))
     np.testing.assert_allclose(box.nearest_plane_distance, [10.0, 20.0, 30.0])

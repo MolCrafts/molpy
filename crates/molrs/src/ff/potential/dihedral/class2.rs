@@ -9,10 +9,8 @@ use molrs::op::F;
 /// E(φ) = Σ_{n=1..3} K_n · [1 − cos(n·φ − φ_n)]
 ///
 /// `K_n` are force constants (energy) and `φ_n` the per-term phases in
-/// **degrees**, as LAMMPS `dihedral_style class2` takes them. The optional
-/// class2 cross terms (mbt / ebt / at / aat / bb13), which LAMMPS writes as
-/// separate coeff lines, are not part of this style's per-type params (its
-/// codec writes them at zero and refuses them otherwise).
+/// **degrees**. The compiler refuses a type with active coupling before
+/// dispatch to this scalar torsion kernel.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Class2;
 

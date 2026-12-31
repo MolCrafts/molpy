@@ -214,7 +214,7 @@ typed frame as well: every type label of the frame is looked up in the force
 field by its exact name, and types no label uses are not written. Its
 `pair_style` line carries the cutoff the pair styles declare. (GROMACS keeps
 its cutoffs in the `.mdp`, so the GROMACS writer does not write a style-level
-cutoff; `GromacsEngine.generate_inputs` writes it into the `.mdp` instead.)
+cutoff; `mp.io.gromacs.GromacsMdpWriter` writes it into the `.mdp` instead.)
 
 ```python
 buf = bytearray()

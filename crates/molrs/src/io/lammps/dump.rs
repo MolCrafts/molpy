@@ -11,7 +11,7 @@ use molrs::core::FrameAccess;
 use molrs::core::keys;
 use molrs::core::{Block, BlockAccess, ColumnView, DType};
 use molrs::op::{F, I, Idx};
-use std::io::{BufRead, Seek, SeekFrom, Write};
+use std::io::{BufRead, Read, Seek, SeekFrom, Write};
 use std::sync::OnceLock;
 
 // ============================================================================
@@ -164,27 +164,26 @@ impl DumpBoxBounds {
     /// Format: `ITEM: BOX BOUNDS [xy xz yz] bb bb bb`
     /// where bb is pp, ff, ss, fs, sf, etc.
     fn parse_header(header: &str) -> std::io::Result<(bool, [String; 3])> {
-        // Strip "ITEM: BOX BOUNDS" prefix
-        let rest = header.strip_prefix("ITEM: BOX BOUNDS").unwrap_or("").trim();
-
-        let tokens: Vec<&str> = rest.split_whitespace().collect();
-
-        // Detect triclinic: header contains "xy xz yz" before boundary flags
-        let (is_triclinic, boundary_tokens) =
-            if tokens.len() >= 6 && tokens[0] == "xy" && tokens[1] == "xz" && tokens[2] == "yz" {
-                (true, &tokens[3..])
-            } else {
-                (false, tokens.as_slice())
-            };
-
-        let boundary_raw = if boundary_tokens.len() >= 3 {
-            [
-                boundary_tokens[0].to_string(),
-                boundary_tokens[1].to_string(),
-                boundary_tokens[2].to_string(),
-            ]
-        } else {
-            ["pp".to_string(), "pp".to_string(), "pp".to_string()]
+        let rest = header
+            .strip_prefix("ITEM: BOX BOUNDS")
+            .filter(|s| s.is_empty() || s.starts_with(char::is_whitespace))
+            .ok_or_else(|| invalid_data("Expected ITEM: BOX BOUNDS"))?;
+        let tokens: Vec<_> = rest.split_whitespace().collect();
+        let (is_triclinic, flags) = match tokens.strip_prefix(&["xy", "xz", "yz"]) {
+            Some(flags) => (true, flags),
+            None => (false, tokens.as_slice()),
+        };
+        let boundary_raw = match flags {
+            [] => ["pp".to_string(), "pp".to_string(), "pp".to_string()],
+            [x, y, z]
+                if flags.iter().all(|s| {
+                    *s == "pp"
+                        || (s.len() == 2 && s.bytes().all(|c| matches!(c, b'f' | b's' | b'm')))
+                }) =>
+            {
+                [x.to_string(), y.to_string(), z.to_string()]
+            }
+            _ => return Err(invalid_data(format!("Invalid BOX BOUNDS flags: {rest}"))),
         };
 
         Ok((is_triclinic, boundary_raw))
@@ -198,83 +197,24 @@ impl DumpBoxBounds {
     ) -> std::io::Result<Self> {
         let mut line = String::new();
 
-        // Line 1: xlo xhi [xy]
-        line.clear();
-        reader.read_line(&mut line)?;
-        let vals: Vec<f64> = line
-            .split_whitespace()
-            .map(|s| s.parse().map_err(invalid_data))
-            .collect::<Result<_, _>>()?;
-
-        if vals.len() < 2 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "box line 1: expected at least 2 values",
-            ));
-        }
-        let (xlo_bound, xhi_bound) = (vals[0], vals[1]);
-        let xy = if is_triclinic {
-            Some(*vals.get(2).ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "triclinic box line 1: missing tilt factor xy",
-                )
-            })?)
-        } else {
-            None
+        let mut axis = |number| -> std::io::Result<_> {
+            line.clear();
+            reader.read_line(&mut line)?;
+            let vals = line
+                .split_whitespace()
+                .map(|s| s.parse::<f64>().map_err(invalid_data))
+                .collect::<Result<Vec<_>, _>>()?;
+            let expected = if is_triclinic { 3 } else { 2 };
+            if vals.len() != expected || vals.iter().any(|v| !v.is_finite()) {
+                return Err(invalid_data(format!(
+                    "box line {number}: expected {expected} finite values"
+                )));
+            }
+            Ok((vals[0], vals[1], vals.get(2).copied()))
         };
-
-        // Line 2: ylo yhi [xz]
-        line.clear();
-        reader.read_line(&mut line)?;
-        let vals: Vec<f64> = line
-            .split_whitespace()
-            .map(|s| s.parse().map_err(invalid_data))
-            .collect::<Result<_, _>>()?;
-
-        if vals.len() < 2 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "box line 2: expected at least 2 values",
-            ));
-        }
-        let (ylo_bound, yhi_bound) = (vals[0], vals[1]);
-        let xz = if is_triclinic {
-            Some(*vals.get(2).ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "triclinic box line 2: missing tilt factor xz",
-                )
-            })?)
-        } else {
-            None
-        };
-
-        // Line 3: zlo zhi [yz]
-        line.clear();
-        reader.read_line(&mut line)?;
-        let vals: Vec<f64> = line
-            .split_whitespace()
-            .map(|s| s.parse().map_err(invalid_data))
-            .collect::<Result<_, _>>()?;
-
-        if vals.len() < 2 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "box line 3: expected at least 2 values",
-            ));
-        }
-        let (zlo_bound, zhi_bound) = (vals[0], vals[1]);
-        let yz = if is_triclinic {
-            Some(*vals.get(2).ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "triclinic box line 3: missing tilt factor yz",
-                )
-            })?)
-        } else {
-            None
-        };
+        let (xlo_bound, xhi_bound, xy) = axis(1)?;
+        let (ylo_bound, yhi_bound, xz) = axis(2)?;
+        let (zlo_bound, zhi_bound, yz) = axis(3)?;
 
         // For triclinic, convert bounds to actual box limits
         // See: https://docs.lammps.org/Howto_triclinic.html
@@ -319,35 +259,50 @@ impl DumpBoxBounds {
     }
 }
 
+// The byte range of an indexed snapshot can end immediately before the
+// next TIMESTEP marker. Its tail may contain the next snapshot's optional
+// UNITS and TIME fields, but never a surplus atom or arbitrary text.
+fn timestep_header(reader: &mut impl BufRead, next_indexed: bool) -> std::io::Result<bool> {
+    let mut line = String::new();
+    let mut pending = false;
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            if pending && !next_indexed {
+                return Err(invalid_data("Missing TIMESTEP after optional dump header"));
+            }
+            return Ok(false);
+        }
+        match line.trim() {
+            "" => continue,
+            "ITEM: TIMESTEP" => return Ok(true),
+            "ITEM: UNITS" | "ITEM: TIME" => {
+                pending = true;
+                line.clear();
+                reader.read_line(&mut line)?;
+                if line.split_whitespace().count() != 1 {
+                    return Err(invalid_data("Missing or malformed optional dump value"));
+                }
+            }
+            other => {
+                return Err(invalid_data(format!(
+                    "Expected 'ITEM: TIMESTEP', got: {other}"
+                )));
+            }
+        }
+    }
+}
+
 /// Parse a single LAMMPS dump frame from the current reader position.
 ///
 /// Returns `Ok(None)` on EOF.
 fn parse_single_frame<R: BufRead>(reader: &mut R) -> std::io::Result<Option<Frame>> {
+    if !timestep_header(reader, false)? {
+        return Ok(None);
+    }
     let mut line = String::new();
-
-    // -- ITEM: TIMESTEP (skip optional ITEM: UNITS / ITEM: TIME headers) --
-    let timestep: i64 = loop {
-        line.clear();
-        if reader.read_line(&mut line)? == 0 {
-            return Ok(None); // EOF
-        }
-        let trimmed = line.trim();
-        if trimmed.starts_with("ITEM: TIMESTEP") {
-            line.clear();
-            reader.read_line(&mut line)?;
-            break line.trim().parse().map_err(invalid_data)?;
-        }
-        if trimmed.starts_with("ITEM:") {
-            // Unknown optional ITEM (e.g. UNITS, TIME) — skip its value line.
-            line.clear();
-            reader.read_line(&mut line)?;
-        } else {
-            return Err(invalid_data(format!(
-                "Expected 'ITEM: TIMESTEP', got: {}",
-                trimmed
-            )));
-        }
-    };
+    reader.read_line(&mut line)?;
+    let timestep: i64 = line.trim().parse().map_err(invalid_data)?;
 
     // -- ITEM: NUMBER OF ATOMS  /  ITEM: NUMBER OF <LOCAL_LABELS> --
     //
@@ -365,7 +320,7 @@ fn parse_single_frame<R: BufRead>(reader: &mut R) -> std::io::Result<Option<Fram
     // block name and the data-header keyword when we build the Frame.
     line.clear();
     reader.read_line(&mut line)?;
-    let (block_kind, local_label) = if line.trim().starts_with("ITEM: NUMBER OF ATOMS") {
+    let (block_kind, local_label) = if line.trim() == "ITEM: NUMBER OF ATOMS" {
         (BlockKind::Atoms, "ATOMS")
     } else if let Some(label) = local_label_of(line.trim()) {
         (BlockKind::Entries, label)
@@ -384,13 +339,6 @@ fn parse_single_frame<R: BufRead>(reader: &mut R) -> std::io::Result<Option<Fram
     // -- ITEM: BOX BOUNDS --
     line.clear();
     reader.read_line(&mut line)?;
-    if !line.trim().starts_with("ITEM: BOX BOUNDS") {
-        return Err(invalid_data(format!(
-            "Expected 'ITEM: BOX BOUNDS', got: {}",
-            line.trim()
-        )));
-    }
-
     let (is_triclinic, boundary_raw) = DumpBoxBounds::parse_header(line.trim())?;
     let bounds = DumpBoxBounds::parse_lines(reader, is_triclinic, boundary_raw)?;
 
@@ -401,7 +349,11 @@ fn parse_single_frame<R: BufRead>(reader: &mut R) -> std::io::Result<Option<Fram
     line.clear();
     reader.read_line(&mut line)?;
     let header_keyword = format!("ITEM: {}", local_label);
-    if !line.trim().starts_with(header_keyword.as_str()) {
+    if !line
+        .trim()
+        .strip_prefix(&header_keyword)
+        .is_some_and(|tail| tail.is_empty() || tail.starts_with(char::is_whitespace))
+    {
         return Err(invalid_data(format!(
             "Expected '{}', got: {}",
             header_keyword,
@@ -428,6 +380,10 @@ fn parse_single_frame<R: BufRead>(reader: &mut R) -> std::io::Result<Option<Fram
     }
 
     let ncols = col_names.len();
+    let unique: std::collections::HashSet<_> = col_names.iter().collect();
+    if unique.len() != ncols {
+        return Err(invalid_data("Duplicate dump column name"));
+    }
 
     // Atoms are kept in file order, NOT sorted by `id`. Per-row order
     // out of LAMMPS's `dump custom`/`dump local` reflects each MPI
@@ -555,6 +511,11 @@ fn parse_single_frame<R: BufRead>(reader: &mut R) -> std::io::Result<Option<Fram
                     str_cols[i].as_mut().unwrap().push(token.to_owned());
                 }
             }
+        }
+        if tokens.next().is_some() {
+            return Err(invalid_data(format!(
+                "Row {row} has more than {ncols} tokens"
+            )));
         }
     }
 
@@ -732,15 +693,41 @@ impl<R: BufRead + Seek> LammpsDumpReader<R> {
             &mut self.reader,
             Box::new(LammpsDumpIndexBuilder::new()),
         )?;
+        if offsets.is_empty() {
+            // An unrecognised preamble is not an empty trajectory.
+            let start = self.reader.stream_position()?;
+            self.reader.rewind()?;
+            let result = timestep_header(&mut self.reader, false);
+            self.reader.seek(SeekFrom::Start(start))?;
+            if result? {
+                return Err(invalid_data("Missing dump index entry"));
+            }
+        }
         self.index
             .set(offsets)
             .map_err(|_| std::io::Error::other("failed to set index"))
     }
 
-    /// Read frame at a specific byte offset.
-    fn read_at_offset(&mut self, offset: u64) -> std::io::Result<Option<Frame>> {
-        self.reader.seek(SeekFrom::Start(offset))?;
-        parse_single_frame(&mut self.reader)
+    // Constrain every read to its own record so a bad count cannot consume
+    // the next TIMESTEP, even when it contains string-valued columns.
+    fn read_at_offset(
+        &mut self,
+        at: FrameOffset,
+        first: bool,
+        more: bool,
+    ) -> std::io::Result<Option<Frame>> {
+        let start = if first { 0 } else { at.byte_offset };
+        self.reader.seek(SeekFrom::Start(start))?;
+        let mut record = (&mut self.reader).take(at.byte_offset - start + u64::from(at.byte_len));
+        let frame = parse_single_frame(&mut record)?
+            .ok_or_else(|| invalid_data("Missing indexed dump frame"))?;
+        if record.limit() != 0 && timestep_header(&mut record, more)? {
+            return Err(invalid_data("Unexpected dump frame within indexed record"));
+        }
+        if record.limit() != 0 {
+            return Err(invalid_data("Indexed dump frame was truncated"));
+        }
+        Ok(Some(frame))
     }
 }
 
@@ -773,8 +760,7 @@ impl<R: BufRead + Seek> TrajectoryReader for LammpsDumpReader<R> {
             return Ok(None);
         }
 
-        let offset = offsets[index].byte_offset;
-        self.read_at_offset(offset)
+        self.read_at_offset(offsets[index], index == 0, index + 1 < offsets.len())
     }
 
     fn len(&mut self) -> std::io::Result<usize> {
@@ -809,6 +795,7 @@ impl<R: BufRead + Seek> TrajectoryReader for LammpsDumpReader<R> {
 /// let mut out = Vec::new();
 /// let mut writer = LammpsDumpWriter::create(&mut out)?;
 /// writer.set_columns(&["element", "x", "y", "z"]);
+/// writer.set_lossless(true);
 /// writer.write(&frame)?;
 /// writer.write(&frame)?;
 /// drop(writer);
@@ -819,6 +806,7 @@ impl<R: BufRead + Seek> TrajectoryReader for LammpsDumpReader<R> {
 pub struct LammpsDumpWriter<W: Write> {
     writer: W,
     columns: Option<Vec<String>>,
+    lossless: bool,
 }
 
 impl<W: Write> LammpsDumpWriter<W> {
@@ -827,7 +815,15 @@ impl<W: Write> LammpsDumpWriter<W> {
         Self {
             writer,
             columns: None,
+            lossless: false,
         }
+    }
+
+    /// Write floating point fields with enough digits to recover each finite
+    /// value exactly. This affects subsequent snapshots. By default values
+    /// are rounded to six places after the decimal point.
+    pub fn set_lossless(&mut self, enabled: bool) {
+        self.lossless = enabled;
     }
 
     /// Write exactly `columns`, in that order, in every later snapshot (the
@@ -858,7 +854,7 @@ impl<W: Write> FrameWriter for LammpsDumpWriter<W> {
             .columns
             .as_ref()
             .map(|c| c.iter().map(String::as_str).collect());
-        write_lammps_dump_frame(&mut self.writer, frame, columns.as_deref())?;
+        write_lammps_dump_frame(&mut self.writer, frame, columns.as_deref(), self.lossless)?;
         self.writer.flush()
     }
 }
@@ -875,6 +871,7 @@ fn write_lammps_dump_frame<W: Write>(
     writer: &mut W,
     frame: &impl FrameAccess,
     columns: Option<&[&str]>,
+    lossless: bool,
 ) -> std::io::Result<()> {
     // Every door writes through here, so every door checks here.
     crate::io::writer::check_write_frame(frame)?;
@@ -922,7 +919,7 @@ fn write_lammps_dump_frame<W: Write>(
                 }
             };
             crate::io::null_cells::refuse_null_cells(frame, "atoms", &fields)?;
-            dump_lines(atoms, &fields, natoms, "ITEM: ATOMS")
+            dump_lines(atoms, &fields, natoms, "ITEM: ATOMS", lossless)
         })
         .transpose()?
         .unwrap_or_default();
@@ -1006,7 +1003,7 @@ fn drop_shadowed_fields<'a>(keys: &[&'a str]) -> Vec<&'a str> {
 /// row for the columns `keys` of `block`.
 ///
 /// Every value is formatted from its column's stored dtype — integers of any
-/// width and sign as integers, floats with six decimals, booleans as `1`/`0`,
+/// width and sign as integers, floats at the requested precision, booleans as `1`/`0`,
 /// strings verbatim. A column a dump field cannot hold (not one value per row,
 /// complex, or a string that is empty or contains whitespace) is an error, not
 /// a placeholder.
@@ -1015,6 +1012,7 @@ fn dump_lines(
     keys: &[&str],
     nrows: usize,
     header_prefix: &str,
+    lossless: bool,
 ) -> std::io::Result<Vec<String>> {
     let native: Vec<&str> = keys.iter().map(|key| native_dump_column(key)).collect();
     let columns = keys
@@ -1045,7 +1043,7 @@ fn dump_lines(
         let parts = keys
             .iter()
             .zip(&columns)
-            .map(|(key, column)| dump_value(key, column, row))
+            .map(|(key, column)| dump_value(key, column, row, lossless))
             .collect::<std::io::Result<Vec<String>>>()?;
         lines.push(parts.join(" "));
     }
@@ -1053,8 +1051,14 @@ fn dump_lines(
 }
 
 /// One row of a rank-1 column, formatted by its stored dtype.
-fn dump_value(key: &str, column: &ColumnView<'_>, row: usize) -> std::io::Result<String> {
+fn dump_value(
+    key: &str,
+    column: &ColumnView<'_>,
+    row: usize,
+    lossless: bool,
+) -> std::io::Result<String> {
     Ok(match column {
+        ColumnView::Float(a) if lossless => format!("{:?}", a[row]),
         ColumnView::Float(a) => format!("{:.6}", a[row]),
         ColumnView::I8(a) => a[row].to_string(),
         ColumnView::I16(a) => a[row].to_string(),
@@ -1135,6 +1139,7 @@ fn write_lammps_dump_local_frame<W: Write>(
                     &drop_shadowed_fields(&keys),
                     nentries,
                     "ITEM: ENTRIES",
+                    false,
                 )
             })
             .transpose()?
@@ -1281,7 +1286,7 @@ pub fn write_lammps_dump<'a>(
     columns: Option<&[&str]>,
 ) -> std::io::Result<()> {
     sink.into()
-        .put_with(|writer| write_lammps_dump_frame(writer, frame, columns))
+        .put_with(|writer| write_lammps_dump_frame(writer, frame, columns, false))
 }
 
 impl LammpsDumpReader<Box<dyn ReadSeek>> {
@@ -1445,6 +1450,53 @@ ITEM: ATOMS id type x y z
 
     fn cursor(s: &str) -> Cursor<Vec<u8>> {
         Cursor::new(s.as_bytes().to_vec())
+    }
+
+    #[test]
+    fn indexed_dump_rejects_undeclared_records_and_columns() {
+        for (raw, frame) in [
+            (format!("stray\n{MULTI_DUMP}"), 0),
+            (format!("{MULTI_DUMP}stray\n"), 1),
+            (
+                MULTI_DUMP.replace("ITEM: TIMESTEP\n100", "3 1 7 8 9\nITEM: TIMESTEP\n100"),
+                0,
+            ),
+            (
+                MULTI_DUMP.replace("1 1 1.0 2.0 3.0", "1 1 1.0 2.0 3.0 4.0"),
+                0,
+            ),
+            (MULTI_DUMP.replace("id type x y z", "id type x y x"), 0),
+            (MULTI_DUMP.replace("0.0 10.0", "0.0 10.0 5.0"), 0),
+            (
+                MULTI_DUMP.replace("ITEM: NUMBER OF ATOMS", "ITEM: NUMBER OF ATOMSmissing"),
+                0,
+            ),
+            (MULTI_DUMP.replace("ITEM: ATOMS id", "ITEM: ATOMSfoo id"), 0),
+            (MULTI_DUMP.replace("ITEM: TIMESTEP", "ITEM: TIMESTEPXYZ"), 0),
+            (
+                MULTI_DUMP.replace("BOX BOUNDS pp pp pp", "BOX BOUNDS pp extra"),
+                0,
+            ),
+        ] {
+            let mut reader = LammpsDumpReader::new(cursor(&raw));
+            assert!(reader.read_frame(frame).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn indexed_dump_retains_optional_timing_preambles() {
+        let raw = MULTI_DUMP.replace(
+            "ITEM: TIMESTEP",
+            "ITEM: UNITS\nreal\nITEM: TIME\n1.2\nITEM: TIMESTEP",
+        );
+        let raw = format!("{raw}\n");
+        let mut reader = LammpsDumpReader::new(cursor(&raw));
+        assert_eq!(reader.len().unwrap(), 2);
+        assert!(reader.read_frame(1).unwrap().is_some());
+        assert!(reader.read_frame(0).unwrap().is_some());
+        let mut r = LammpsDumpReader::new(cursor("ITEM: TIME\n0.1\n"));
+        assert!(r.read().is_err());
+        assert!(LammpsDumpReader::new(cursor("stray\n")).len().is_err());
     }
 
     #[test]
@@ -2332,6 +2384,55 @@ ITEM: ATOMS id type x y z
         let message = err.to_string();
         assert!(message.contains("'q'"), "{message}");
         assert!(message.contains("element"), "{message}");
+    }
+
+    #[test]
+    fn lossless_snapshots_round_trip_below_one_microangstrom() {
+        let values = [
+            2.0e-14_f64,
+            -1.2345678901234567,
+            f64::from_bits(1.0_f64.to_bits() + 1),
+        ];
+        let frame = typed_frame(|atoms| {
+            atoms
+                .insert(
+                    "fx",
+                    ndarray::Array1::from_vec(values.to_vec()).into_dyn(),
+                    None,
+                )
+                .unwrap();
+        });
+        let mut bytes = Vec::new();
+        let mut writer = LammpsDumpWriter::new(&mut bytes);
+        writer.set_columns(&["id", "fx"]);
+        writer.set_lossless(true);
+        writer.write(&frame).unwrap();
+        writer.set_lossless(false);
+        writer.write(&frame).unwrap();
+        drop(writer);
+        let mut reader = LammpsDumpReader::open(bytes.as_slice()).unwrap();
+        let first = reader.read_frame(0).unwrap().unwrap();
+        assert_eq!(
+            first
+                .column("atoms", "fx")
+                .unwrap()
+                .get::<F>()
+                .unwrap()
+                .as_slice()
+                .unwrap(),
+            &values
+        );
+        let second = reader.read_frame(1).unwrap().unwrap();
+        assert_eq!(
+            second
+                .column("atoms", "fx")
+                .unwrap()
+                .get::<F>()
+                .unwrap()
+                .as_slice()
+                .unwrap(),
+            &[0., -1.234568, 1.]
+        );
     }
 
     #[test]

@@ -8,8 +8,8 @@ use molrs::core::NodeId;
 /// policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmilesEmitOptions {
-    /// Use WL [`canonical_order`](molrs::core::Atomistic::canonical_order)
-    /// for root selection and branch ordering.
+    /// Use one canonical order for roots, branches, closures and slash
+    /// directions, respecting atom maps, isotopes and the aromatic policy.
     pub canonical: bool,
     /// Override root atom; when set, root selection ignores `canonical` root pick
     /// (branch order may still use canonical colors).

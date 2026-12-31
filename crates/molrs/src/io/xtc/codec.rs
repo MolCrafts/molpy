@@ -719,12 +719,11 @@ fn build_simbox(boxv: &[f32; 9]) -> Option<Result<SimBox>> {
 }
 
 /// Parse one XTC frame at the current position (no seek). `Ok(None)` on EOF.
-fn parse_frame_here<R: Read>(r: &mut R) -> Result<Option<Frame>> {
-    let hdr = match read_header(r) {
-        Ok(h) => h,
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(e),
-    };
+fn parse_frame_here<R: BufRead>(r: &mut R) -> Result<Option<Frame>> {
+    if r.fill_buf()?.is_empty() {
+        return Ok(None);
+    }
+    let hdr = read_header(r)?;
     let natoms = hdr.natoms;
     let (coords, precision) = read_coords(r, natoms, hdr.wide_nbytes)?;
 
@@ -794,7 +793,6 @@ fn scan_offsets<R: BufRead + Seek>(r: &mut R) -> Result<Vec<u64>> {
         }
         let hdr = match read_header(r) {
             Ok(h) => h,
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(e) => {
                 return Err(invalid_data(format!(
                     "XTC scan: header for frame {} at offset {pos} (end {end}): {e}",
@@ -813,6 +811,9 @@ fn scan_offsets<R: BufRead + Seek>(r: &mut R) -> Result<Vec<u64>> {
             r.seek(SeekFrom::Current(32))?;
             let nbytes = read_nbytes(r, hdr.wide_nbytes)?;
             r.seek(SeekFrom::Current(xdr::pad4(nbytes) as i64))?;
+        }
+        if r.stream_position()? > end {
+            return Err(invalid_data("truncated XTC coordinates"));
         }
         offsets.push(pos);
     }
@@ -932,6 +933,10 @@ impl<R: BufRead + Seek> TrajectoryReader for XtcReader<R> {
     }
 
     fn read_frame(&mut self, index: usize) -> Result<Option<Frame>> {
+        // Iterators request consecutive indices. Only a jump needs the offset table.
+        if index == self.cursor {
+            return self.read();
+        }
         self.ensure_index()?;
         let off = match self.offsets.get().and_then(|o| o.get(index).copied()) {
             Some(o) => o,
@@ -1345,6 +1350,18 @@ mod tests {
         }
         out.extend(builder.finish().expect("finish xtc index"));
         out
+    }
+
+    #[test]
+    fn sequential_access_does_not_read_a_later_broken_header() {
+        let mut bytes = write_xtc_mem(&[xtc_frame(12, 1.0)]);
+        bytes.extend_from_within(..8);
+        let mut reader = XtcReader::new(std::io::Cursor::new(bytes));
+        assert!(reader.read_frame(0).unwrap().is_some());
+        assert_eq!(
+            reader.read_frame(1).unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
     }
 
     #[test]

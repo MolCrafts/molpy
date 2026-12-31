@@ -106,6 +106,10 @@ recorded as a row of the `virtual_sites` relation (`atomi` = M, `atomj`,
 - Drude output needs a force field that understands the shell particles;
  pair it with the CL&Pol / polarizable typification path, not a plain
  fixed-charge field.
+- An atom whose type is not in the table gets no shell, without a message. The
+ table names CL&P's ion types; `OplsAaTypifier.clp()` gives an alkyl chain past
+ the second carbon its OPLS-AA types, so add them:
+ `DrudeBuilder(polarizability={**alpha, "opls_135": alpha["CT"], "opls_136": alpha["CS"]})`.
 - Drude shells and M-sites (atoms with a `vsite` field) are auxiliary particles — downstream exporters
  and engines must be told to treat them as virtual sites, not atoms.
 - The LAMMPS data writer writes each `drudes` spring as a row of the

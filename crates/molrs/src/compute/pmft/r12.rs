@@ -1,7 +1,7 @@
 //! The `(r, θ₁, θ₂)` coordinate system: a 2-D bond as its length and its
 //! angle in each particle's frame.
 
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 
 use molrs::core::SimBox;
 use molrs::op::{F, Vec3};
@@ -13,15 +13,15 @@ use crate::compute::{Axis, ComputeError, require_angles};
 /// For a neighbor pair `(i, j)` with lab-frame bond `r_ij = r_j − r_i`:
 ///
 /// - `r  = |r_ij|` (Å, in-plane)
-/// - `θ₁ = wrap(θ_lab − θ_i)`, the bond in `i`'s frame
-/// - `θ₂ = wrap(θ_lab + π − θ_j)`, the reverse bond in `j`'s frame
+/// - `θ₁ = wrap(θ_j − θ_lab)`, the point angle from the forward bond
+/// - `θ₂ = wrap(θ_i − atan2(−r_ij.y, −r_ij.x))`, the query angle from the reverse bond
 ///
 /// with `θ_lab = atan2(r_ij.y, r_ij.x)`, binned on
 /// `[0, r_max) × [0, 2π) × [0, 2π)`; `r_ij.z` is ignored and a zero-length
-/// bond (no angle) is not binned.
+/// bond uses the signed-zero convention of `atan2`.
 ///
-/// Mirrors `freud.pmft.PmftR12`
-/// ([source](https://github.com/glotzerlab/freud/blob/main/freud/pmft/PmftR12.cc)).
+/// Mirrors `freud.pmft.PMFTR12`
+/// ([source](https://github.com/glotzerlab/freud/blob/v3.6.1/freud/pmft/PMFTR12.cc)).
 /// Orientations are planar angles (radians) and are required. A bin's
 /// measure is the polar area element times the two angle widths,
 /// `2π r_c · dr · dθ₁ · dθ₂`; the reference measure is the box area times
@@ -60,27 +60,27 @@ impl PairCoordinate for R12 {
     type Orientation = F;
     type Orientations<'a> = ArrayView1<'a, F>;
     type Dim = Ix3;
-    const DIM: usize = 3;
     const LAB_FRAME: Option<F> = None;
 
-    fn orientations(angles: ArrayView1<'_, F>) -> Result<Vec<F>, ComputeError> {
-        require_angles(angles, "orientation angles")
+    fn orientations(
+        angles: ArrayView1<'_, F>,
+        field: &'static str,
+    ) -> Result<Vec<F>, ComputeError> {
+        require_angles(angles, field)
     }
 
     fn axes(&self) -> &[Axis] {
         &self.axes
     }
 
-    fn coords(&self, disp: Vec3, oi: F, oj: F, out: &mut [F]) -> bool {
-        let r = (disp[0] * disp[0] + disp[1] * disp[1]).sqrt();
-        if r == 0.0 {
-            return false;
+    fn projection(oi: F) -> impl Fn(Vec3, F) -> Vec3 {
+        move |[x, y, _], oj| {
+            [
+                (x * x + y * y).sqrt(),
+                wrap_angle(oj - y.atan2(x)),
+                wrap_angle(oi - (-y).atan2(-x)),
+            ]
         }
-        let theta_lab = disp[1].atan2(disp[0]);
-        out[0] = r;
-        out[1] = wrap_angle(theta_lab - oi);
-        out[2] = wrap_angle(theta_lab + PI - oj);
-        true
     }
 
     fn ref_measure(&self, simbox: &SimBox) -> Result<F, ComputeError> {
@@ -88,9 +88,9 @@ impl PairCoordinate for R12 {
         Ok(lx * ly * TAU * TAU)
     }
 
-    fn bin_measure(&self, center: &[F]) -> F {
+    fn bin_measure(&self, center: F) -> F {
         let widths: F = self.axes.iter().map(Axis::width).product();
-        TAU * center[0] * widths
+        TAU * center * widths
     }
 }
 
@@ -104,7 +104,8 @@ crate::compute::spec::compute_spec! {
     }
     inputs {
         pairs: Neighbors;
-        orientations: Angles, optional;
+        orientations: Angles;
+        query_orientations: Angles, optional;
     }
 }
 
@@ -115,6 +116,7 @@ mod tests {
     use crate::compute::pmft::PmftInput;
     use crate::compute::pmft::tests::table;
     use ndarray::array;
+    use std::f64::consts::PI;
 
     #[test]
     fn two_particles_land_in_one_bin() {
@@ -127,6 +129,7 @@ mod tests {
             .unwrap()
             .compute(PmftInput {
                 pairs: &nl,
+                query_orientations: None,
                 orientations: Some(orientations.view()),
             })
             .unwrap();
@@ -146,6 +149,7 @@ mod tests {
             .unwrap()
             .compute(PmftInput {
                 pairs: &nl,
+                query_orientations: None,
                 orientations: Some(orientations.view()),
             })
             .unwrap();
@@ -164,7 +168,7 @@ mod tests {
         let total: F = c.axes()[0]
             .centers()
             .iter()
-            .map(|&r| c.bin_measure(&[r, 0.0, 0.0]) * 15.0)
+            .map(|&r| c.bin_measure(r) * 15.0)
             .sum();
         assert!((total - PI * 4.0 * TAU * TAU).abs() < 1e-9);
     }
@@ -177,6 +181,7 @@ mod tests {
             .unwrap()
             .compute(PmftInput {
                 pairs: &nl,
+                query_orientations: None,
                 orientations: Some(orientations.view()),
             })
             .unwrap();
@@ -197,6 +202,7 @@ mod tests {
             .unwrap()
             .compute(PmftInput {
                 pairs: &nl,
+                query_orientations: None,
                 orientations: None,
             })
             .unwrap_err();

@@ -19,6 +19,7 @@ from __future__ import annotations
 from conftest import capture
 
 from pathlib import Path
+from xml.etree import ElementTree
 
 import molpy as mp
 import numpy as np
@@ -47,7 +48,7 @@ def _ethylene() -> mp.core.Atomistic:
 def _native_gaff() -> tuple[ForceField, mp.core.Frame]:
     """Ethylene typed by the native GAFF route: its impropers are parmchk2
     estimates, carrying their provenance."""
-    gaff = mp.ff.typifier.GaffTypifier(parameter_set="gaff")
+    gaff = mp.ff.typifier.GaffTypifier(missing=mp.ff.typifier.Parmchk())
     frame = gaff.typify(_ethylene()).to_frame()
     ff = gaff.forcefield()
     for style in ("lj/cut", "coul/cut"):
@@ -80,6 +81,84 @@ def test_a_native_gaff_field_with_estimates_writes_to_every_engine(
         assert "estimate" not in written[engine], engine
     # frcmod states the provenance where parmchk2 does: the row's comment.
     assert "penalty score=" in written["frcmod"]
+
+
+def _improper_energy(ff: ForceField, frame: mp.core.Frame) -> float:
+    """What the ``impropers`` rows of ``frame`` cost under ``ff``, kcal/mol."""
+    without = frame.copy()
+    del without["impropers"]
+    energy = [
+        mp.ff.PotentialCompiler(ff).compile(f).evaluate(f)[0] for f in (frame, without)
+    ]
+    return energy[0] - energy[1]
+
+
+def test_an_opls_improper_keeps_its_energy_through_every_engine_format(
+    tmp_path: Path,
+) -> None:
+    """Acetamide with its O and one amide H pushed out of plane: both impropers
+    (10.5 and 1 kcal/mol) cost the same after a write and a read."""
+    mol = mp.io.smiles.read_smiles("CC(=O)N").to_atomistic()
+    mol, _ = mp.conformer.Conformer(add_hydrogens=True, seed=7).generate(mol)
+    for index, dz in ((2, 0.4), (7, 0.3)):
+        atom = mol.atoms[index]
+        atom["z"] = atom["z"] + dz
+    typifier = mp.ff.typifier.OplsAaTypifier()
+    frame = typifier.typify(mol).to_frame()
+    ff = typifier.forcefield()
+    frame["atoms"]["mol_id"] = np.ones(frame["atoms"].n_rows, dtype=np.uint64)
+    assert frame["impropers"].n_rows == 2
+    xyz = np.asarray(frame["atoms"]["x", "y", "z"])
+    want = 0.0
+    for row, k in zip(
+        zip(*(frame["impropers"][f"atom{c}"] for c in "ijkl")), (10.5, 1)
+    ):
+        p = xyz[[int(i) for i in row]]
+        axis = (p[2] - p[1]) / np.linalg.norm(p[2] - p[1])
+        u, v = (w - (w @ axis) * axis for w in (p[0] - p[1], p[3] - p[2]))
+        cos = u @ v / np.linalg.norm(u) / np.linalg.norm(v)
+        want += 2 * k * (1 - cos**2)
+    assert want > 0.1
+    assert _improper_energy(ff, frame) == pytest.approx(want, rel=1e-9)
+
+    top = tmp_path / "system.top"
+    mp.io.gromacs.GromacsTopForcefieldWriter().write_system(top, ff, frame)
+    gromacs, system = mp.io.gromacs.GromacsTopForcefieldReader().read_system(top)
+    for d in "xyz":
+        system["atoms"][d] = np.asarray(frame["atoms"][d])
+    lammps = mp.io.lammps.LammpsForcefieldReader().read(
+        mp.io.Text(capture(mp.io.lammps.LammpsForcefieldWriter(frame).write, ff))
+    )
+    openmm = mp.io.openmm_xml.OpenmmXmlReader().read(
+        mp.io.Text(capture(mp.io.openmm_xml.OpenmmXmlWriter().write, ff))
+    )
+    for back in (gromacs, openmm):  # neither file states a cutoff
+        for style in ("lj/cut", "coul/cut"):
+            back.get_style("pair", style).set(cutoff=12.0)
+    assert _improper_energy(gromacs, system) == pytest.approx(want, rel=1e-6)
+    assert _improper_energy(lammps, frame) == pytest.approx(want, rel=1e-6)
+    assert _improper_energy(openmm, frame) == pytest.approx(want, rel=1e-6)
+
+
+def test_the_openmm_file_declares_every_class_its_bonded_rows_name() -> None:
+    """OpenMM matches a bonded row by the classes of the atom types: a row that
+    names an undeclared one applies to nothing, silently."""
+    typifier = mp.ff.typifier.OplsAaTypifier()
+    mol = mp.io.smiles.read_smiles("CC(=O)N").to_atomistic()
+    typifier.typify(mp.perceive.add_hydrogens(mol))
+    root = ElementTree.fromstring(
+        capture(mp.io.openmm_xml.OpenmmXmlWriter().write, typifier.forcefield())
+    )
+    declared = {t.get("class") for t in root.iter("Type")}
+    named = {
+        value
+        for tag in ("Bond", "Angle", "Proper", "Improper")
+        for row in root.iter(tag)
+        for key, value in row.items()
+        if key.startswith("class")
+    }
+    assert named - {""} == {"C", "CT", "H", "HC", "N", "O"}
+    assert named - {""} <= declared
 
 
 def test_a_parameter_no_format_holds_is_refused_by_every_writer(tmp_path: Path) -> None:

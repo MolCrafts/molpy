@@ -145,6 +145,7 @@ impl<const N: usize> ToPy for Histogram<N> {
     fn to_py<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let histogram = PyHistogram {
             axes: self.axes().to_vec(),
+            probabilities: self.probabilities(),
             counts: ArrayD::clone(self.counts()),
             binned: self.binned(),
             bin_volume: self.bin_volume(),

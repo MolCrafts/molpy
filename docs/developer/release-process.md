@@ -39,19 +39,18 @@ One version appears in:
 
 ## Local verification
 
-Run the pre-push gate from the repository root:
+Run every check from the repository root:
 
 ```bash
-molci verify --full
+molci check
 ```
 
-The pinned orchestrator invokes the canonical commands in `molci run`.
-Native package preflights inspect the tested Python wheel and generated sdist,
+Its package checks inspect the tested Python wheel and generated sdist,
 verify the crates.io archive with a dry run, and build/inspect the npm package.
 GitHub builds the supported platform release artifacts and holds publishing
-credentials. The release guard accepts only this SHA's complete successful
-upstream master-push `test.yml` run, including native and every platform job
-from the same attempt. Skipped or unrelated checks are not release evidence.
+credentials. The release guard (`molci release-ready`) accepts a tag only on
+`master`, and only when the `test.yml` run of exactly that commit passed on every
+platform.
 
 ## Publishing
 

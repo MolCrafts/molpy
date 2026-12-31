@@ -238,6 +238,39 @@ the ballistic and caging regions end, and stop it well before the end of the
 trajectory, where too few time origins remain. `fit.r2` is there so you can
 check the window really was linear before quoting the slope.
 
+## Irregular sampling
+
+If snapshots are missing or the sampling interval changes, a separation of
+one frame can represent several different durations. `ElapsedMsd` groups
+every pair by the exact floating-point difference between its timestamps.
+For example, with observations at 5, 6, 7 and 9 ps, both 5 to 7 and 7 to 9
+contribute to the 2 ps lag. The first particle below moves 3 Å and 4 Å
+over those intervals, so its MSD is $(3^2 + 4^2)/2 = 12.5$ Å². The other
+particle stays still.
+
+```python
+import molpy as mp
+import numpy as np
+
+elapsed = mp.compute.ElapsedMsd().accumulator()
+for time, x in [(5, 0), (6, 1), (7, 3), (9, 7)]:
+    elapsed.push(np.array([[x, 0., 0.], [2., 0., 0.]]), time=time)
+irregular = elapsed.finish()
+np.testing.assert_array_equal(irregular.lag_times, [0, 1, 2, 3, 4])
+np.testing.assert_array_equal(irregular.counts, [4, 2, 2, 1, 1])
+np.testing.assert_array_equal(irregular.per_item[2], [12.5, 0])
+assert irregular.mean[2] == 6.25
+```
+
+Use finite, strictly increasing times with finite differences and continuous
+positions in the same particle order. Supply `simbox=` to check for wrapped
+steps in 3D. Each frame contributes one self-pair at zero lag. Nearby
+differences stay separate, so even tiny rounding differences can add rows.
+For $T$ frames of $N$ particles in $D$ dimensions and $K$ lags, storing all
+origins and particle sums takes $O(TND + KN)$ memory. The number of lags can
+grow quadratically. For regularly spaced data, `Msd` lets you bound the
+history with `max_lag`.
+
 ## Unwrapped coordinates are not optional
 
 `Msd` measures real displacements. That only works if each atom's path is a
@@ -303,12 +336,30 @@ minimum image between consecutive frames:
 ```python
 from molpy.compute import Unwrap
 
-boxes = [box] * len(wrapped)
-continuous = Unwrap().compute(positions=wrapped, boxes=boxes)
+unwrap = Unwrap().accumulator()
 accumulator_ok = Msd(max_lag=10).accumulator()
-for positions in continuous:
+for sample in wrapped:
+    positions = unwrap.push(sample, simbox=box)
     accumulator_ok.push(positions, dt=dt, simbox=box)
 print(accumulator_ok.finish().n_lags)                 # -> 11
+```
+
+For an NPT trajectory, pass the box from each new frame. The current cell
+sets the minimum image of the Cartesian step between wrapped samples. A
+change in cell size leaves all previously accumulated steps unchanged.
+With an XTC file the loop can consume each frame as it arrives:
+
+```python
+# docs: skip — requires an external trajectory sampled every 5 ps
+from pathlib import Path
+import molpy as mp
+
+unwrap = mp.compute.Unwrap().accumulator()
+msd = mp.compute.Msd(max_lag=100).accumulator()
+for frame in mp.io.xtc.XtcReader(Path("run.xtc")):
+    positions = unwrap.push(frame["atoms"].coords, simbox=frame.box)
+    msd.push(positions, dt=5.0)
+curve = msd.finish()
 ```
 
 Following by continuity is only correct while nothing moves half a box between

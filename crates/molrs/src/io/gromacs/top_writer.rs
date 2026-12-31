@@ -80,7 +80,7 @@ const LJ_STYLES: [&str; 2] = ["lj/cut", "lj/charmm"];
 /// | `dihedral/harmonic` k[1 + d cos nφ] | dihedraltypes 9 | φ_s = 0° (d = 1) or 180° (d = −1) |
 /// | `dihedral/multi/harmonic`, `dihedral/nharmonic` (N ≤ 6) | dihedraltypes 3 | Cₙ = (−1)ⁿ·aₙ₊₁·4.184 kJ/mol (C₅ = 0 for multi/harmonic) |
 /// | `dihedral/opls` | dihedraltypes 5 | Cₙ = kₙ·4.184 kJ/mol |
-/// | `dihedral/class2` (its torsion; LAMMPS's cross terms are not IR) | dihedraltypes 9, a row per non-zero kₙ | φ_s = phiₙ + 180°; kₙ·4.184 kJ/mol; n |
+/// | `dihedral/class2` (its torsion, for inactive cross terms) | dihedraltypes 9, a row per non-zero kₙ | φ_s = phiₙ + 180°; kₙ·4.184 kJ/mol; n |
 /// | `improper/periodic` | dihedraltypes 4 | as funct 1; the atoms in the stored order |
 /// | `improper/cvff` k[1 + d cos nφ] | dihedraltypes 4 | φ_s = 0° (d = 1) or 180° (d = −1) |
 /// | `improper/harmonic` | dihedraltypes 2 | ξ₀ = chi0 (0° or 180°); k_ξ = 2·k·4.184 kJ/mol/rad² |
@@ -836,6 +836,7 @@ fn check_style(style: &Style) -> Result<(), ForceFieldWriteError> {
 impl GromacsTopForcefieldWriter {
     /// The file's text: what [`write`](ForceFieldWriter::write) puts into its sink.
     fn text(&self, ff: &ForceField) -> Result<String, ForceFieldWriteError> {
+        ff.require_uncoupled("GROMACS", None)?;
         self.directives(ff, false)
     }
 }

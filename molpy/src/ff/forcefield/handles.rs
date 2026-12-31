@@ -381,6 +381,19 @@ impl PyStyle {
             .map(Some)
     }
 
+    /// The type with this original LAMMPS data-file ID, or None.
+    /// Pair styles return the diagonal row.
+    fn get_type_by_source_id(&self, py: Python<'_>, id: u32) -> PyResult<Option<Py<PyAny>>> {
+        let name = self.with_style(py, |style| {
+            style.get_type_by_source_id(id).map(|row| row.name.clone())
+        })?;
+        name.map(|n| {
+            self.category
+                .type_handle(py, &self.ff, Some(&self.name), &n)
+        })
+        .transpose()
+    }
+
     /// The style-level params (e.g. a pair style's ``cutoff``, ``mixing``),
     /// as a new dict.
     #[getter]

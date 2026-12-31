@@ -14,10 +14,14 @@ from molpy._core import (
     Conformer,
     ConformerReport,
     ConformerStageReport,
+    rotate_bond,
+    set_dihedral,
 )
 
 __all__ = [
     "Conformer",
     "ConformerReport",
     "ConformerStageReport",
+    "rotate_bond",
+    "set_dihedral",
 ]

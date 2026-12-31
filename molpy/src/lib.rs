@@ -16,6 +16,7 @@
 //! | [`md`]                  | `molrs::md`         | `molpy.md`           |
 //! | [`conformer`]           | `molrs::conformer`  | `molpy.conformer`    |
 //! | [`depict`]              | `molrs::depict`     | `molpy.depict`       |
+//! | [`simulation`]          | `molrs::simulation` | `molpy.simulation`   |
 //! | [`builder`]             | `molrs::builder`    | `molpy.builder`      |
 //! | [`compute`]             | `molrs::compute`    | `molpy.compute`      |
 //! | [`stream`]              | `molrs::stream`     | `molpy.stream`       |
@@ -43,6 +44,7 @@ use pyo3::prelude::*;
 mod array;
 mod error;
 mod pickle;
+mod protocol;
 
 mod builder;
 mod compute;
@@ -57,6 +59,7 @@ mod op;
 mod optimize;
 mod perceive;
 mod polymer;
+mod simulation;
 mod stream;
 mod symmetry;
 mod virtual_sites;
@@ -101,6 +104,7 @@ fn molpy_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     optimize::register(m)?;
     conformer::register(m)?;
     depict::register(m)?;
+    simulation::register(m)?;
     builder::register(m)?;
     compute::register(m)?;
     stream::register(m)?;

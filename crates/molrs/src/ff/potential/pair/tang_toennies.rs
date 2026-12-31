@@ -1,6 +1,8 @@
 //! Tang-Toennies charge / induced-dipole damping (CL&Pol short-range damping).
 
-use crate::ff::potential::form_kernel::{ParamColumns, ScalarForm, StyleRefusal, eval_by_term};
+use crate::ff::potential::form_kernel::{
+    Coefficients, ParamColumns, Prepare, ScalarForm, StyleRefusal, eval_by_term,
+};
 use molrs::op::F;
 
 /// Tang-Toennies charge / induced-dipole damping (CL&Pol short-range damping).
@@ -30,8 +32,15 @@ impl ScalarForm for TangToennies {
         eval_by_term(self, r, p, e, de);
     }
 
-    fn pointwise(&self, p: &ParamColumns<'_>) -> Option<impl Fn(F, &[F]) -> (F, F) + '_> {
+    /// The pair's `k·qᵢqⱼ`, `k = coulomb / dielectric`.
+    fn coefficients(&self, p: &ParamColumns<'_>) -> Option<Coefficients<impl Prepare + '_>> {
         let prefactor = p.style_input("coulomb") / p.style_input("dielectric");
+        Some(Coefficients::new(1, move |x: &[F], out: &mut [F]| {
+            out[0] = prefactor * (x[0] * x[1]);
+        }))
+    }
+
+    fn pointwise(&self, p: &ParamColumns<'_>) -> Option<impl Fn(F, &[F]) -> (F, F) + '_> {
         let (b, c) = (p.style_input("b"), p.style_input("c"));
         let n = p.style_input("order") as usize;
         Some(move |r: F, x: &[F]| {
@@ -48,7 +57,7 @@ impl ScalarForm for TangToennies {
             let ex = (-br).exp();
             let f = 1.0 - c * ex * series;
             let fp = c * b * ex * term; // c b e^{-br} (br)^n / n!
-            let qq = prefactor * (x[0] * x[1]);
+            let qq = x[0];
             // V = f qq / r ; dV/dr = qq (f'/r - f/r^2)
             (f * qq / r, qq * (fp / r - f / (r * r)))
         })

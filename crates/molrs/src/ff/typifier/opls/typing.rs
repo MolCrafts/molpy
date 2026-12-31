@@ -63,6 +63,7 @@ use molrs::core::{Atomistic, NodeId};
 use molrs::perceive::assign_aromaticity;
 
 use crate::ff::forcefield::ForceField;
+use crate::ff::ir::Params;
 use crate::ff::typifier::Annotation;
 
 use super::layered::LayeredTypingEngine;
@@ -84,12 +85,14 @@ pub(crate) struct AtomTyping {
 /// changed). Every atom assigned a type gets two annotations:
 /// - `type` → [`Annotation::Type`] under the `atom/full` style of `ff`, named
 ///   by the `opls_NNN` type, with that row's numeric params (`mass`, `charge`)
-///   — or a plain [`Annotation::Value`] when `ff` has no such row. The row's
-///   string metadata (`type_`, `smarts`, …, from the XML reader) is typing input
-///   and is neither stamped nor defined;
+///   and its `class` — or a plain [`Annotation::Value`] when `ff` has no such
+///   row. The class is what the bonded rows name the atom by: an engine that
+///   matches them by class (OpenMM) finds no bonded term without it. The row's
+///   other string metadata (`type_`, `smarts`, …, from the XML reader) is typing
+///   input and is neither stamped nor defined;
 /// - `class` → [`Annotation::Value`] of the type's class, when `meta` has one.
 ///
-/// Atoms typed by no def get no annotation (and stay untyped); the strict
+/// Atoms typed by no def get no annotation (and stay untyped); the
 /// [`OplsAaTypifier`](super::OplsAaTypifier) refuses such a molecule.
 ///
 /// # Errors
@@ -112,24 +115,31 @@ pub(crate) fn typify_atoms(
             let Some(type_name) = types.get(&id) else {
                 return Vec::new();
             };
+            let class = meta.get(type_name).map(|row| row.class.as_str());
             let typed = match atom_full.and_then(|s| s.get_atomtype(type_name)) {
-                Some(row) => Annotation::Type {
-                    style: "full".to_owned(),
-                    name: type_name.clone(),
-                    endpoints: Vec::new(),
-                    params: row
+                Some(row) => {
+                    let mut params: Params = row
                         .params
                         .iter()
                         .filter_map(|(k, v)| v.as_num().map(|x| (k, x)))
-                        .collect(),
-                },
+                        .collect();
+                    if let Some(class) = class.filter(|c| !c.is_empty()) {
+                        params.set("class", class);
+                    }
+                    Annotation::Type {
+                        style: "full".to_owned(),
+                        name: type_name.clone(),
+                        endpoints: Vec::new(),
+                        params,
+                    }
+                }
                 None => Annotation::Value(PropValue::Str(type_name.clone())),
             };
             let mut annotations = vec![("type".to_owned(), typed)];
-            if let Some(row) = meta.get(type_name) {
+            if let Some(class) = class {
                 annotations.push((
                     "class".to_owned(),
-                    Annotation::Value(PropValue::Str(row.class.clone())),
+                    Annotation::Value(PropValue::Str(class.to_owned())),
                 ));
             }
             annotations
@@ -142,7 +152,6 @@ pub(crate) fn typify_atoms(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ff::ir::Params;
     use crate::ff::typifier::OplsTypeRow;
     use crate::ff::typifier::TypeAssignment;
     use crate::props;

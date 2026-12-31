@@ -1,5 +1,5 @@
-//! General aromaticity perception aligned to RDKit's default model
-//! (`AROMATICITY_RDKIT`).
+//! General aromaticity perception based on RDKit's default model
+//! (`AROMATICITY_RDKIT`), with explicit circuit tracing for bridged rings.
 
 use std::collections::{HashMap, HashSet};
 
@@ -384,11 +384,11 @@ fn apply_huckel(ring_atoms: &[NodeId], edon: &HashMap<NodeId, ElectronDonor>) ->
     let mut rlw = 0;
     let mut rup = 0;
     for &a in ring_atoms {
-        let (lo, hi) = edon
-            .get(&a)
-            .copied()
-            .unwrap_or(ElectronDonor::NoDonor)
-            .min_max();
+        let donor = edon[&a];
+        if !donor.is_candidate_type() {
+            return false;
+        }
+        let (lo, hi) = donor.min_max();
         rlw += lo;
         rup += hi;
     }
@@ -418,9 +418,7 @@ fn ring_bonds(mol: &Atomistic, ring: &[NodeId]) -> Vec<RelationId> {
     for i in 0..n {
         let a = ring[i];
         let b = ring[(i + 1) % n];
-        if let Some(bid) = mol.bond_between(a, b) {
-            out.push(bid);
-        }
+        out.push(mol.bond_between(a, b).expect("consecutive ring atoms"));
     }
     out
 }
@@ -510,7 +508,50 @@ fn combinations(n: usize, k: usize) -> Vec<Vec<usize>> {
     }
 }
 
-/// RDKit `applyHuckelToFused`: try every fused sub-combination; for each one
+/// Trace the bonds that occur once. Require a single closed, unbranched
+/// circuit: two disconnected boundaries cannot pool their electrons.
+///
+/// A shared path can have atoms strictly inside the perimeter. Their lone
+/// pairs do not belong to the circuit, and a multiple bond into such a
+/// bridge cannot supply a perimeter π bond. A single fusion edge between
+/// two perimeter atoms can carry either Kekulé order.
+fn fused_perimeter(mol: &Atomistic, counts: &HashMap<RelationId, usize>) -> Option<Vec<NodeId>> {
+    let mut boundary = counts.iter().filter(|&(_, &n)| n == 1);
+    let (&edge, _) = boundary.next()?;
+    let n_edges = 1 + boundary.count();
+    let start = mol.get_bond(edge).expect("ring bond").nodes[0];
+    let mut atoms = Vec::with_capacity(n_edges);
+    let mut current = start;
+    let mut incoming = edge;
+    loop {
+        atoms.push(current);
+        let mut next = None;
+        for (other, bond) in mol.neighbors(current, NeighborKinds::BONDS) {
+            let Some(&count) = counts.get(&bond) else {
+                continue;
+            };
+            if count == 1 {
+                if bond != incoming && next.replace((other, bond)).is_some() {
+                    return None;
+                }
+            } else if bond_order(mol, bond) >= 2.0
+                && mol
+                    .neighbors(other, NeighborKinds::BONDS)
+                    .filter(|(_, b)| counts.contains_key(b))
+                    .count()
+                    == 2
+            {
+                return None;
+            }
+        }
+        (current, incoming) = next?;
+        if current == start {
+            return (atoms.len() == n_edges).then_some(atoms);
+        }
+    }
+}
+
+/// Based on RDKit `applyHuckelToFused`: try every fused sub-combination; for each one
 /// that satisfies Hückel, mark (RDKit `markAtomsBondsArom`) the bonds that
 /// appear exactly **once within that combination** as aromatic. Fusing bonds
 /// shared by two rings of the *same* combination are not marked there, but get
@@ -537,38 +578,30 @@ fn apply_huckel_to_fused(
                 continue;
             }
 
-            // count membership of every atom across the chosen rings
-            let mut counts: HashMap<NodeId, usize> = HashMap::new();
+            if let [ri] = cur_rs.as_slice() {
+                if apply_huckel(&rings[*ri], edon) {
+                    aromatic_bonds.extend(&ring_bond_sets[*ri]);
+                    aromatic_atoms.extend(&rings[*ri]);
+                }
+                continue;
+            }
+
+            let mut counts: HashMap<RelationId, usize> = HashMap::new();
             for &ri in &cur_rs {
-                for &a in &rings[ri] {
-                    *counts.entry(a).or_insert(0) += 1;
+                for &bond in &ring_bond_sets[ri] {
+                    *counts.entry(bond).or_insert(0) += 1;
                 }
             }
-            // atoms present in exactly one or two rings (RDKit #2895)
-            let unon: Vec<NodeId> = counts
-                .iter()
-                .filter(|&(_, &c)| c == 1 || c == 2)
-                .map(|(&a, _)| a)
-                .collect();
-
-            if apply_huckel(&unon, edon) {
-                // markAtomsBondsArom: count bond appearances within this
-                // combination's rings; mark those appearing exactly once.
-                let mut bond_count: HashMap<RelationId, usize> = HashMap::new();
-                for &ri in &cur_rs {
-                    for &bid in &ring_bond_sets[ri] {
-                        *bond_count.entry(bid).or_insert(0) += 1;
-                    }
-                }
-                for (&bid, &cnt) in &bond_count {
-                    if cnt == 1
-                        && let Ok(bond) = mol.get_bond(bid)
-                    {
-                        aromatic_bonds.insert(bid);
-                        aromatic_atoms.insert(bond.nodes[0]);
-                        aromatic_atoms.insert(bond.nodes[1]);
-                    }
-                }
+            if let Some(atoms) = fused_perimeter(mol, &counts)
+                && apply_huckel(&atoms, edon)
+                && atoms.iter().any(|&id| atomic_num(mol, id) != 0)
+            {
+                aromatic_atoms.extend(atoms);
+                aromatic_bonds.extend(
+                    counts
+                        .into_iter()
+                        .filter_map(|(b, n)| (n == 1).then_some(b)),
+                );
             }
         }
     }
@@ -637,11 +670,12 @@ fn is_connected_subset(subset: &[usize], ring_bond_sets: &[HashSet<RelationId>])
 ///    (`getAtomDonorTypeArom` → `ElectronDonor`) using a per-atom electron
 ///    count (`countAtomElec`) plus exocyclic / cyclic multiple-bond rules, and
 ///    test atom candidacy (`isAtomCandForArom`).
-/// 3. Keep rings where *every* atom is a candidate (and not all dummy).
+/// 3. Retain rings whose exposed atoms are candidates. Shared paths may
+///    contain saturated bridge atoms outside the final circuit.
 /// 4. Over each fused system (rings sharing a bond), enumerate ring
-///    combinations up to size 6, union the atoms present in exactly one or two
-///    of the chosen rings, and apply the Hückel `4n+2` test on the min/max
-///    electron range (`applyHuckel`).
+///    combinations up to size 6. Trace their perimeter and apply the
+///    Hückel `4n+2` test only to atoms of that circuit (`applyHuckel`).
+///    This also handles bridges with more than one shared bond.
 /// 5. Bonds appearing in exactly one of the aromatic ring set are marked
 ///    `bond_type = Aromatic`; their atoms get `is_aromatic = 1`.
 ///
@@ -679,6 +713,27 @@ pub fn assign_aromaticity(mol: &mut Atomistic) -> Result<(), MolRsError> {
     Ok(())
 }
 
+/// Recompute the aromatic subgraph from localized bond orders, in place.
+///
+/// Mixed notation can declare one ring as aromatic and spell the next
+/// one with alternating single and double bonds. Localize the declared
+/// bonds before testing *every* ring. Use [`assign_aromaticity`] when
+/// the input's aromatic markings are authoritative.
+///
+/// # Errors
+///
+/// Returns [`MolRsError`] for an impossible Kekulé assignment or an
+/// incorrectly typed chemical property column.
+pub fn reassign_aromaticity(mol: &mut Atomistic) -> Result<(), MolRsError> {
+    if !assign_kekule_bond_orders(mol)? {
+        return Err(MolRsError::validation(
+            "cannot localize declared aromatic bonds",
+        ));
+    }
+    rewrite_aromatic_flags(mol)?;
+    Ok(())
+}
+
 /// Perceive aromaticity from scratch with the RDKit default model and rewrite
 /// the graph's aromatic flags in place — the perception step of
 /// [`assign_aromaticity`], which only takes it when the input declares no
@@ -711,36 +766,41 @@ pub(super) fn rewrite_aromatic_flags(mol: &mut Atomistic) -> Result<usize, MolRs
 
     // ---- 1. classify every ring atom -----------------------------------
     let mut edon: HashMap<NodeId, ElectronDonor> = HashMap::new();
-    let mut candidate: HashMap<NodeId, bool> = HashMap::new();
 
     for ring in &srings {
         for &id in ring {
-            if candidate.contains_key(&id) {
-                continue;
-            }
-            let d = atom_donor_type(mol, &rings_info, id);
-            edon.insert(id, d);
-            candidate.insert(id, is_atom_candidate(mol, id, d));
+            edon.entry(id).or_insert_with(|| {
+                let d = atom_donor_type(mol, &rings_info, id);
+                if is_atom_candidate(mol, id, d) {
+                    d
+                } else {
+                    ElectronDonor::NoDonor
+                }
+            });
         }
     }
 
-    // ---- 2. candidate rings (all atoms candidates, not all dummy) -------
-    let mut cring_idx: Vec<usize> = Vec::new();
-    for (ri, ring) in srings.iter().enumerate() {
-        let all_cand = ring
+    // A non-candidate can disappear from a combined circuit only if
+    // both adjacent edges belong to another ring as well.
+    let mut crings = Vec::new();
+    let mut ring_bond_sets = Vec::new();
+    for ring in srings {
+        if !ring
             .iter()
-            .all(|id| candidate.get(id).copied().unwrap_or(false));
-        let all_dummy = ring.iter().all(|&id| atomic_num(mol, id) == 0);
-        if all_cand && !all_dummy {
-            cring_idx.push(ri);
+            .any(|&a| edon[&a].is_candidate_type() && atomic_num(mol, a) != 0)
+        {
+            continue;
+        }
+        let bonds = ring_bonds(mol, &ring);
+        if ring.iter().enumerate().all(|(i, a)| {
+            edon[a].is_candidate_type()
+                || (rings_info.n_bond_rings(bonds[i]) > 1
+                    && rings_info.n_bond_rings(bonds[(i + ring.len() - 1) % ring.len()]) > 1)
+        }) {
+            crings.push(ring);
+            ring_bond_sets.push(bonds.into_iter().collect());
         }
     }
-
-    let crings: Vec<Vec<NodeId>> = cring_idx.iter().map(|&ri| srings[ri].clone()).collect();
-    let ring_bond_sets: Vec<HashSet<RelationId>> = crings
-        .iter()
-        .map(|r| ring_bonds(mol, r).into_iter().collect())
-        .collect();
 
     // ---- 3-4. Hückel over each fused system + mark aromatic bonds/atoms --
     let mut aromatic_atoms: HashSet<NodeId> = HashSet::new();
@@ -757,6 +817,19 @@ pub(super) fn rewrite_aromatic_flags(mol: &mut Atomistic) -> Result<usize, MolRs
         );
     }
 
+    // A donor such as the N in N1C=CC=C1 carries an implicit hydrogen
+    // before perception. A bare aromatic n instead implies no hydrogen.
+    // Capture the localized count before changing the bond classes.
+    let mut donor_counts = Vec::new();
+    for &id in &aromatic_atoms {
+        if matches!(edon.get(&id), Some(ElectronDonor::Two))
+            && mol.get_atom(id)?.get(keys::H_COUNT).is_none()
+            && let Some(count @ 1..) = n_implicit_hydrogens(mol, id)
+        {
+            donor_counts.push((id, count));
+        }
+    }
+
     // ---- 5. write back (idempotent: reset everything, then set) ---------
     let all_atom_ids: Vec<NodeId> = mol.atoms().map(|(id, _)| id).collect();
     for id in all_atom_ids {
@@ -771,6 +844,15 @@ pub(super) fn rewrite_aromatic_flags(mol: &mut Atomistic) -> Result<usize, MolRs
     for bid in all_bond_ids {
         let number = mol.bond_number(bid)?;
         if aromatic_bonds.contains(&bid) {
+            // A localized ring double bond can carry an E/Z label before
+            // perception. Once delocalized it no longer defines a stereo
+            // axis. Leave marks on adjacent and exocyclic bonds untouched.
+            if matches!(
+                mol.get_bond(bid)?.props.get_str(keys::STEREO),
+                Some("E" | "Z")
+            ) {
+                mol.clear_bond(bid, keys::STEREO)?;
+            }
             mol.set_bond_class(bid, BondOrder::Aromatic, number)?;
         } else if mol.bond_type(bid)?.is_aromatic() {
             // A bond that was aromatic and is no longer falls back to the class
@@ -779,6 +861,11 @@ pub(super) fn rewrite_aromatic_flags(mol: &mut Atomistic) -> Result<usize, MolRs
         }
     }
 
+    for (id, count) in donor_counts {
+        if n_implicit_hydrogens(mol, id) != Some(count) {
+            mol.set_atom(id, keys::H_COUNT, count as i32)?;
+        }
+    }
     Ok(aromatic_atoms.len())
 }
 
@@ -837,6 +924,131 @@ mod tests {
             }
         }
         assert_eq!(rewrite_aromatic_flags(&mut g).unwrap(), 0);
+    }
+
+    #[cfg(feature = "smiles")]
+    #[test]
+    fn bridge_perimeter_counts_only_the_ten_membered_circuit() {
+        use crate::io::smiles::SmilesIr;
+
+        // Two seven-membered rings share a two-bond bridge. Neither a
+        // lone pair on the bridge nor a saturated CH2 is on the 10π path.
+        for s in [
+            "c12ccccc(N2)cccc1",
+            "C12=CC=CC=C(N2)C=CC=C1",
+            "C12C=CC=CC(N2)=CC=CC=1",
+            "C12=CC=CC=C(O2)C=CC=C1",
+            "C12=CC=CC=C(C2)C=CC=C1",
+        ] {
+            let mut mol = SmilesIr::parse(s).unwrap().to_atomistic().unwrap();
+            let bridge = mol.atom_ids().nth(6).unwrap();
+            for _ in 0..2 {
+                reassign_aromaticity(&mut mol).unwrap();
+                for (id, atom) in mol.atoms() {
+                    assert_eq!(
+                        atom.get(keys::IS_AROMATIC),
+                        Some(&PropValue::Bool(id != bridge)),
+                        "{s}"
+                    );
+                }
+                for (id, bond) in mol.bonds() {
+                    let expected = if bond.nodes.contains(&bridge) {
+                        BondOrder::Single
+                    } else {
+                        BondOrder::Aromatic
+                    };
+                    assert_eq!(mol.bond_type(id).unwrap(), expected, "{s}");
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "smiles")]
+    #[test]
+    fn bridge_perimeter_distinguishes_ordinary_fusion_edges() {
+        use crate::io::smiles::SmilesIr;
+
+        // The common edge of two six-rings participates in each aromatic
+        // six-ring. In azulene only the ten-electron perimeter qualifies.
+        for (s, count) in [("C1=CC2=CC=CC=C2C=C1", 11), ("C1=CC=C2C=CC=C2C=C1", 10)] {
+            let graph = SmilesIr::parse(s).unwrap().to_atomistic().unwrap();
+            let mut mol = crate::perceive::add_hydrogens(&graph).unwrap();
+            reassign_aromaticity(&mut mol).unwrap();
+            assert_eq!(
+                mol.bond_ids()
+                    .filter(|&b| mol.bond_type(b).unwrap().is_aromatic())
+                    .count(),
+                count,
+                "{s}"
+            );
+        }
+    }
+
+    #[cfg(feature = "smiles")]
+    #[test]
+    fn bridge_perimeter_does_not_borrow_electrons_from_the_bridge() {
+        use crate::io::smiles::SmilesIr;
+
+        // Eight perimeter electrons plus the ether lone pair would give
+        // a spurious ten. The second structure has π bonds into the bridge.
+        for s in ["C12=CC=CC(=CC=C1)O2", "C12C=CC=CC(=CC=2)C=CC=C1"] {
+            let mut mol = SmilesIr::parse(s).unwrap().to_atomistic().unwrap();
+            reassign_aromaticity(&mut mol).unwrap();
+            assert!(
+                mol.bond_ids()
+                    .all(|b| !mol.bond_type(b).unwrap().is_aromatic()),
+                "{s}"
+            );
+        }
+    }
+
+    #[cfg(feature = "smiles")]
+    #[test]
+    fn aromatic_perception_retires_only_the_endocyclic_geometry() {
+        use crate::io::smiles::SmilesIr;
+        let mut mol = SmilesIr::parse(r"C1=C/C=C\C=C1/C=C/F")
+            .unwrap()
+            .to_atomistic()
+            .unwrap();
+        let labels = |mol: &Atomistic| {
+            mol.bonds()
+                .filter_map(|(id, rel)| match rel.props.get_str(keys::STEREO) {
+                    Some("E") => Some((id, true)),
+                    Some("Z") => Some((id, false)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let initial = labels(&mol);
+        assert_eq!(initial.len(), 3);
+        for _ in 0..2 {
+            reassign_aromaticity(&mut mol).unwrap();
+            assert_eq!(labels(&mol), vec![initial[2]]);
+            assert_eq!(mol.bond_type(initial[2].0).unwrap(), BondOrder::Double);
+            let expanded = crate::perceive::add_hydrogens(&mol).unwrap();
+            assert_eq!(labels(&expanded).len(), 1);
+        }
+    }
+
+    #[cfg(feature = "smiles")]
+    #[test]
+    fn pyrrole_keeps_one_hydrogen_and_pyridine_keeps_none() {
+        for (s, count) in [
+            ("N1C=CC=C1", 1),
+            ("N1=CC=CC=C1", 0),
+            ("[nH]1cccc1", 1),
+            ("n1ccccc1", 0),
+        ] {
+            let mut mol = crate::io::smiles::SmilesIr::parse(s)
+                .unwrap()
+                .to_atomistic()
+                .unwrap();
+            let id = mol.atom_ids().next().unwrap();
+            for _ in 0..2 {
+                reassign_aromaticity(&mut mol).unwrap();
+                assert_eq!(n_implicit_hydrogens(&mol, id), Some(count), "{s}");
+            }
+        }
     }
 
     #[test]

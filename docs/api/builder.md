@@ -14,6 +14,9 @@ are implementation modules, outside `mp.builder.__all__`.
 
 | Symbol | Summary | Preferred for |
 |--------|---------|---------------|
+| `mp.builder.SurfaceGrid` | Sample exposed atom-centered shells with supplied or Fibonacci directions | [Surface points](pack.md#surface-points) |
+| `mp.builder.ContactScan` | `first_contact` tests a single offset ray and `approach` returns `ContactPoses` with translations and distance ratios for a fixed target and a rotating probe | [Rigid molecular contacts](pack.md#first-contact-along-a-ray) |
+| `mp.builder.RigidPacker` | `RigidPacker(min_distance, seed=0, max_steps=2000).pack(frame)` gives coordinates in Å with rigid `mol_id` groups | [Periodic packing](pack.md) |
 | `mp.builder.Assembler` | `Assembler(library, placer, orienter=None).assemble(sites)`: one copy of `library[bead_type]` per site of an `mp.CoarseGrain`, each site bond joining one accepting port of each end; returns the world as the library's graph type (`mp.MolGraph`, `mp.Atomistic` or `mp.CoarseGrain`) | Every site-graph build: chains, blocks, rings, stars, combs, backmapping |
 | `mp.builder.GrowthPlacer` | Grows each molecule breadth-first onto its parent's ports; needs no site positions | Topologies from CGsmiles notation |
 | `mp.builder.SitePlacer` | Puts each copy's centroid on its site | Sites with positions (a coarsened CG model) |
@@ -30,7 +33,7 @@ are implementation modules, outside `mp.builder.__all__`.
 | `Lattice` / `Site` / `SpaceGroup` | `Lattice(box, basis)`: a `mp.Box` unit cell (lattice vectors are the columns of `box.h`) plus basis sites in fractional coordinates; `Lattice.from_frame(frame)` takes a reader's unit cell (`read_cif` expands a CIF crystal by its operators); `.build(region, repeats=...)` tiles it; `.crystal(repeats)` is the tiled cells as a `Frame` on `.supercell(repeats)`, stating P1 (written by `write_cif` as a crystal CIF) | Crystals |
 | `mp.core.Cuboid` / `mp.core.Sphere` / `mp.core.HalfSpace` / `mp.core.Region` | Native geometric regions in `mp.core`, with `mask(block)` | Selecting a volume, clipping a crystal |
 | `DrudeBuilder` / `Tip4pBuilder` | Virtual-site augmentation (Drude parameters: `DrudeBuilder().polarizability`) | Polarizable / 4-site models |
-| `AmberPolymerBuilder` | `AmberPolymerBuilder(library, cuts, parameter_set="gaff2").assemble(sites)` → `AmberBuildResult` (`chain`, `forcefield`, prmtop / inpcrd paths): antechamber (once, `-fo ac`) + parmchk2 on each oligomer, prepgen per residue, tleap `sequence` over a linear site graph; needs AmberTools | GAFF / GAFF2 polymer chains; `forcefield` merges with a natively typed (`GaffTypifier`) small molecule's |
+| `AmberPolymerBuilder` | `AmberPolymerBuilder(library, cuts, parameter_set="gaff2").assemble(sites)` → `AmberBuildResult` (`chain`, `forcefield`, prmtop / inpcrd paths): antechamber (once, `-fo ac`) + parmchk2 on each oligomer, prepgen per residue, tleap `sequence` over a linear site graph; needs AmberTools | GAFF / GAFF2 polymer chains; `forcefield` merges with a natively typed (`GaffTypifier` / `Gaff2Typifier`) small molecule's |
 | `AmberCut` | One prepgen residue: `omit`, `head` / `tail` connection atoms, `pre_head` / `post_tail` (or `*_type`), `charge` | Cutting an oligomer you built |
 | `AmberPieces` | `AmberPieces(head, repeat, tail).oligomer()` → the embedded oligomer and its head / chain / tail cuts, from three SMILES | Writing the oligomer and cuts from SMILES |
 

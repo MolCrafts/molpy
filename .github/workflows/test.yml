@@ -1,73 +1,15 @@
+# Tests pull requests from forks, and everything on master. The checks are in
+# .github/ci.toml, the scheme in MolCrafts/molcrafts-ci/docs/ci.md.
 name: test
-'on':
+on:
   push:
-    branches:
-    - dev
-    - master
+    branches: [master]
   pull_request:
-    branches:
-    - dev
-    - master
-  workflow_dispatch: null
+    branches: [dev, master]
+  workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: test-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ !contains(fromJSON('["refs/heads/dev","refs/heads/master"]'), github.ref) && !startsWith(github.ref, 'refs/tags/') }}
-defaults:
-  run:
-    shell: bash
 jobs:
-  context:
-    name: test
-    uses: MolCrafts/molcrafts-ci/.github/workflows/context.yml@f545bed45f7b6314d81b926fdb7e819f040eeafd
-    with:
-      profile: rust-python
-  native:
-    name: test / native
-    needs: context
-    if: needs.context.outputs.validate == 'true' && needs.context.outputs.native == 'true'
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        persist-credentials: false
-    - uses: MolCrafts/molcrafts-ci/actions/setup-molci@f545bed45f7b6314d81b926fdb7e819f040eeafd
-    - uses: MolCrafts/molcrafts-ci/actions/setup-rust@f545bed45f7b6314d81b926fdb7e819f040eeafd
-      with:
-        cache: native
-    - uses: MolCrafts/molcrafts-ci/actions/setup-python@f545bed45f7b6314d81b926fdb7e819f040eeafd
-    - uses: MolCrafts/molcrafts-ci/actions/setup-wasm@f545bed45f7b6314d81b926fdb7e819f040eeafd
-    - run: molci platform native
-  platform:
-    name: test / platform (${{ matrix.lane }})
-    needs: context
-    if: needs.context.outputs.validate == 'true'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.context.outputs.matrix) }}
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        persist-credentials: false
-    - uses: MolCrafts/molcrafts-ci/actions/setup-molci@f545bed45f7b6314d81b926fdb7e819f040eeafd
-    - uses: MolCrafts/molcrafts-ci/actions/setup-rust@f545bed45f7b6314d81b926fdb7e819f040eeafd
-      with:
-        cache: native
-    - uses: MolCrafts/molcrafts-ci/actions/setup-python@f545bed45f7b6314d81b926fdb7e819f040eeafd
-    - if: matrix.lane == 'wasm'
-      uses: MolCrafts/molcrafts-ci/actions/setup-wasm@f545bed45f7b6314d81b926fdb7e819f040eeafd
-    - run: molci platform ${{ matrix.lane }}
-  result:
-    name: test / result
-    needs:
-    - context
-    - native
-    - platform
-    if: always() && (needs.context.result != 'success' || needs.context.outputs.validate != 'false')
-    runs-on: ubuntu-latest
-    steps:
-    - uses: MolCrafts/molcrafts-ci/actions/validation-result@f545bed45f7b6314d81b926fdb7e819f040eeafd
-      with:
-        needs: ${{ toJSON(needs) }}
+  test:
+    uses: MolCrafts/molcrafts-ci/.github/workflows/ci.yml@v1
+    secrets: inherit

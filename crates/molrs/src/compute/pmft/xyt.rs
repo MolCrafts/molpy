@@ -1,5 +1,5 @@
 //! The `(x, y, θ)` coordinate system: the bond in the query particle's 2-D
-//! frame plus the relative orientation.
+//! frame plus the point angle from the reverse bond.
 
 use std::f64::consts::TAU;
 
@@ -12,11 +12,11 @@ use crate::compute::{Axis, ComputeError, require_angles};
 
 /// For a 2-D system of oriented particles: the bond `r_j − r_i` rotated
 /// into the query particle's frame, `(x, y) = R(−θ_i) · (dx, dy)` (Å), and
-/// the relative orientation `θ = wrap(θ_j − θ_i) ∈ [0, 2π)`, binned on
+/// the point angle `θ = wrap(θ_j − atan2(−dy, −dx)) ∈ [0, 2π)`, binned on
 /// `[−x_max, x_max) × [−y_max, y_max) × [0, 2π)`; `dz` is ignored.
 ///
-/// Mirrors `freud.pmft.PmftXyt`
-/// ([source](https://github.com/glotzerlab/freud/blob/main/freud/pmft/PmftXyt.cc)).
+/// Mirrors `freud.pmft.PMFTXYT`
+/// ([source](https://github.com/glotzerlab/freud/blob/v3.6.1/freud/pmft/PMFTXYT.cc)).
 /// Orientations are planar angles (radians) and are required. The reference
 /// measure is the box area times `2π` (orthorhombic boxes).
 #[derive(Debug, Clone)]
@@ -54,23 +54,25 @@ impl PairCoordinate for Xyt {
     type Orientation = F;
     type Orientations<'a> = ArrayView1<'a, F>;
     type Dim = Ix3;
-    const DIM: usize = 3;
     const LAB_FRAME: Option<F> = None;
 
-    fn orientations(angles: ArrayView1<'_, F>) -> Result<Vec<F>, ComputeError> {
-        require_angles(angles, "orientation angles")
+    fn orientations(
+        angles: ArrayView1<'_, F>,
+        field: &'static str,
+    ) -> Result<Vec<F>, ComputeError> {
+        require_angles(angles, field)
     }
 
     fn axes(&self) -> &[Axis] {
         &self.axes
     }
 
-    fn coords(&self, disp: Vec3, oi: F, oj: F, out: &mut [F]) -> bool {
-        let (s, c) = oi.sin_cos();
-        out[0] = c * disp[0] + s * disp[1];
-        out[1] = -s * disp[0] + c * disp[1];
-        out[2] = wrap_angle(oj - oi);
-        true
+    fn projection(oi: F) -> impl Fn(Vec3, F) -> Vec3 {
+        let rotate = super::Xy::projection(oi);
+        move |d, oj| {
+            let [x, y, _] = rotate(d, oj);
+            [x, y, wrap_angle(oj - (-d[1]).atan2(-d[0]))]
+        }
     }
 
     fn ref_measure(&self, simbox: &SimBox) -> Result<F, ComputeError> {
@@ -90,7 +92,8 @@ crate::compute::spec::compute_spec! {
     }
     inputs {
         pairs: Neighbors;
-        orientations: Angles, optional;
+        orientations: Angles;
+        query_orientations: Angles, optional;
     }
 }
 
@@ -105,13 +108,14 @@ mod tests {
     #[test]
     fn zero_orientations_match_lab_frame() {
         // Two particles along +x, both orientations = 0 → local-frame bond
-        // is (+1, 0); t = 0. The reverse contributes (−1, 0, 0).
+        // is (+1, 0); t = π. The reverse contributes (−1, 0, 0).
         let nl = table(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], 10.0, 1.0, 1.5);
         let orientations = array![0.0_f64, 0.0];
         let r = &Pmft::<Xyt>::new(2.0, 2.0, 8, 8, 8)
             .unwrap()
             .compute(PmftInput {
                 pairs: &nl,
+                query_orientations: None,
                 orientations: Some(orientations.view()),
             })
             .unwrap();
@@ -130,6 +134,7 @@ mod tests {
             .unwrap()
             .compute(PmftInput {
                 pairs: &nl,
+                query_orientations: None,
                 orientations: Some(orientations.view()),
             })
             .unwrap();
@@ -151,7 +156,7 @@ mod tests {
 
     /// Two-particle golden: one pair in a 10 × 10 box gives `ρ_ref = 2 /
     /// (100 · 2π)`; the `+x` bond with both particles at angle 0 lands at
-    /// `(x, y, θ) = (1, 0, 0)`, in a bin of measure `1 · 1 · π/2`, so
+    /// `(x, y, θ) = (1, 0, π)`, in a bin of measure `1 · 1 · π/2`, so
     /// `PMF = −ln((2/π) / (1/(100π))) = −ln(200)`.
     #[test]
     fn two_particle_pmf_golden() {
@@ -161,15 +166,16 @@ mod tests {
             .unwrap()
             .compute(PmftInput {
                 pairs: &nl,
+                query_orientations: None,
                 orientations: Some(orientations.view()),
             })
             .unwrap();
-        assert_eq!(r.raw_counts[[3, 2, 0]], 1);
+        assert_eq!(r.raw_counts[[3, 2, 2]], 1);
         assert_eq!(r.raw_counts[[1, 2, 0]], 1);
-        assert!((r.pmf[[3, 2, 0]] + 200.0_f64.ln()).abs() < 1e-12);
+        assert!((r.pmf[[3, 2, 2]] + 200.0_f64.ln()).abs() < 1e-12);
     }
 
-    /// The relative orientation is undefined without orientations.
+    /// The point orientation is undefined without orientations.
     #[test]
     fn missing_orientations_are_bad_shape() {
         let nl = table(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], 10.0, 1.0, 1.5);
@@ -177,6 +183,7 @@ mod tests {
             .unwrap()
             .compute(PmftInput {
                 pairs: &nl,
+                query_orientations: None,
                 orientations: None,
             })
             .unwrap_err();

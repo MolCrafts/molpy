@@ -51,7 +51,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
 use molrs::core::Frame;
 use molrs::core::MetaMap;
 use molrs::core::SimBox;
-use molrs::core::{Block, BlockDtype, DType};
+use molrs::core::{Block, BlockDtype, Column, DType};
 
 use crate::error::FfiError;
 use crate::frame_arena::FrameArena;
@@ -248,46 +248,52 @@ impl BlockRef {
 
     // ---- Typed column access ----
 
-    /// Borrow a column of dtype `T` as a contiguous slice (zero-copy).
+    /// Borrow a column of dtype `T` as a contiguous slice in row-major order
+    /// (zero-copy).
     ///
     /// * `Ok(None)` — column is absent (schema flexibility).
     /// * `Ok(Some(R))` — column is `T`, closure ran, result returned.
     /// * `Err(DTypeMismatch)` — column exists but isn't `T`.
-    /// * `Err(NonContiguous)` — column is `T` but not contiguous.
+    /// * `Err(NonContiguous)` — column is `T` but not contiguous in row-major
+    ///   order; [`copy`](Self::copy) reads it.
     /// * `Err(InvalidBlockHandle)` — handle stale.
     pub fn borrow<T: BlockDtype, R>(
         &self,
         key: &str,
         f: impl FnOnce(&[T], &[usize]) -> R,
     ) -> Result<Option<R>, FfiError> {
-        self.with(|b| -> Result<Option<R>, FfiError> {
-            let Some(actual) = b.dtype(key) else {
-                return Ok(None);
-            };
-            if actual != T::dtype() {
-                return Err(FfiError::DTypeMismatch {
-                    key: key.to_string(),
-                    expected: T::dtype(),
-                    actual,
-                });
-            }
-            let arr = b
-                .get(key)
-                .and_then(|c| c.get::<T>())
-                .ok_or(FfiError::InvalidBlockHandle)?;
-            let slice = arr
-                .as_slice_memory_order()
-                .ok_or_else(|| FfiError::NonContiguous {
-                    key: key.to_string(),
-                })?;
-            Ok(Some(f(slice, arr.shape())))
-        })?
+        let Some(column) = self.column::<T>(key)? else {
+            return Ok(None);
+        };
+        let arr = column.get::<T>().ok_or(FfiError::InvalidBlockHandle)?;
+        let slice = arr.as_slice().ok_or_else(|| FfiError::NonContiguous {
+            key: key.to_string(),
+        })?;
+        Ok(Some(f(slice, arr.shape())))
     }
 
-    /// Owned copy of a column of dtype `T` as `(values, shape)`. Same
-    /// Ok/Err semantics as [`borrow`](Self::borrow).
+    /// Owned copy of a column of dtype `T` as `(values, shape)`, the values in
+    /// row-major order whatever the memory layout of the column. Absence,
+    /// dtype and handle errors are those of [`borrow`](Self::borrow).
     pub fn copy<T: BlockDtype>(&self, key: &str) -> Result<OwnedColumn<T>, FfiError> {
-        self.borrow::<T, _>(key, |slice, shape| (slice.to_vec(), shape.to_vec()))
+        let Some(column) = self.column::<T>(key)? else {
+            return Ok(None);
+        };
+        let arr = column.get::<T>().ok_or(FfiError::InvalidBlockHandle)?;
+        Ok(Some((arr.iter().cloned().collect(), arr.shape().to_vec())))
+    }
+
+    /// Shared handle of a column of dtype `T`; `Ok(None)` if it doesn't exist.
+    fn column<T: BlockDtype>(&self, key: &str) -> Result<Option<Column>, FfiError> {
+        self.with(|b| match b.get(key) {
+            None => Ok(None),
+            Some(column) if column.dtype() == T::dtype() => Ok(Some(column.clone())),
+            Some(column) => Err(FfiError::DTypeMismatch {
+                key: key.to_string(),
+                expected: T::dtype(),
+                actual: column.dtype(),
+            }),
+        })?
     }
 }
 
@@ -295,7 +301,7 @@ impl BlockRef {
 mod tests {
     use super::*;
     use molrs::op::{F, Idx};
-    use ndarray::Array1;
+    use ndarray::{Array1, Array2};
 
     fn frame_with_atoms() -> FrameRef {
         let frame = FrameRef::default();
@@ -320,6 +326,31 @@ mod tests {
             .set_block(frame.id, "atoms", atoms)
             .unwrap();
         frame
+    }
+
+    #[test]
+    fn copy_of_a_column_major_array_is_row_major() {
+        let frame = FrameRef::default();
+        let mut elements = Block::new();
+        let rows = Array2::from_shape_vec((3, 2), vec![0 as Idx, 3, 1, 4, 2, 5]).unwrap();
+        elements
+            .insert("nodes", rows.reversed_axes().into_dyn(), None)
+            .unwrap();
+        frame
+            .arena
+            .write()
+            .unwrap()
+            .set_block(frame.id, "elements", elements)
+            .unwrap();
+        let elements = frame.block("elements").unwrap();
+
+        let (values, shape) = elements.copy::<Idx>("nodes").unwrap().unwrap();
+        assert_eq!(shape, [2, 3]);
+        assert_eq!(values, [0, 1, 2, 3, 4, 5]);
+        assert!(matches!(
+            elements.borrow::<Idx, _>("nodes", |_, _| ()),
+            Err(FfiError::NonContiguous { .. })
+        ));
     }
 
     #[test]

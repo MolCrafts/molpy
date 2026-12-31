@@ -13,8 +13,9 @@ use crate::compute::ComputeError;
 /// is set by the correlator's [`Reduction`](super::Reduction): one for
 /// `Mean`, one per item for `PerItem`, one per component for `PerComponent`.
 ///
-/// The lag grid is uniform, `t_k = k · dt`; the fits and spectra read their
-/// sample interval off it.
+/// Correlators return a uniform grid, `t_k = k · dt`. Fits can also use
+/// nonuniform coordinates, such as a log transform of positive lags.
+/// Spectra require uniform spacing.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct TimeCorrelation {
@@ -25,6 +26,90 @@ pub struct TimeCorrelation {
 }
 
 impl TimeCorrelation {
+    /// Paired differences on the same sampling grid, before averaging or fitting.
+    pub fn difference(&self, other: &Self) -> Result<Self, ComputeError> {
+        if self.lag_times != other.lag_times || self.values.dim() != other.values.dim() {
+            return Err(ComputeError::BadShape {
+                expected: "coincident grids and matching channels".into(),
+                got: format!("{:?} and {:?}", self.values.dim(), other.values.dim()),
+            });
+        }
+        for i in 0..self.n_channels() {
+            self.require_channel(i)?;
+            other.require_channel(i)?;
+        }
+        Ok(Self {
+            lag_times: self.lag_times.clone(),
+            values: &self.values - &other.values,
+        })
+    }
+
+    /// Logarithmic coordinates for power-law fitting. Select positive lags
+    /// before transforming. The transformed axis need not be evenly spaced.
+    pub fn log_log(&self) -> Result<Self, ComputeError> {
+        for channel in 0..self.n_channels() {
+            self.require_channel(channel)?;
+        }
+        if self.lag_times.is_empty()
+            || self.values.is_empty()
+            || self.lag_times.iter().chain(&self.values).any(|x| *x <= 0.)
+        {
+            return Err(ComputeError::OutOfRange {
+                field: "logarithmic coordinates",
+                value: "expected positive finite times and values".into(),
+            });
+        }
+        Ok(Self {
+            lag_times: self.lag_times.mapv(F::ln),
+            values: self.values.mapv(F::ln),
+        })
+    }
+
+    /// Divide each channel by its nonzero initial value.
+    pub fn normalized(&self) -> Result<Self, ComputeError> {
+        let mut result = self.clone();
+        for (i, mut column) in result.values.columns_mut().into_iter().enumerate() {
+            let initial = *self
+                .require_channel(i)?
+                .first()
+                .ok_or(ComputeError::EmptyInput)?;
+            if initial == 0. {
+                return Err(ComputeError::OutOfRange {
+                    field: "initial correlation",
+                    value: initial.to_string(),
+                });
+            }
+            column /= initial;
+        }
+        Ok(result)
+    }
+
+    /// First sampled lag at or below 1/e of the positive initial value.
+    /// A right-censored decay is an error.
+    pub fn decay_time(&self, channel: usize) -> Result<F, ComputeError> {
+        self.decay_crossing(channel)?
+            .ok_or(ComputeError::OutOfRange {
+                field: "decay",
+                value: "no e-fold crossing".into(),
+            })
+    }
+
+    /// First lag at or below 1/e, or None for a right-censored curve.
+    pub fn decay_crossing(&self, channel: usize) -> Result<Option<F>, ComputeError> {
+        let values = self.require_channel(channel)?;
+        let initial = *values.first().ok_or(ComputeError::EmptyInput)?;
+        if initial <= 0. {
+            return Err(ComputeError::OutOfRange {
+                field: "initial correlation",
+                value: initial.to_string(),
+            });
+        }
+        Ok(values
+            .iter()
+            .position(|&x| x <= initial / std::f64::consts::E)
+            .map(|i| self.lag_times[i]))
+    }
+
     /// Number of lags, `max_lag + 1`.
     pub fn n_lags(&self) -> usize {
         self.values.nrows()
@@ -56,6 +141,12 @@ impl TimeCorrelation {
         &self,
         channel: usize,
     ) -> Result<ArrayView1<'_, F>, ComputeError> {
+        if let Some(index) = self.lag_times.iter().position(|v| !v.is_finite()) {
+            return Err(ComputeError::NonFinite {
+                where_: "lag times",
+                index,
+            });
+        }
         if self.lag_times.len() != self.n_lags() {
             return Err(ComputeError::DimensionMismatch {
                 expected: self.n_lags(),
@@ -118,6 +209,27 @@ mod tests {
             lag_times: array![0.0, 0.5, 1.0],
             values: array![[1.0, 2.0], [0.5, 1.0], [0.25, 0.5]],
         }
+    }
+
+    #[test]
+    fn paired_differences_require_the_same_grid() {
+        let mut b = curve();
+        assert_eq!(curve().difference(&b).unwrap().values.sum(), 0.);
+        b.lag_times[0] = 0.1;
+        assert!(curve().difference(&b).is_err());
+    }
+    #[test]
+    fn scaling_and_sampled_decay() {
+        let c = TimeCorrelation {
+            lag_times: array![1., 2., 4.],
+            values: array![[4.], [2.], [1.]],
+        };
+        assert_eq!(c.normalized().unwrap().values, array![[1.], [0.5], [0.25]]);
+        assert_eq!(c.decay_time(0).unwrap(), 4.);
+        assert_eq!(c.log_log().unwrap().values[[2, 0]], 0.);
+        let mut bad = c;
+        bad.values[[0, 0]] = 0.;
+        assert!(bad.normalized().is_err() && bad.log_log().is_err());
     }
 
     #[test]

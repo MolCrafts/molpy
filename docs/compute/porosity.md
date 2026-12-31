@@ -1,4 +1,4 @@
-# Free volume and pore size
+# Free volume, pore size and solvent-accessible area
 
 A radial distribution says how far atoms sit from each other. It does not say
 how much of the cell a guest molecule can occupy, or how wide the cavities
@@ -102,3 +102,39 @@ every periodic image of the origin.
 A water network is not a third kernel. The oxygen subset goes to `Cluster`,
 and `Percolation` says whether a cluster spans the cell. A diffusivity is
 `Msd` on the unwrapped water coordinates.
+
+## How much surface can solvent reach?
+
+A spherical probe touching an atom traces a sphere of radius $R$ equal to
+the atom’s van der Waals radius plus the probe radius. `Sasa` samples this
+sphere with a golden spiral (the Shrake–Rupley method). If $c$ of $P$
+points lie outside or exactly on every other expanded sphere, the atom
+contributes $4\pi R^2 c/P$ Å². The default probe radius is 1.4 Å and the
+default sample count is 960. Increasing the count refines the estimate.
+
+Use Cartesian coordinates and van der Waals radii in Å. The calculation
+is nonperiodic, so assemble molecules across periodic boundaries first.
+Pass dense zero-based residue indices to sum areas by residue. A boolean
+selection limits the contributions while keeping every atom as a potential
+blocker.
+
+```python
+import molpy as mp
+import numpy as np
+
+positions = np.array([[0., 0., 0.], [2.5, 0., 0.], [6., 1.2, 0.]])
+radii = np.array([1.70, 1.52, 1.55])
+surface = mp.compute.Sasa()
+atoms = surface.compute(positions=positions, radii=radii)
+groups = surface.compute(
+    positions=positions, radii=radii, residues=[0, 0, 1],
+    selection=np.array([True, False, False]),
+)
+assert groups.areas[0] == atoms.areas[0]
+assert groups.areas[1] == -1
+```
+
+An area of −1 marks a group with no selected atoms. A fully buried selected
+atom has zero area. The result retains the atom-to-group `mapping`, the
+atom `selection` and per-atom sample counts `n_exposed` (zero for excluded
+atoms). Reuse the same compute for each snapshot.

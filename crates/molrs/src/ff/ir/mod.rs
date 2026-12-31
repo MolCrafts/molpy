@@ -31,6 +31,7 @@
 //! styles of a family is [`crate::ff::form_conversion`]'s.
 
 mod category;
+pub(crate) mod class2;
 mod combining_rule;
 mod engine_codec;
 mod error;

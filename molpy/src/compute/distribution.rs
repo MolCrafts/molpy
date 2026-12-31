@@ -114,6 +114,23 @@ impl PyDistributionFunction {
         Ok(Self { inner })
     }
 
+    /// Raw internal coordinates of one frame, in length units or radians.
+    #[pyo3(signature=(*, positions, tuples, simbox=None))]
+    fn samples<'py>(
+        &self,
+        py: Python<'py>,
+        positions: ArrayArg2<'_, f64>,
+        tuples: ArrayArg2<'_, usize>,
+        simbox: Option<&PyBox>,
+    ) -> Result<Bound<'py, PyAny>> {
+        let frame = DistributionFrame {
+            positions: positions.as_array(),
+            tuples: tuples.as_array(),
+            simbox: simbox.map(|b| &b.inner),
+        };
+        Ok(self.inner.samples(frame)?.to_py(py)?)
+    }
+
     #[pyo3(signature = (*, positions, simbox = None, tuples))]
     fn compute(
         &self,

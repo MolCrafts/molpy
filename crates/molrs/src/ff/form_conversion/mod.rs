@@ -312,6 +312,7 @@ impl ForceField {
     /// that become different rows, two styles that need different style
     /// parameters, or a family without a canonical style.
     pub fn canonical(&self) -> Result<ForceField, IrError> {
+        self.require_uncoupled("canonical", None)?;
         self.registry().with(|r| r.canonical(self))
     }
 
@@ -326,6 +327,7 @@ impl ForceField {
     /// and the condition (`sin(2φ) coefficient … ≠ 0`, `the constant term …`);
     /// [`IrError::FormConflict`] as for [`canonical`](Self::canonical).
     pub fn to_form(&self, category: &str, style: &str) -> Result<ForceField, IrError> {
+        self.require_uncoupled(style, Some(category))?;
         self.registry().with(|r| r.to_form(self, category, style))
     }
 
@@ -358,6 +360,7 @@ impl ForceField {
         style: &str,
         metric: &FitMetric,
     ) -> Result<(ForceField, FitResidual), IrError> {
+        self.require_uncoupled(style, Some(category))?;
         self.registry()
             .with(|r| r.fit_form(self, category, style, metric))
     }

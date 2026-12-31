@@ -215,6 +215,11 @@ pub fn write_lammps_bond_react_system(
         all.push(&t.pre);
         all.push(&t.post);
     }
+    for frame in &all {
+        forcefield
+            .registry()
+            .with(|r| super::bonded_coefficients::check(frame, forcefield, r))?;
+    }
     let unified = unified_labels(&all);
 
     let mut system = frame.clone();

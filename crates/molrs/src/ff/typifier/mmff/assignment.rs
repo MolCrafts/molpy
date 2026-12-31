@@ -351,10 +351,15 @@ fn annotate_angles(
                 eparams::stretch_bend_params(&typed_mol.topo, &typed_mol.types, ia, ib, ic)
                     .map(|(s, _, _, _)| (s.kba_ijk, s.kba_kji))
                     .unwrap_or((0.0, 0.0));
-            // A missing bond length was already named by `annotate_bonds`.
-            let r0 = |i, j| {
-                eparams::bond_params(&typed_mol.topo, &typed_mol.types, i, j)
-                    .map_or(f64::NAN, |b| b.r0)
+            // Only stamp a stretch-bend with both reference lengths resolved.
+            // An explicit angle table row does not guarantee either length.
+            let mut r0 = |i, j| match eparams::bond_params(&typed_mol.topo, &typed_mol.types, i, j)
+            {
+                Some(b) if b.r0.is_finite() && b.r0 > 0.0 => b.r0,
+                _ => {
+                    missing.push(format!("stretch-bend {ia}-{ib}-{ic} (bond {i}-{j})"));
+                    f64::NAN
+                }
             };
             let (r0_ij, r0_kj) = (r0(ia, ib), r0(ic, ib));
 
@@ -403,10 +408,9 @@ fn annotate_angles(
 /// reads, so one label names one parameter set:
 ///
 /// - `{tt}_{i}_{j}_{k}_{l}` — a table row under the principal torsion type
-///   `tt`. Whether this pass hits is fixed by `tt`, the four MMFF atom types
-///   and the variant, so this form never collides with the two below.
-/// - `{tt}@{sec}_{i}_{j}_{k}_{l}` — no row under `tt`; a row found on the
-///   restart under the secondary torsion type `sec` (the one a 4-/5-ring
+///   `tt`. The principal type and atom types identify the row within a variant.
+/// - `{tt}@{sec}_{i}_{j}_{k}_{l}` — a row found on the restart under the
+///   secondary torsion type `sec` (the one a 4-/5-ring
 ///   promotion displaced). Two ring torsions with equal atom types but
 ///   different `sec` resolve to different rows.
 /// - `{tt}@{b}_{i}_{j}_{k}_{l}` — no row under either type: the MMFF.V
@@ -417,8 +421,8 @@ fn annotate_angles(
 ///   rule (b)), `~` anything else (the rules treat triple and a non-rule-(b)
 ///   aromatic bond alike). `sec` is omitted — the rules do not read it.
 ///
-/// The qualifier appears only when the principal lookup missed, so every
-/// label a table hit on the principal type produced is unchanged.
+/// A conjugated five-ring can use the secondary type even in the presence
+/// of a double-wildcard ring row. Its label names the actual source.
 fn annotate_dihedrals(graph: &Atomistic, typed_mol: &MmffTypedMolecule) -> Annotations {
     graph
         .dihedrals()

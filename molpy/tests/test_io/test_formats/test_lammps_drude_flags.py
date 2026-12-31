@@ -10,6 +10,7 @@ from pathlib import Path
 
 
 import molpy as mp
+import pytest
 
 
 def _ntf2_polarized(test_data_dir: Path) -> mp.Atomistic:
@@ -17,6 +18,9 @@ def _ntf2_polarized(test_data_dir: Path) -> mp.Atomistic:
     frame = mp.io.read_mol2(test_data_dir / "mol2" / "ntf2_clp_typed.mol2")
     frame["atoms"]["element"] = frame["atoms"]["name"]
     mp.Element.fill_atomic_numbers(frame)
+    # MOL2 has no masses. The Drude builder splits each host's supplied mass
+    # between its core and shell.
+    mp.Element.fill_masses(frame)
     # MOL2 keeps the chemical class in bond_type. A LAMMPS data file numbers
     # force-field types, and Drude springs share that id space by string label.
     bonds = frame["bonds"]
@@ -46,6 +50,12 @@ def test_data_writer_emits_fix_drude_flags(tmp_path, TEST_DATA_DIR):
     assert mapping["NBT"] == "C"  # polarizable core
     assert mapping["DNBT"] == "D"  # its Drude shell
     assert set(flags) <= {"C", "D", "N"}
+    written = mp.io.read_lammps_data(path)["atoms"]
+    masses = dict(zip(written["type"], written["mass"]))
+    assert masses["DNBT"] == pytest.approx(0.4)
+    assert masses["NBT"] + masses["DNBT"] == pytest.approx(
+        mp.Element.by_symbol("N").mass
+    )
 
 
 def test_data_writer_writes_drude_springs_as_bonds(tmp_path, TEST_DATA_DIR):

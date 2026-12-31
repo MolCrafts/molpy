@@ -7,7 +7,7 @@ tests pin what the binding itself owns:
   ``{spec.name for spec in ComputeSpec.all()}``;
 * **signature parity** — ``__init__`` takes exactly the spec's parameters and
   ``compute`` exactly the spec's input fields, every optional one ``None``; a
-  stream only (``Msd``, ``Vacf``, ``Rdf``, ``EnergyDrift``) has no ``compute`` and its
+  stream only (``Msd``, ``ElapsedMsd``, ``Rmsf``, ``Vacf``, ``Rdf``, ``SiteRdf``, ``ContactSurvival``, ``EnergyDrift``) has no ``compute`` and its
   accumulator's ``push`` takes every spec input;
 * **defaults parity** — a class built from its required arguments alone holds
   the spec's defaults (``tunables()``), so no default is typed in a binding;
@@ -33,7 +33,31 @@ REQUIRED: dict[str, dict[str, object]] = {
     # time series
     "Correlator": {"kernel": "product", "max_lag": 4},
     "Msd": {"max_lag": 4},
+    "ElapsedMsd": {},
+    "PersistenceLength": {},
     "Vacf": {"max_lag": 4},
+    "BinaryTransport": {"charge": 1.0},
+    "Rmsd": {},
+    "RouseModes": {"beads": 4, "modes": 2},
+    "OriginMoments": {"n_groups": 2, "stride": 1},
+    "BatOrder": {},
+    "Bat": {},
+    "BatCartesian": {},
+    "ProteinTorsions": {"family": "phi"},
+    "TorsionStates": {"trans_cutoff": 2.0, "chain_length": 3},
+    "StateTransitions": {"n_states": 3, "n_groups": 2},
+    "CoordinationEnvironment": {
+        "chain_length": 4,
+        "donor_cutoff": 3.8,
+        "ligand_cutoff": 3.2,
+    },
+    "SiteExchange": {"chain_length": 4, "min_frames": 2},
+    "DisplacementShells": {
+        "n_bins": 4,
+        "stride": 1,
+        "self_query": True,
+        "chain_length": 0,
+    },
     "OnsagerCorrelation": {"max_lag": 4},
     "DipoleAcf": {"max_lag": 4},
     "CurrentAcf": {"max_lag": 4},
@@ -41,7 +65,9 @@ REQUIRED: dict[str, dict[str, object]] = {
     "ReorientationAcf": {"l": 2, "max_lag": 4},
     "RotationalAutocorrelation": {"l": 2, "max_lag": 4},
     "Survival": {"kind": "continuous", "max_lag": 4},
+    "ContactSurvival": {"cutoff": 2.0, "max_lag": 4},
     "EnergyDrift": {"n_atoms": 4},
+    "Rmsf": {},
     "Derivative": {"stencil": "central"},
     "Unwrap": {},
     "Spectrum": {"window": "hann", "pad": 2},
@@ -65,10 +91,14 @@ REQUIRED: dict[str, dict[str, object]] = {
     "RamanSpectrum": {},
     # binned and gridded structure
     "Rdf": {"n_bins": 10, "r_max": 2.0, "r_min": 0.0},
+    "SiteRdf": {"n_bins": 10, "r_max": 2.0, "r_min": 0.0},
     "CorrelationFunction": {"n_bins": 10, "r_max": 2.0, "r_min": 0.0},
+    "MassDensity": {},
+    "LinearDensity": {},
     "LocalDensity": {"r_max": 1.5},
     "GaussianDensity": {"dims": [4, 4, 4], "sigma": 0.5},
     "SphereVoxelization": {"dims": [4, 4, 4], "r_max": 0.5},
+    "LabDensity": {"grid": RegularGrid.centered([2.0] * 3, [2] * 3)},
     "SpatialDistribution": {"grid": RegularGrid.centered([4.0, 4.0, 4.0], [4, 4, 4])},
     "DistributionFunction": {"observable": "distance", "axis": Axis(0.0, 3.0, 10)},
     "CombinedDistribution": {
@@ -82,17 +112,18 @@ REQUIRED: dict[str, dict[str, object]] = {
     "PairPresence": {"r0": 1.0, "exclude_self": True},
     "VanHove": {"axis": Axis(0.0, 2.0, 10), "lags": [1, 2]},
     "HBonds": {},
+    "HelixGeometry": {},
     # order and environment
     "Steinhardt": {"l": [6]},
     "Hexatic": {"k": 6},
     "SolidLiquid": {},
-    "ContinuousCoordination": {"power": 2.0},
+    "ContinuousCoordination": {},
     "Nematic": {},
     "Cubatic": {},
     "BondOrientationalOrder": {"n_theta": 4, "n_phi": 8},
     "LocalDescriptors": {"l_max": 4},
     "LocalBondProjection": {},
-    "EnvironmentMatch": {"rmsd_threshold": 0.1},
+    "EnvironmentMatch": {"threshold": 0.1},
     "AngularSeparationGlobal": {},
     "AngularSeparationNeighbor": {},
     "PmftR12": {"r_max": 2.0, "n_r": 4, "n_t1": 4, "n_t2": 4},
@@ -111,6 +142,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "Percolation": {},
     "RingPiercing": {"radius_fraction": 1.0},
     "CloseContacts": {"exclude_bonds": 2},
+    "ResidueContacts": {},
     "CenterOfMass": {},
     "GyrationTensor": {},
     "InertiaTensor": {},
@@ -118,6 +150,7 @@ REQUIRED: dict[str, dict[str, object]] = {
     "Kmeans": {"k": 2},
     # porosity
     "FreeVolume": {"probe_radius": 0.0},
+    "Sasa": {},
     "PoreSizeDistribution": {"spacing": 0.5},
     # voronoi
     "RadicalVoronoi": {},
@@ -145,7 +178,17 @@ def _compute_classes() -> set[str]:
     }
 
 
-STREAMS = {"Msd", "Vacf", "Rdf", "EnergyDrift"}
+STREAMS = {
+    "Msd",
+    "ElapsedMsd",
+    "Rmsf",
+    "PersistenceLength",
+    "Vacf",
+    "Rdf",
+    "SiteRdf",
+    "EnergyDrift",
+    "ContactSurvival",
+}
 
 
 def _is_stream(name: str) -> bool:
@@ -450,3 +493,36 @@ class TestTimeSeries:
         msd = _stream(mp.compute.Msd(8), ballistic, dt=1.0)
         fit = mp.compute.LinearFit(0.5, 1.0).compute(correlation=msd, channel=0)
         assert fit.r2 > 0.9
+
+
+def test_unwrap_changing_box(TEST_DATA_DIR):
+    samples = np.loadtxt(TEST_DATA_DIR / "unwrap.txt", encoding="ascii")
+    stream = mp.compute.Unwrap().accumulator()
+    for length, x, expected in samples:
+        box = mp.core.Box(mp.core.Cell.lengths([length] * 3))
+        positions = np.zeros((1, 3))
+        positions[0, 0] = x
+        result = stream.push(positions, simbox=box)
+        assert result[0, 0] == expected
+        result.fill(np.nan)
+        positions.fill(np.nan)
+        with pytest.raises(ValueError):
+            stream.push(positions, simbox=box)
+
+    images = np.ones((1, 3), dtype=np.int32)
+    origin = np.zeros((1, 3))
+    anchored = stream.push(origin, simbox=box, images=images)
+    np.testing.assert_array_equal(anchored, images * length)
+    np.testing.assert_array_equal(stream.push(origin, simbox=box), anchored)
+
+
+def test_transport_coefficients():
+    c = mp.compute
+    curve = c.TimeCorrelation(
+        np.array([1.0, 2.0]), np.array([[0.0] * 5, [6, 12, 12, 24, 0]])
+    )
+    fit = c.BinaryTransport(1.0).compute(
+        correlation=curve, pairs=2, volume=1.0, temperature=300.0
+    )
+    assert fit.t_plus == pytest.approx(1 / 3)
+    assert fit.sigma == fit.sigma_ne

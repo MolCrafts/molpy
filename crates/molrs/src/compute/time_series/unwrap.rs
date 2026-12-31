@@ -2,7 +2,7 @@
 
 use molrs::core::SimBox;
 use molrs::op::{F, I};
-use ndarray::{Array3, ArrayView3};
+use ndarray::{Array2, Array3, ArrayView2, ArrayView3, Axis};
 
 use crate::compute::{Compute, ComputeError};
 
@@ -17,7 +17,9 @@ use crate::compute::{Compute, ComputeError};
 ///   matrix (lattice vectors as columns). Exact at any step size.
 /// - **Continuity** (`images` absent): the first frame is kept, and each
 ///   later frame adds the minimum-image step from the previous one,
-///   `r_u(t) = r_u(t−1) + mic(r(t) − r(t−1))`. Exact as long as no item moves
+///   `r_u(t) = r_u(t−1) + mic_t(r(t) − r(t−1))`. Under NPT the current
+///   lattice reduces the Cartesian difference of the two wrapped positions.
+///   Past displacements are never rescaled. Exact as long as no item moves
 ///   more than half the box between frames — the same bound the displacement
 ///   kernels enforce with [`ComputeError::Wrapped`].
 ///
@@ -59,6 +61,91 @@ impl Unwrap {
     pub fn new() -> Self {
         Self
     }
+
+    /// Start an independent, one-frame-at-a-time trajectory.
+    pub fn accumulator(&self) -> UnwrapAccumulator {
+        UnwrapAccumulator::default()
+    }
+}
+
+/// A continuous path retaining only the preceding sample. Each successful
+/// push returns its result immediately, so no final reduction is needed.
+#[derive(Default)]
+pub struct UnwrapAccumulator {
+    previous: Option<Previous>,
+}
+
+struct Previous {
+    wrapped: Array2<F>,
+    continuous: Array2<F>,
+}
+
+impl UnwrapAccumulator {
+    /// Unwrap one N × 3 sample. Image flags anchor this frame absolutely,
+    /// even midstream. Otherwise add the current box's minimum-image
+    /// displacement to the preceding continuous sample (see [`Unwrap`]).
+    /// Invalid input leaves the preceding sample unchanged.
+    pub fn push(
+        &mut self,
+        positions: ArrayView2<'_, F>,
+        simbox: &SimBox,
+        images: Option<ArrayView2<'_, I>>,
+    ) -> Result<Array2<F>, ComputeError> {
+        let (n_items, n_components) = positions.dim();
+        if n_items == 0 {
+            return Err(ComputeError::EmptyInput);
+        }
+        if n_components != 3 {
+            return Err(ComputeError::DimensionMismatch {
+                expected: 3,
+                got: n_components,
+                what: "components per position",
+            });
+        }
+        if let Some(prev) = &self.previous
+            && prev.wrapped.nrows() != n_items
+        {
+            return Err(ComputeError::DimensionMismatch {
+                expected: prev.wrapped.nrows(),
+                got: n_items,
+                what: "items per frame",
+            });
+        }
+        if let Some(index) = positions.iter().position(|v| !v.is_finite()) {
+            return Err(ComputeError::NonFinite {
+                where_: "positions",
+                index,
+            });
+        }
+        let continuous = if let Some(images) = images {
+            if images.dim() != positions.dim() {
+                return Err(ComputeError::BadShape {
+                    expected: format!("images of shape {:?}", positions.shape()),
+                    got: format!("{:?}", images.shape()),
+                });
+            }
+            simbox.unwrap(positions, images)
+        } else if let Some(prev) = &mut self.previous {
+            let mic = simbox.mic();
+            for item in 0..n_items {
+                let step = mic.apply(std::array::from_fn(|d| {
+                    positions[[item, d]] - prev.wrapped[[item, d]]
+                }));
+                for (d, delta) in step.into_iter().enumerate() {
+                    prev.continuous[[item, d]] += delta;
+                }
+            }
+            prev.wrapped.assign(&positions);
+            return Ok(prev.continuous.clone());
+        } else {
+            positions.to_owned()
+        };
+        self.previous = Some(Previous {
+            wrapped: positions.to_owned(),
+            continuous: continuous.clone(),
+        });
+        Ok(continuous)
+    }
 }
 
 impl Compute for Unwrap {
@@ -71,13 +158,6 @@ impl Compute for Unwrap {
         if n_frames == 0 || n_items == 0 {
             return Err(ComputeError::EmptyInput);
         }
-        if n_components != 3 {
-            return Err(ComputeError::DimensionMismatch {
-                expected: 3,
-                got: n_components,
-                what: "components per position",
-            });
-        }
         if input.boxes.len() != n_frames {
             return Err(ComputeError::DimensionMismatch {
                 expected: n_frames,
@@ -85,46 +165,29 @@ impl Compute for Unwrap {
                 what: "boxes (one per frame)",
             });
         }
-        if let Some(index) = positions.iter().position(|v| !v.is_finite()) {
-            return Err(ComputeError::NonFinite {
-                where_: "positions",
-                index,
+        if let Some(images) = input.images
+            && images.dim() != positions.dim()
+        {
+            return Err(ComputeError::BadShape {
+                expected: format!("images of shape {:?}, like positions", positions.shape()),
+                got: format!("{:?}", images.shape()),
             });
         }
-        let mut out = positions.to_owned();
-        match input.images {
-            Some(images) => {
-                if images.dim() != positions.dim() {
-                    return Err(ComputeError::BadShape {
-                        expected: format!(
-                            "images of shape {:?}, like positions",
-                            positions.shape()
-                        ),
-                        got: format!("{:?}", images.shape()),
-                    });
-                }
-                for (frame, (mut sample, crossings)) in
-                    out.outer_iter_mut().zip(images.outer_iter()).enumerate()
-                {
-                    let unwrapped = input.boxes[frame].unwrap(sample.view(), crossings);
-                    sample.assign(&unwrapped);
-                }
-            }
-            None => {
-                for frame in 1..n_frames {
-                    let mic = input.boxes[frame].mic();
-                    for item in 0..n_items {
-                        let step = mic.apply([
-                            positions[[frame, item, 0]] - positions[[frame - 1, item, 0]],
-                            positions[[frame, item, 1]] - positions[[frame - 1, item, 1]],
-                            positions[[frame, item, 2]] - positions[[frame - 1, item, 2]],
-                        ]);
-                        for (d, delta) in step.into_iter().enumerate() {
-                            out[[frame, item, d]] = out[[frame - 1, item, d]] + delta;
-                        }
-                    }
-                }
-            }
+        let mut stream = self.accumulator();
+        let mut out = Array3::zeros(positions.dim());
+        for (frame, sample) in positions.outer_iter().enumerate() {
+            let images = input.images.as_ref().map(|a| a.index_axis(Axis(0), frame));
+            let result =
+                stream
+                    .push(sample, &input.boxes[frame], images)
+                    .map_err(|err| match err {
+                        ComputeError::NonFinite { where_, index } => ComputeError::NonFinite {
+                            where_,
+                            index: frame * n_items * n_components + index,
+                        },
+                        other => other,
+                    })?;
+            out.index_axis_mut(Axis(0), frame).assign(&result);
         }
         Ok(out)
     }
@@ -156,7 +219,7 @@ mod tests {
     }
 
     /// Two atoms in a 10 × 8 × 6 box: atom 0 walks +3 Å/frame along x
-    /// (crossing at frames 3 and 6), atom 1 walks −2 Å/frame along z.
+    /// (crossing at frame 3), atom 1 walks −2 Å/frame along z.
     fn walkers() -> (Array3<F>, Array3<I>, Array3<F>) {
         let lengths = [10.0, 8.0, 6.0];
         let n = 7;
@@ -235,6 +298,28 @@ mod tests {
             got.slice(ndarray::s![1, 0, ..]).to_vec(),
             vec![4.0, 4.5, 1.0]
         );
+    }
+
+    #[test]
+    fn changing_cell_reduces_the_step_in_the_current_lattice() {
+        let (wrapped, _, _) = walkers();
+        let mut stream = Unwrap::new().accumulator();
+        for frame in 0..wrapped.len_of(Axis(0)) {
+            let cell = ortho([10.0, 8.0, 6.0 + frame as F / 4.0]);
+            let sample = wrapped.index_axis(Axis(0), frame);
+            let result = stream.push(sample, &cell, None).unwrap();
+            // The second walker wraps by 6 at frames 3 and 6. Each jump is
+            // corrected by the lattice length at that crossing only.
+            let expected = sample[[1, 2]]
+                + if frame < 3 {
+                    0.0
+                } else if frame < 6 {
+                    -6.75
+                } else {
+                    -14.25
+                };
+            assert_eq!(result[[1, 2]], expected);
+        }
     }
 
     #[test]

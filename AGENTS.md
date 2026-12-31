@@ -20,7 +20,7 @@ manual, gates); the Python binding is one of the bindings.
 | `molc/` | C API, header `molc.h`, symbols `molc_*` / `Molc*` / `MOLC_*` | — |
 | `molcxx/` | CXX bridge for Atomiverse C++ (`FrameView`, zero-copy) | — |
 | `docs/` + `zensical.toml` | the molpy manual (Zensical). The first page is molpy; the manual then navigates to molrs. Other bindings are documented by their own tools | — |
-| `molci` in MolCrafts CI | the one definition of every gate | — |
+| `scripts/check.sh` + `.github/ci.toml` | every check, and when it runs | — |
 
 There is no Python `molrs` package and no `molrs-python`. Python code imports
 `molpy`; the native module is `molpy._core` (the only module whose name starts
@@ -103,7 +103,7 @@ you touch or depend on is prioritized or hard-stopped, never ignored:
   `import molpy as mp` and `mp.<sub>.<Name>`.
 - External tools sit under `mp.tool` (e.g. `molpy.tool.ambertools`), never at
   the package top level. GAFF typing is native (`AtdTypifier` +
-  `GaffTypifier`); AmberTools runs only what only it does (sqm for AM1-BCC,
+  `GaffTypifier` / `Gaff2Typifier`); AmberTools runs only what only it does (sqm for AM1-BCC,
   the antechamber / tleap pipeline typifiers).
 - Engine export of a style comes from its registration (`lammps = …` on the
   style declaration), read by the core writers.
@@ -139,21 +139,20 @@ engine produced for it. A test never stages, prints or rewrites files.
 
 ## Build and gates
 
-Every gate is `molci run <gate>`; hooks and CI call the same pinned
-MolCrafts CI implementation. `molci verify` is the pre-push gate: every
-applicable check must pass or have a valid cached success. `--full` reruns all checks.
-Never bypass hooks (`--no-verify`); fix the failure.
+`scripts/check.sh <name>` runs a check; `.github/ci.toml` says when. A commit
+formats and lints its own files. A push runs every check that it can break,
+to the end. GitHub repeats them for `master` on Linux, then on macOS. Never bypass hooks (`--no-verify`); fix the
+failure. When the push hook says that `master` is red, fix that first.
 
-Gates: `fmt ruff partners clippy doc test ffi cxx capi python types wasm mrec
-docs`. `python` builds one wheel, installs it into `molpy/.venv` and runs
-pytest; `types`, `mrec` and `docs` reuse that wheel.
+`scripts/check.sh` alone lists the checks. Names given together share one wheel,
+which is installed into `molpy/.venv`.
 
 ```bash
 cargo mrs-test                         # core unit tests (alias, one feature set)
 cargo mrs-test -- ff::potential        # one module, no rebuild
 cargo mrs-doctest                      # rustdoc examples
-molci run python                # wheel + molpy pytest
-molci run docs                  # strict manual build (zensical)
+scripts/check.sh python                # wheel + molpy pytest
+scripts/check.sh docs                  # strict manual build (zensical)
 uv --directory molpy run --no-sync pytest tests/test_bindings/test_md.py   # one file, after `python`
 ```
 
@@ -200,7 +199,7 @@ A site-packages check uses `python -I`.
 ## Documentation
 
 The manual is executable: every ```python block runs, top to bottom per page,
-against the current API (`molci run docs`, in the `docs` gate). A
+against the current API (`scripts/check.sh docs`). A
 block that cannot run in the docs environment starts with `# docs: skip — <reason>`. Tutorials and guides are textbook
 prose (concept → motivation → mechanics), not bullet lists; no visionary
 claims. Public Python API has type hints and Google-style docstrings; Rust

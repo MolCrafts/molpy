@@ -19,13 +19,14 @@ output! {
 }
 
 output! {
-    /// Spherical-harmonic descriptors per particle (`l_max`, `n_sphs`,
+    /// Spherical-harmonic descriptors per directed bond (`l_max`, `n_sphs`,
     /// `features`). A `FeatureMatrix` for `Pca` / `Kmeans`.
     LocalDescriptorsResult => mc::LocalDescriptorsResult
 }
 
 output! {
-    /// Projections of each bond onto the reference vectors.
+    /// `projections` holds signed dot products in pair order. `normed_projections`
+    /// divides them by bond length, yielding NaN for coincident points.
     LocalBondProjectionResult => mc::LocalBondProjectionResult
 }
 
@@ -80,24 +81,31 @@ pub struct LocalDescriptors {
 #[wasm_bindgen]
 impl LocalDescriptors {
     #[wasm_bindgen(constructor)]
-    pub fn new(l_max: u32) -> LocalDescriptors {
-        Self {
-            inner: mc::LocalDescriptors::new(l_max),
-        }
+    pub fn new(
+        l_max: u32,
+        mode: Option<String>,
+        max_num_neighbors: Option<usize>,
+    ) -> Result<LocalDescriptors, JsError> {
+        let inner = mc::LocalDescriptors::new(l_max)
+            .given(mode, |c, v| Ok(c.with_mode(v.parse()?)))?
+            .given(max_num_neighbors, |c, v| Ok(c.with_max_num_neighbors(v)))?;
+        Ok(Self { inner })
     }
 
-    /// `{ neighbors }`.
+    /// `{ neighbors, orientations? }`.
     pub fn compute(&self, data: &JsValue) -> Result<LocalDescriptorsResult, JsError> {
         let data = Fields::new(data, "LocalDescriptors")?;
         let neighbors = data.neighbors("neighbors")?;
+        let orientations = data.opt_matrix("orientations", Some(4))?;
         let input = mc::LocalDescriptorsInput {
             neighbors: &neighbors,
+            orientations: orientations.as_ref().map(|q| q.view()),
         };
         Ok(self.inner.compute(input)?.into())
     }
 }
 
-/// Bond projections onto reference vectors, in each particle's frame.
+/// Project each directed bond onto reference vectors at their supplied scale.
 #[wasm_bindgen]
 pub struct LocalBondProjection {
     inner: mc::LocalBondProjection,
@@ -114,7 +122,8 @@ impl LocalBondProjection {
     }
 
     /// `{ neighbors, proj_vectors, orientations? }`: `proj_vectors` `M × 3`,
-    /// `orientations` `N × 4`.
+    /// finite and nonzero. Optional `(w, x, y, z)` quaternions of shape
+    /// `n_points × 4` express bond `(i, j)` in point `j`'s frame. Omit for lab axes.
     pub fn compute(&self, data: &JsValue) -> Result<LocalBondProjectionResult, JsError> {
         let data = Fields::new(data, "LocalBondProjection")?;
         let neighbors = data.neighbors("neighbors")?;
@@ -129,7 +138,9 @@ impl LocalBondProjection {
     }
 }
 
-/// Cluster particles whose neighbour environments match within an RMSD.
+/// Cluster nonempty environments by one-to-one bond vector matches.
+/// Each distance must be strictly below `threshold` (Å), optionally after
+/// fitting a proper rotation about the origin per assignment.
 #[wasm_bindgen]
 pub struct EnvironmentMatch {
     inner: mc::EnvironmentMatch,
@@ -139,11 +150,11 @@ pub struct EnvironmentMatch {
 impl EnvironmentMatch {
     #[wasm_bindgen(constructor)]
     pub fn new(
-        rmsd_threshold: F,
+        threshold: F,
         registration: Option<bool>,
         max_neighbors_for_registration: Option<usize>,
     ) -> Result<EnvironmentMatch, JsError> {
-        let inner = mc::EnvironmentMatch::new(rmsd_threshold)?
+        let inner = mc::EnvironmentMatch::new(threshold)?
             .given(registration, |c, v| Ok(c.with_registration(v)))?
             .given(max_neighbors_for_registration, |c, v| {
                 c.with_max_neighbors_for_registration(v)

@@ -12,9 +12,6 @@ use crate::op::{F, Mat3, Vec3};
 /// well inside this too.
 const MAX_SWEEPS: usize = 50;
 
-/// Jacobi tolerance relative to the Frobenius norm of the input.
-const JACOBI_REL_TOL: F = 1e-15;
-
 /// Singularity threshold of [`inv3`], relative to `‖A‖_F³`.
 const SINGULAR_REL_TOL: F = 1e-12;
 
@@ -75,11 +72,9 @@ pub fn inv3(m: &Mat3) -> Option<Mat3> {
 /// superposition matrix of a symmetric point set); Jacobi converges in a
 /// handful of sweeps and is robust there.
 ///
-/// `‖A‖_F = √(Σᵢⱼ Aᵢⱼ²)` is the Frobenius norm. The Jacobi tolerance is
-/// `tol = 1e-15·‖A‖_F`, used for the sweep stop, for
-/// skipping an already-small off-diagonal pair and for the equal-diagonal
-/// branch. (An absolute tolerance stops early on a small-scale matrix: at
-/// 1e-8 scale an absolute 1e-14 returns a basis rotated by 0.93 rad.)
+/// Each pivot is tested against machine epsilon times the geometric mean
+/// of the two diagonal magnitudes. Unrelated large eigenvalues therefore
+/// cannot hide rotations within a low-variance subspace.
 pub fn eigh_sym_3x3(a: &Mat3) -> (Vec3, Mat3) {
     eigh_sym_fixed(a)
 }
@@ -100,59 +95,68 @@ pub fn eigh_sym_4x4(a: &[[F; 4]; 4]) -> ([F; 4], [[F; 4]; 4]) {
 /// matrix `a`, stored row-major (`a[p * n + q]`, upper triangle read).
 ///
 /// The one cyclic-Jacobi solver; [`eigh_sym_3x3`] and [`eigh_sym_4x4`] are
-/// this, fixed-size, and share its contract: `λ` sorted descending (a stable
-/// sort, so equal eigenvalues keep their index order), and `V` row-major with
+/// this, fixed-size, and share its contract: `λ` sorted descending (equal
+/// eigenvalues keep their index order), and `V` row-major with
 /// column `k` (`V[r * n + k]`) the unit eigenvector of `λ[k]`. A zero (or
 /// empty) matrix returns zero eigenvalues and the identity basis.
 pub(crate) fn eigh_sym(a: &[F], n: usize) -> (Vec<F>, Vec<F>) {
-    debug_assert_eq!(a.len(), n * n, "eigh_sym: {n}x{n} needs {} entries", n * n);
+    eigh_sym_leading(a, n, n)
+}
+
+/// The leading `k` eigenpairs, with the eigenvectors stored as an n × k matrix.
+/// For a truncated fit, first rotate only pairs touching the k largest initial
+/// diagonals. A complete sweep sequence remains available if those coordinates
+/// miss a dominant direction or the partial sweeps converge too slowly.
+pub(crate) fn eigh_sym_leading(a: &[F], n: usize, k: usize) -> (Vec<F>, Vec<F>) {
+    debug_assert_eq!(a.len(), n * n);
+    debug_assert!(k <= n);
+    if k == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let upper = |i: usize, j: usize| i.min(j) * n + i.max(j);
+    // Break ties by index even when reusing the initial permutation.
+    let sort_diagonal = |order: &mut [usize], matrix: &[F]| {
+        order.sort_unstable_by(|&i, &j| {
+            matrix[j * n + j]
+                .total_cmp(&matrix[i * n + i])
+                .then(i.cmp(&j))
+        });
+    };
+    let mut order: Vec<usize> = (0..n).collect();
+    if k < n {
+        sort_diagonal(&mut order, a);
+    }
     let mut m = vec![0.0; n * n];
-    for p in 0..n {
-        for q in p..n {
-            m[p * n + q] = a[p * n + q];
-            m[q * n + p] = a[p * n + q];
+    let mut vt = vec![0.0; n * n];
+    for (p, &i) in order.iter().enumerate() {
+        vt[p * n + i] = 1.0;
+        for (q, &j) in order.iter().enumerate().skip(p) {
+            m[p * n + q] = a[upper(i, j)];
         }
     }
-    let mut v = vec![0.0; n * n];
-    for i in 0..n {
-        v[i * n + i] = 1.0;
-    }
 
-    let fro = frobenius(&m);
-    if fro == 0.0 {
-        return (vec![0.0; n], v);
-    }
-    let tol = JACOBI_REL_TOL * fro;
-
-    for _ in 0..MAX_SWEEPS {
-        let mut off: F = 0.0;
-        for p in 0..n {
-            for q in p + 1..n {
-                off += m[p * n + q].abs();
-            }
+    // Limit speculative rotations to about one full sweep's work.
+    let partial = if k < n { (n / k).min(MAX_SWEEPS) } else { 0 };
+    let mut active = k;
+    for sweep in 0..partial + MAX_SWEEPS {
+        if sweep == partial {
+            active = n;
         }
-        if off <= tol {
-            break;
-        }
-
         let mut rotated = false;
-        for p in 0..n {
+        for p in 0..active {
             for q in p + 1..n {
                 let apq = m[p * n + q];
-                if apq.abs() <= tol {
+                let app = m[p * n + p];
+                let aqq = m[q * n + q];
+                if apq.abs() <= F::EPSILON * (app.abs().sqrt() * aqq.abs().sqrt()) {
                     continue;
                 }
                 rotated = true;
-                let app = m[p * n + p];
-                let aqq = m[q * n + q];
-                // tan(2θ) = 2 apq / (app − aqq)
-                let theta = if (app - aqq).abs() <= tol {
-                    std::f64::consts::FRAC_PI_4 * apq.signum()
-                } else {
-                    0.5 * (2.0 * apq).atan2(app - aqq)
-                };
-                let c = theta.cos();
-                let s = theta.sin();
+                // Use the smaller rotation to avoid losing a tiny cosine
+                // when the larger diagonal is the second one.
+                let gap = aqq - app;
+                let theta = -0.5 * (2.0 * apq).atan2(gap.abs()) * gap.signum();
+                let (s, c) = theta.sin_cos();
 
                 // J = [[c, −s], [s, c]] on columns p, q; A' = Jᵀ A J:
                 //   A'[p,p] = c²·app + 2cs·apq + s²·aqq
@@ -162,44 +166,63 @@ pub(crate) fn eigh_sym(a: &[F], n: usize) -> (Vec<F>, Vec<F>) {
                 m[p * n + p] = c * c * app + 2.0 * s * c * apq + s * s * aqq;
                 m[q * n + q] = s * s * app - 2.0 * s * c * apq + c * c * aqq;
                 m[p * n + q] = 0.0;
-                m[q * n + p] = 0.0;
-                for r in 0..n {
-                    if r != p && r != q {
-                        let arp = m[r * n + p];
-                        let arq = m[r * n + q];
-                        let new_arp = c * arp + s * arq;
-                        let new_arq = -s * arp + c * arq;
-                        m[r * n + p] = new_arp;
-                        m[p * n + r] = new_arp;
-                        m[r * n + q] = new_arq;
-                        m[q * n + r] = new_arq;
+                // Keep only the upper triangle current. The pivot indices split
+                // the other entries into two columns, a row and column, then two rows.
+                let rotate = |x: F, y: F| (c * x + s * y, -s * x + c * y);
+                for r in 0..p {
+                    let i = r * n + p;
+                    let j = r * n + q;
+                    (m[i], m[j]) = rotate(m[i], m[j]);
+                }
+                for r in p + 1..q {
+                    let i = p * n + r;
+                    let j = r * n + q;
+                    (m[i], m[j]) = rotate(m[i], m[j]);
+                }
+                // V is transposed so the same row rotation applies to all of Vᵀ.
+                let rotate_rows = |matrix: &mut [F], start: usize| {
+                    let (before_q, from_q) = matrix.split_at_mut(q * n);
+                    let row_p = &mut before_q[p * n + start..(p + 1) * n];
+                    for (x, y) in row_p.iter_mut().zip(&mut from_q[start..n]) {
+                        (*x, *y) = rotate(*x, *y);
                     }
-                }
-                // V ← V · J
-                for r in 0..n {
-                    let vrp = v[r * n + p];
-                    let vrq = v[r * n + q];
-                    v[r * n + p] = c * vrp + s * vrq;
-                    v[r * n + q] = -s * vrp + c * vrq;
-                }
+                };
+                rotate_rows(&mut m, q + 1);
+                rotate_rows(&mut vt, 0);
             }
         }
-        // Every remaining pair is below tol: nothing more to rotate.
-        if !rotated {
+        if rotated {
+            continue;
+        }
+        if active == n {
             break;
         }
+        // The leading block is diagonal and decoupled. For the remaining
+        // symmetric block B, max |λ(B)|² ≤ ‖B²‖_F. Only stop if this proves
+        // no omitted eigenvector can displace a selected one.
+        let smallest = (0..k).map(|i| m[i * n + i]).fold(F::INFINITY, F::min);
+        if smallest > 0.0 {
+            // Read the symmetric block from the upper triangle and scale
+            // before squaring to avoid underflow in small covariance units.
+            let tail = ndarray::Array2::from_shape_fn((n - k, n - k), |(i, j)| {
+                m[upper(k + i, k + j)] / smallest
+            });
+            let square = tail.dot(&tail);
+            if frobenius(square.as_slice().expect("contiguous square")) < 1.0 {
+                break;
+            }
+        }
+        active = n;
     }
 
-    let mut order: Vec<usize> = (0..n).collect();
-    // Stable sort: equal eigenvalues keep their index order.
-    order.sort_by(|&i, &j| m[j * n + j].total_cmp(&m[i * n + i]));
+    sort_diagonal(&mut order, &m);
 
-    let mut vals = vec![0.0; n];
-    let mut vecs = vec![0.0; n * n];
-    for (k, &i) in order.iter().enumerate() {
-        vals[k] = m[i * n + i];
+    let mut vals = vec![0.0; k];
+    let mut vecs = vec![0.0; n * k];
+    for (col, &i) in order.iter().take(k).enumerate() {
+        vals[col] = m[i * n + i];
         for r in 0..n {
-            vecs[r * n + k] = v[r * n + i];
+            vecs[r * k + col] = vt[i * n + r];
         }
     }
     (vals, vecs)
@@ -314,6 +337,19 @@ mod tests {
     }
 
     // ---------- eigh_sym_3x3 ----------
+
+    #[test]
+    fn leading_pair_can_lie_entirely_outside_the_largest_diagonal() {
+        // The coupled block has eigenvalues 4 and 0, straddling the
+        // isolated diagonal 3 even though its own diagonals are smaller.
+        for scale in [1.0, 1e-100] {
+            let a = [3., 0., 0., 0., 2., 2., 0., 2., 2.].map(|x| x * scale);
+            let (values, axis) = eigh_sym_leading(&a, 3, 1);
+            approx_eq(values[0] / scale, 4., TOL);
+            assert_eq!(axis[0], 0.);
+            approx_eq(axis[1] * axis[2], 0.5, TOL);
+        }
+    }
 
     #[test]
     fn eigh_sym_3x3_diagonal_matrix_sorts_descending() {

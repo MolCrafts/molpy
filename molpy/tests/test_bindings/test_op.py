@@ -14,11 +14,51 @@ import molpy as mp
 import numpy as np
 import pytest
 
+
+def test_reflect_points_strided_input_and_invalid_plane() -> None:
+    original = np.array([[1.0, 2.0, 3.0], [5.0, 4.0, -3.0]])
+    points = original.copy()
+    origin = np.array([2.0, 1.0, 0.0])
+    reflected = mp.op.reflect_points(points[::-1], [0.0, -7.0, 0.0], origin)
+    np.testing.assert_array_equal(reflected, [[5.0, -2.0, -3.0], [1.0, 0.0, 3.0]])
+    np.testing.assert_array_equal(points, original)
+    assert reflected.dtype == np.float64
+    assert mp.op.reflect_points(points[:0], [0, 1, 0], origin).shape == (0, 3)
+    with pytest.raises(ValueError, match="points"):
+        mp.op.reflect_points(points[:, :2], [0, 1, 0], origin)
+    for normal in ([0.0] * 3, [np.nan, 1.0, 0.0]):
+        with pytest.raises(ValueError, match="normal"):
+            mp.op.reflect_points(points, normal, origin)
+    with pytest.raises(ValueError, match="origin"):
+        mp.op.reflect_points(points, [1, 0, 0], [0, 0, np.inf])
+    points[1, 0] = np.inf
+    with pytest.raises(ValueError, match="finite"):
+        mp.op.reflect_points(points, [0, 1, 0], origin)
+
+
 # Position, numerical (tester contract: 1e-8).
 POS_TOL = 1e-8
 
 # Three non-collinear points: the rotation is unique.
 TRIANGLE = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+
+
+def test_force_resultants_for_each_sample():
+    positions = np.array([[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]])
+    forces = np.array([[0.0, 2.0, 0.0], [0.0, -2.0, 0.0]])
+    force, torque = mp.op.force_resultants(positions, forces)
+    np.testing.assert_array_equal(force, [0.0, 0.0, 0.0])
+    np.testing.assert_array_equal(torque, [0.0, 0.0, 4.0])
+    force, torque = mp.op.force_resultants(
+        np.stack([positions, positions]), np.stack([forces, -forces])[::-1]
+    )
+    np.testing.assert_array_equal(force, np.zeros((2, 3)))
+    np.testing.assert_array_equal(torque, [[0.0, 0.0, -4.0], [0.0, 0.0, 4.0]])
+    with pytest.raises(ValueError):
+        mp.op.force_resultants(positions, forces[:1])
+    forces[0, 2] = np.inf
+    with pytest.raises(ValueError):
+        mp.op.force_resultants(positions, forces)
 
 
 class TestModule:
@@ -37,6 +77,10 @@ class TestSuperpose:
         assert fit.translation.dtype == np.float64
         assert fit.translation.shape == (3,)
         assert fit.center.shape == (3,)
+        assert fit.singular_values.shape == (3,)
+        np.testing.assert_allclose(
+            fit.singular_values, [1.0, 1.0 / 3.0, 0.0], atol=1e-14
+        )
         assert isinstance(fit.rmsd, float)
         assert isinstance(fit.rho, float)
 
@@ -204,3 +248,45 @@ class TestAxisAngle:
 
     def test_aligned_directions_need_no_turn(self):
         assert mp.op.alignment_axis_angle([1.0, 0.0, 0.0], [5.0, 0.0, 0.0]) is None
+
+
+def test_quaternion_matrix_scalar_first_and_scale_invariant():
+    q = np.array([2.0, 0.0, 0.0, 2.0])
+    rotation = mp.op.quat_to_matrix(q)
+    assert rotation.shape == (3, 3) and rotation.dtype == np.float64
+    np.testing.assert_allclose(rotation @ [1, 0, 0], [0, 1, 0], atol=1e-15)
+    np.testing.assert_array_equal(rotation, mp.op.quat_to_matrix(-q))
+    for bad in ([0.0] * 4, [1.0, 0.0, np.nan, 0.0]):
+        with pytest.raises(ValueError, match="quaternion"):
+            mp.op.quat_to_matrix(bad)
+    with pytest.raises(ValueError, match="angle"):
+        mp.op.axis_angle([1, 0, 0], np.inf)
+
+
+def test_rotation_vector_in_radians():
+    np.testing.assert_array_equal(mp.op.rotvec_to_matrix([0.0, 0.0, 0.0]), np.eye(3))
+    m = mp.op.rotvec_to_matrix(np.array([0.0, 0.0, -np.pi / 2]))
+    np.testing.assert_allclose(m @ [1.0, 0.0, 0.0], [0.0, -1.0, 0.0], atol=1e-15)
+    with pytest.raises(ValueError, match="rotation vector"):
+        mp.op.rotvec_to_matrix([np.nan, 0.0, 0.0])
+
+
+def test_native_frame_axes_and_radii() -> None:
+    frame = mp.op.orthonormal_frame([0, 2, 0], [0, 1, 3])
+    np.testing.assert_allclose(frame, [[0, 0, 1], [1, 0, 0], [0, 1, 0]])
+    np.testing.assert_allclose(mp.op.normalize([0, 3, 4]), [0, 0.6, 0.8])
+    with pytest.raises(ValueError, match="direction"):
+        mp.op.normalize([0, 0, 0])
+    with pytest.raises(ValueError, match="independent"):
+        mp.op.orthonormal_frame([0, 0, 1], [0, 0, -3])
+    points = np.array(
+        [[0.0, -2.0, 0.0], [0.0, 2.0, 0.0], [-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]
+    )
+    variances, axes = mp.op.principal_axes(points)
+    np.testing.assert_allclose(variances, [2, 0.5, 0])
+    np.testing.assert_allclose(axes[:, 0], [0, 1, 0])
+    np.testing.assert_allclose(np.linalg.det(axes), 1)
+    weighted, _ = mp.op.principal_axes(points, np.array([0.0, 0.0, 1.0, 1.0]))
+    np.testing.assert_allclose(weighted, [1, 0, 0])
+    with pytest.raises(ValueError, match="weights"):
+        mp.op.principal_axes(points, np.array([-1.0, 1.0, 1.0, 1.0]))

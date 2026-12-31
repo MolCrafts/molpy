@@ -413,8 +413,13 @@ pub fn register_keys(m: &Bound<'_, PyModule>) -> PyResult<()> {
         let keys: Vec<PyKey> = group.keys.iter().copied().map(PyKey::new).collect();
         m.add(group.const_name, keys)?;
     }
-    use molrs::core::keys::{GRAPH_KEYS, LAMMPS_META_KEYS, META_KEYS};
-    for spec in META_KEYS.iter().chain(GRAPH_KEYS).chain(LAMMPS_META_KEYS) {
+    use molrs::core::keys::{GRAPH_KEYS, LAMMPS_META_KEYS, META_KEYS, THERMO_KEYS};
+    for spec in META_KEYS
+        .iter()
+        .chain(GRAPH_KEYS)
+        .chain(LAMMPS_META_KEYS)
+        .chain(THERMO_KEYS)
+    {
         m.add(spec.const_name, PyKey::new(spec.value))?;
     }
     Ok(())

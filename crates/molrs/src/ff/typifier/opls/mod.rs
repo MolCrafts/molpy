@@ -2,21 +2,27 @@
 
 use std::collections::HashSet;
 
+use molrs::core::schema::block_names::IMPROPERS;
 use molrs::core::{Atomistic, NodeId};
 
 use crate::ff::forcefield::ForceField;
 use crate::ff::ir::builtin_style;
 
-use crate::ff::typifier::{TypeAssignment, Typifier, TypingError};
+use crate::ff::typifier::estimate::Missing;
+use crate::ff::typifier::{
+    Estimator, MissingPolicy, TypeAssignment, Typifier, TypingError, set_impropers,
+};
 
 mod assign;
 mod dependency;
+mod improper;
 mod layered;
+mod shipped_clp;
 mod shipped_forcefield;
 pub(crate) mod typing;
 pub(crate) mod typing_metadata;
 
-pub use assign::{CandidateTables, NoMatch};
+pub(crate) use assign::CandidateTables;
 pub use typing_metadata::{OplsTypeRow, OplsTypingMetadata};
 
 /// OPLS-AA's conventional non-bonded cutoff, Å: what [`OplsAaTypifier`]
@@ -48,7 +54,8 @@ use typing::typify_atoms;
 
 /// OPLS-AA typifier — owns typing metadata and force-field parameters.
 ///
-/// [`oplsaa`](Self::oplsaa) is the shipped set; [`new`](Self::new) takes typing
+/// [`oplsaa`](Self::oplsaa) is the shipped set and [`clp`](Self::clp) the
+/// shipped set with CL&P's ions; [`new`](Self::new) takes typing
 /// metadata ([`OplsTypingMetadata`]) and potential parameters ([`ForceField`])
 /// — a caller's OPLS-AA / CL&P file (OpenMM's schema with Foyer's typing
 /// annotations) gives both to
@@ -81,7 +88,8 @@ use typing::typify_atoms;
 ///
 /// After atom typing, its `assign` ([`Typifier`]) matches every bond /
 /// angle / dihedral against the force field's bonded tables by OPLS
-/// specificity + overlay layer (chain 2).
+/// specificity + overlay layer (chain 2), and gives the trigonal centres their
+/// impropers.
 /// [`Typing`](crate::ff::typifier::Typing) runs the match: it stamps
 /// the typed copy and defines exactly the types used in its output force field.
 /// Callers compose `Typing::typify` → `to_frame` → pairs →
@@ -92,20 +100,38 @@ use typing::typify_atoms;
 /// Bonded terms are matched against the force field's class-keyed rows by
 /// specificity and overlay layer (`assign`).
 ///
+/// # Impropers
+///
+/// An atom with three neighbours takes the `improper/periodic` row that fits
+/// it best, one term per centre, the centre third as GROMACS writes it. The
+/// shipped rows ([`crate::ff::params::OPLSAA_IMPROPERS`]) cover the carbonyl
+/// carbon of an ester, acid, amide, ketone, aldehyde or carboxylate
+/// (10.5 kcal/mol), the guanidinium carbon and the nitro nitrogen (10.5), the
+/// alkene carbon (15), the aromatic ring carbon (1.1) and the amide,
+/// guanidinium and pyrrole nitrogen (1). In a carbonyl the O is last; among
+/// neighbours a row does not tell apart, ring atoms come first, hydrogens last,
+/// then the lower atomic number, then the lower index.
+///
+/// A trigonal centre without a row — an amine nitrogen, a sulfoxide sulfur —
+/// gets no improper. That is OPLS-AA's own statement, not a missing term, so
+/// [`with_missing`](Self::with_missing) does not concern it.
+///
+/// Impropers already on the molecule are replaced.
+///
 /// # Scope
 ///
 /// Only types carrying a SMARTS `def` participate; the united-atom types
-/// (`opls_001`–`opls_134`) carry none and are out of scope for auto-typing. Improper
-/// matching is out of scope. Uncovered bonded terms follow the `NoMatch`
-/// policy: an error in strict mode, left unparametrized otherwise.
+/// (`opls_001`–`opls_134`) carry none and are out of scope for auto-typing.
+/// A bond, angle or dihedral no row covers follows
+/// [`with_missing`](Self::with_missing): by default the molecule is refused.
 pub struct OplsAaTypifier {
     meta: OplsTypingMetadata,
     /// The SMARTS defs of `meta`, compiled and layered once.
     engine: LayeredTypingEngine,
     ff: ForceField,
     tables: CandidateTables,
-    /// No-match policy for bonded terms with no force-field candidate.
-    no_match: NoMatch,
+    /// What is done with a bonded term no candidate covers.
+    missing: Missing,
 }
 
 impl OplsAaTypifier {
@@ -191,7 +217,7 @@ impl OplsAaTypifier {
     ///     }
     /// }
     ///
-    /// let typed = Typing::new(OplsAaTypifier::oplsaa().with_strict(false))
+    /// let typed = Typing::new(OplsAaTypifier::oplsaa())
     ///     .typify(&ethanol)
     ///     .expect("ethanol types");
     /// assert_eq!(typed.get_atom(o).unwrap().get_str("type"), Some("opls_154"));
@@ -207,8 +233,58 @@ impl OplsAaTypifier {
         )
     }
 
-    /// Construct from already-parsed metadata and force field (strict bonded
-    /// matching). The SMARTS defs are compiled and layered, and the bonded
+    /// Build a typifier over CL&P laid on the shipped OPLS-AA set: ionic
+    /// liquids, their salts, and molecules that carry an ionic group.
+    ///
+    /// CL&P (Canongia Lopes and Pádua) parametrizes ions and takes everything
+    /// else from OPLS-AA. Its rules ([`crate::ff::params::CLP_TYPING`]) sit on
+    /// layer 1 above [`oplsaa`](Self::oplsaa)'s, so an ion, or the ionic group
+    /// of a larger molecule, is typed by CL&P and the rest by OPLS-AA; a
+    /// molecule without an ion gets what [`oplsaa`](Self::oplsaa) gives it.
+    ///
+    /// Covered: Li⁺, Na⁺; 1,3-dialkylimidazolium; tetraalkylammonium and
+    /// pyrrolidinium, trialkylammonium, ethylammonium; bis(trifluoromethyl-,
+    /// pentafluoroethyl- and fluorosulfonyl)imide; triflate; alkylsulfonate and
+    /// alkylsulfate; dicyanamide; tetrafluoroborate. An ion is recognised by its
+    /// bonds, so formal charges are not read.
+    ///
+    /// CL&P has no parameters for an alkyl group on a sulfonylimide sulfur, nor
+    /// for an ester oxygen two carbons from a nitrogen. A molecule with such
+    /// terms is refused, unless
+    /// [`Analogy::clp`](crate::ff::typifier::Analogy::clp) lends them the
+    /// published rows of [`crate::ff::params::CLP_ANALOGS`]. The *charges* of
+    /// those two carbons are not published either: they are in
+    /// [`crate::ff::params::CLP_ATOMS`], derived so that each group keeps its
+    /// integer charge, and no policy governs them.
+    ///
+    /// Not covered, and refused: hexafluorophosphate,
+    /// cholinium and other hetero-substituted cation arms, perfluoroalkyl chains
+    /// beyond ethyl.
+    ///
+    /// Infallible, as [`oplsaa`](Self::oplsaa) is.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use molrs::ff::typifier::{OplsAaTypifier, Typing};
+    /// use molrs::io::smiles::SmilesIr;
+    ///
+    /// let tfsi = SmilesIr::parse("FC(F)(F)S(=O)(=O)[N-]S(=O)(=O)C(F)(F)F")
+    ///     .unwrap()
+    ///     .to_atomistic()
+    ///     .unwrap();
+    /// let typed = Typing::new(OplsAaTypifier::clp()).typify(&tfsi).unwrap();
+    /// let charge: f64 = typed.atoms().filter_map(|(_, a)| a.get_f64("charge")).sum();
+    /// assert!((charge + 1.0).abs() < 1e-9);
+    /// ```
+    pub fn clp() -> Self {
+        Self::new(shipped_clp::typing_meta(), shipped_clp::force_field()).expect(
+            "the shipped CL&P rules build — proved by \
+             ff::typifier::opls::shipped_clp::tests::the_shipped_tables_build",
+        )
+    }
+
+    /// Construct from already-parsed metadata and force field. The SMARTS defs are compiled and layered, and the bonded
     /// candidate tables built from `ff`, once, here.
     ///
     /// # Errors
@@ -225,19 +301,51 @@ impl OplsAaTypifier {
             engine,
             ff,
             tables,
-            no_match: NoMatch::Error,
+            missing: Missing::Error,
         })
     }
 
-    /// Set the bonded no-match policy (chaining). `strict=true` →
-    /// an unmatched bonded term is an error; `strict=false` → it is skipped.
-    pub fn with_strict(mut self, strict: bool) -> Self {
-        self.no_match = if strict {
-            NoMatch::Error
-        } else {
-            NoMatch::Skip
+    /// Set what is done with a bond, angle or dihedral no row covers: any
+    /// [`MissingPolicy`], or an [`Analogy`](crate::ff::typifier::Analogy) as
+    /// it is. Under [`MissingPolicy::Skip`] an atom no rule types is left
+    /// untyped too, with its terms.
+    ///
+    /// # Errors
+    ///
+    /// [`TypingError::Malformed`] for a [`Parmchk`](crate::ff::typifier::Parmchk),
+    /// whose table knows GAFF's atom types only, and for an
+    /// [`Analogy`](crate::ff::typifier::Analogy) that borrows a row this force
+    /// field does not have or names an atom type or class it does not declare.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use molrs::ff::typifier::{Analogy, OplsAaTypifier, Parmchk};
+    ///
+    /// let borrow = Analogy::new([("CT-SB_clp", "CT-SO_clp")]).unwrap();
+    /// assert!(OplsAaTypifier::clp().with_missing(borrow.clone()).is_ok());
+    /// // OPLS-AA alone has neither class.
+    /// assert!(OplsAaTypifier::oplsaa().with_missing(borrow).is_err());
+    /// assert!(OplsAaTypifier::oplsaa().with_missing(Parmchk::new()).is_err());
+    /// ```
+    pub fn with_missing(self, missing: impl Into<MissingPolicy>) -> Result<Self, TypingError> {
+        let missing = match missing.into() {
+            MissingPolicy::Error => Missing::Error,
+            MissingPolicy::Skip => Missing::Skip,
+            MissingPolicy::Estimate(Estimator::Analogy(analogy)) => {
+                let rows = analogy
+                    .bind(&self.ff, self.tables.names().clone())
+                    .map_err(TypingError::malformed)?;
+                Missing::Estimate(Box::new(rows))
+            }
+            MissingPolicy::Estimate(Estimator::Parmchk(_)) => {
+                return Err(TypingError::malformed(format!(
+                    "Parmchk cannot estimate {} terms: PARMCHK.DAT knows GAFF atom types only",
+                    self.ff.name
+                )));
+            }
         };
-        self
+        Ok(Self { missing, ..self })
     }
 
     /// Access the typing metadata.
@@ -250,19 +358,20 @@ impl Typifier for OplsAaTypifier {
     /// Type the atoms, then match every bonded term.
     ///
     /// Node annotations: `type` (a `Type` under `atom/full` with the row's
-    /// `mass` and `charge`, or a plain value when the library has no row) and
+    /// `mass`, `charge` and `class`, or a plain value when the library has no row) and
     /// `class`. Bonded annotations: `type`, the matched class-keyed name with
-    /// its library params. Styles: every library style, in library order. Pairs: the library's pair rows among the atom types used.
+    /// its library params. The impropers of `graph` are replaced by those of its
+    /// trigonal centres. Styles: every library style, in library order. Pairs: the library's pair rows among the atom types used.
     ///
     /// # Errors
     ///
-    /// Propagates atom-typing and bonded-matching errors. In strict mode
-    /// (an unmatched bonded term is an error) also returns `Err` naming every atom no def typed,
-    /// before any bonded term is matched.
+    /// An atom no def types, naming every one, before any bonded term is
+    /// matched; then every bonded term the [`MissingPolicy`] refuses. Under
+    /// [`MissingPolicy::Skip`] neither is an error.
     fn assign(&self, graph: &mut Atomistic) -> Result<TypeAssignment, TypingError> {
         let atoms = typify_atoms(graph, &self.engine, &self.meta, &self.ff)
             .map_err(TypingError::malformed)?;
-        if self.no_match == NoMatch::Error {
+        if !matches!(self.missing, Missing::Skip) {
             let untyped: Vec<NodeId> = graph
                 .atoms()
                 .map(|(id, _)| id)
@@ -275,8 +384,10 @@ impl Typifier for OplsAaTypifier {
                 });
             }
         }
-        let mut m = typify_bonded_with(graph, &atoms.types, &self.tables, self.no_match)
+        let mut m = typify_bonded_with(graph, &atoms.types, &self.tables, &self.missing)
             .map_err(|detail| TypingError::MissingTerms { detail })?;
+        let impropers = improper::impropers(graph, &atoms.types, &self.tables);
+        *m.link_mut(IMPROPERS) = set_impropers(graph, impropers).map_err(TypingError::malformed)?;
         let used: HashSet<&str> = atoms.types.values().map(String::as_str).collect();
         m.nodes = atoms.nodes;
         m.declare_styles_of(&self.ff);
@@ -345,7 +456,7 @@ mod tests {
         format!("atom {index} ({element})")
     }
 
-    /// Strict typing of a molecule with atoms no def matches is an `Err` that
+    /// By default, typing a molecule with atoms no def matches is an `Err` that
     /// names every untyped atom — and only those.
     ///
     /// Hand-derived from the shipped rules: `[#1]-[C;X4]` (opls_140) types the
@@ -354,9 +465,9 @@ mod tests {
     /// 5..=7 stay untyped.
     #[test]
     fn strict_typify_names_every_untyped_atom() {
-        let err = Typing::new(OplsAaTypifier::oplsaa().with_strict(true))
+        let err = Typing::new(OplsAaTypifier::oplsaa())
             .typify(&methylsilane())
-            .expect_err("strict typing must refuse a partly typed molecule")
+            .expect_err("a partly typed molecule is refused")
             .to_string();
 
         for (i, el) in [(0, "C"), (1, "Si"), (5, "H"), (6, "H"), (7, "H")] {
@@ -372,13 +483,17 @@ mod tests {
         }
     }
 
-    /// Non-strict typing of the same molecule keeps its current contract: `Ok`,
+    /// [`MissingPolicy::Skip`] on the same molecule: `Ok`,
     /// untyped atoms left without a `type`.
     #[test]
     fn non_strict_typify_accepts_a_partly_typed_molecule() {
-        let typed =
-            Typing::new(OplsAaTypifier::oplsaa().with_strict(false)).typify(&methylsilane());
-        assert!(typed.is_ok(), "non-strict typing stays Ok: {typed:?}");
+        let typed = Typing::new(
+            OplsAaTypifier::oplsaa()
+                .with_missing(MissingPolicy::Skip)
+                .unwrap(),
+        )
+        .typify(&methylsilane());
+        assert!(typed.is_ok(), "skipping is Ok: {typed:?}");
     }
 
     /// One-type OPLS XML whose `opls_a` carries the given `overrides`
@@ -418,7 +533,7 @@ mod tests {
     }
 
     /// A typifier whose defs cover C and H only, over a force field whose
-    /// all-wildcard bonded rows match every fully typed term — so a strict
+    /// all-wildcard bonded rows match every fully typed term — so a default
     /// failure can come from atom coverage alone, never from a bonded miss.
     fn c_h_only_typifier() -> OplsAaTypifier {
         let mut meta = OplsTypingMetadata::new();
@@ -457,7 +572,7 @@ mod tests {
                 Params::from_iter([("k1", 0.0), ("k2", 0.0), ("k3", 0.0), ("k4", 0.0)]),
             )
             .unwrap();
-        OplsAaTypifier::new(meta, ff).unwrap().with_strict(true)
+        OplsAaTypifier::new(meta, ff).unwrap()
     }
 
     /// Methanol `CH3-OH`, hand-built: C is atom 0, O is atom 1, the three methyl
@@ -684,7 +799,10 @@ mod tests {
             )
             .unwrap();
 
-        OplsAaTypifier::new(meta, ff).unwrap().with_strict(false)
+        OplsAaTypifier::new(meta, ff)
+            .unwrap()
+            .with_missing(MissingPolicy::Skip)
+            .unwrap()
     }
 
     /// Ethane typed through the base: the typed copy and the base.
@@ -776,13 +894,13 @@ mod tests {
         assert!(bonds.type_endpoints("CT-OH").is_none());
     }
 
-    /// Exactly one heavy atom (the O) matches no def: strict typing is an `Err`
+    /// Exactly one heavy atom (the O) matches no def: typing is an `Err`
     /// naming that atom and no other.
     #[test]
     fn strict_typify_names_the_single_untyped_heavy_atom() {
         let err = Typing::new(c_h_only_typifier())
             .typify(&methanol())
-            .expect_err("strict typing must refuse the untyped oxygen")
+            .expect_err("the untyped oxygen is refused")
             .to_string();
 
         let oxygen = atom_label(1, "O");
