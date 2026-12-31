@@ -56,7 +56,7 @@ Keep functions under 50 lines and focused on one task. Keep files under 800 line
 
 Use `snake_case` for functions and variables, `PascalCase` for classes, `UPPER_CASE` for constants. Canonical data-field names such as `element`, `charge`, and `mol_id` are defined in [Naming Conventions](../tutorials/naming-conventions.md); do not introduce local variants in developer docs or extension examples. Use MolPy-specific terms precisely: `topology` means the bond graph (not "connections"), `atom type` means the force field identifier (not "kind").
 
-molpy follows the project's naming rules (`AGENTS.md`):
+molpy follows the project's naming rules (skill `molpy-source`):
 
 - **No module name starts with `_`.** What is public is what an `__all__`
   lists; a module no `__all__` lists (`molpy.engine.lammps`) is an

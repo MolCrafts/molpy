@@ -40,8 +40,9 @@ __pycache__/
 # macOS
 .DS_Store
 
-# Codex local state
-.agents/
+# Codex local state. The skills are part of the repository.
+.agents/*
+!.agents/skills/
 
 # Claude Code scheduler lock
 .claude/scheduled_tasks.lock

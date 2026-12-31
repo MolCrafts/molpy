@@ -125,7 +125,7 @@ counts, errors and counterexamples. `crates/molrs/src/core/simbox_oracle.json` c
 It includes both counterexamples above and an independently enumerated partial
 PBC counterexample.
 
-The comparison ran in a temporary, isolated Python environment. Per AGENTS.md,
+The comparison ran in a temporary, isolated Python environment. Per the skill `molpy-test`,
 scientific reference packages and the offline generator are not added to the
 default gate or committed as runtime test dependencies. Rust unit tests read
 only the frozen JSON, check the reduction inequalities, and check independent

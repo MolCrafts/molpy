@@ -72,7 +72,7 @@ jobs:
         set -e
         printf '%s\n' "$OUT"
         # Index lag after a successful earlier publish.
-        [ "$CODE" -eq 0 ] || printf '%s\n' "$OUT" | grep -qiE 'already exists|already uploaded' || exit "$CODE"
+        [ "$CODE" -eq 0 ] || grep -qiE 'already exists|already uploaded' <<< "$OUT" || exit "$CODE"
   npm-pack:
     name: release / npm (dry run)
     needs:
