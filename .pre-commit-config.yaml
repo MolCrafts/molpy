@@ -1,15 +1,40 @@
-# On commit: the staged files. On push: the pushed files, then the checks of
-# .github/ci.toml that the push affects. master tests everything.
+# On commit: the staged files. On push: the pushed files, then every check of
+# .github/ci.toml that the push can break. GitHub repeats them.
 default_install_hook_types: [pre-commit, pre-push]
 default_stages: [pre-commit, pre-push]
 
 repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      - id: check-case-conflict
+      - id: check-merge-conflict
+      - id: check-executables-have-shebangs
+      - id: check-shebang-scripts-are-executable
+        exclude: \.rs$  # `#![...]` is no shebang
+      - id: detect-private-key
+      - id: check-added-large-files
+        args: ["--maxkb=1024"]
+
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6  # the version in molpy/pyproject.toml
+    rev: v0.17.8  # the version in molpy/pyproject.toml
     hooks:
       - id: ruff-check
       - id: ruff-format
         files: ^molpy/(python|tests)/
+
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.12.0.1
+    hooks:
+      - id: shellcheck
+
+  - repo: https://github.com/rhysd/actionlint
+    rev: v1.7.12
+    hooks:
+      - id: actionlint
 
   - repo: local
     hooks:

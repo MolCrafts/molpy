@@ -140,9 +140,8 @@ engine produced for it. A test never stages, prints or rewrites files.
 ## Build and gates
 
 `scripts/check.sh <name>` runs a check; `.github/ci.toml` says when. A commit
-formats and lints its own files. A push runs `repository`, `rust`, `python` and
-`types` when their files changed, 5 minutes at most. `master` runs every check on
-Linux, then on macOS and Windows. Never bypass hooks (`--no-verify`); fix the
+formats and lints its own files. A push runs every check that it can break,
+to the end. GitHub repeats them for `master` on Linux, then on macOS. Never bypass hooks (`--no-verify`); fix the
 failure. When the push hook says that `master` is red, fix that first.
 
 `scripts/check.sh` alone lists the checks. Names given together share one wheel,
