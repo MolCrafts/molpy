@@ -5501,6 +5501,41 @@ class ForceField:
         has ``sum_sq``, ``rms``, ``max_abs`` and ``types`` (per row:
         ``style``, ``type``, ``exact``, ``sum_sq``, ``rms``, ``max_abs``,
         ``offset``). ``sum_sq`` is monotone in the metric."""
+    def fit_mixing(self, mixing: str) -> tuple[ForceField, dict[str, Any]]:
+        """This force field under the combining rule ``mixing``
+        (``"arithmetic"`` / ``"geometric"``), each pair style's per-type
+        ``sigma`` refitted by weighted least squares so the new rule
+        reproduces the old rule's pair ``sigma`` over every pair of types;
+        ``epsilon`` is kept, and so are the pairs with a row of their own.
+        A pair style without a rule is left as it is. Returns
+        ``(forcefield, residual)``; ``residual`` has ``rms_before`` /
+        ``rms_after`` / ``max_before`` / ``max_after`` (relative error of the
+        unlike pairs' ``sigma`` without and with the refit) and ``types``
+        (per refitted row: ``style``, ``type``, ``from``, ``to``).
+
+        Raises
+        ------
+        molpy.ff.ir.IrError
+            ``mixing``, or the rule of a pair style, is ``"sixthpower"``."""
+    def absorb_one_four(
+        self, frame: Frame, reference: ForceField
+    ) -> tuple[ForceField, dict[str, Any]]:
+        """This force field with the 1-4 pair energy by which ``reference``
+        differs from it on ``frame`` moved into its bonded rows, to first
+        order: the cosine coefficients (orders 1 to 4) of the difference
+        along each dihedral go into that ``dihedral periodic`` row, and its
+        dihedral-averaged gradient shifts the ``r0`` of the three bonds and
+        the ``theta0`` of the two angles on the path. Both fields type
+        ``frame`` alike. Returns ``(forcefield, residual)``; ``residual`` has
+        ``folded`` / ``unfolded`` (1-4 pairs), ``unrepresented_rms``,
+        ``bond_strain_rms`` / ``angle_strain_rms`` and ``shifts`` (per moved
+        row: ``category``, ``type``, ``param``, ``shift``).
+
+        Raises
+        ------
+        molpy.ff.ir.IrError
+            ``frame`` lacks a typed block, or this field lacks ``bond
+            harmonic`` / ``angle harmonic`` / ``dihedral periodic`` rows."""
     @property
     def special_bonds(self) -> tuple[list[float], list[float]] | None: ...
     def set_special_bonds(self, lj: Sequence[float], coul: Sequence[float]) -> None: ...
