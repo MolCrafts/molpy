@@ -228,13 +228,13 @@ impl ObservableRecord {
     /// [`document`](Self::document) — and its `values`. A key
     /// [`document`](Self::document) does not name is a producer key, kept in
     /// [`extra`](Self::extra); a kind this build does not define is carried
-    /// as [`ObservableKind::Other`]. An absent `description` is empty and an
-    /// absent `time_dependent` false; the other named keys are optional.
+    /// as [`ObservableKind::Other`]. An absent `description` is empty; the
+    /// named keys besides `kind` and `time_dependent` are optional.
     ///
     /// # Errors
     ///
-    /// [`MolRsError::Validation`] naming the key for a missing `kind`, or a
-    /// named key of the wrong JSON type (an `axes` entry included) — never
+    /// [`MolRsError::Validation`] naming the key for a missing `kind` or
+    /// `time_dependent`, or a named key of the wrong JSON type (an `axes` entry included) — never
     /// read as its default.
     pub fn from_document(
         name: &str,
@@ -259,7 +259,11 @@ impl ObservableRecord {
             .ok_or_else(|| MolRsError::validation(format!("observable '{name}' has no 'kind'")))?;
         let description = text("description", take("description"))?.unwrap_or_default();
         let time_dependent = match take("time_dependent") {
-            None => false,
+            None => {
+                return Err(MolRsError::validation(format!(
+                    "observable '{name}' has no 'time_dependent'"
+                )));
+            }
             Some(JsonValue::Bool(b)) => b,
             Some(other) => return Err(wrong("time_dependent", "a bool", &other)),
         };
@@ -332,9 +336,12 @@ mod tests {
             let err = ObservableRecord::from_document("rg", doc, column()).unwrap_err();
             assert!(err.to_string().contains(key), "{err}");
         }
-        let mut doc = obs.document();
-        doc.remove("kind");
-        assert!(ObservableRecord::from_document("rg", doc, column()).is_err());
+        for key in ["kind", "time_dependent"] {
+            let mut doc = obs.document();
+            doc.remove(key);
+            let err = ObservableRecord::from_document("rg", doc, column()).unwrap_err();
+            assert!(err.to_string().contains(key), "{err}");
+        }
     }
 
     #[test]

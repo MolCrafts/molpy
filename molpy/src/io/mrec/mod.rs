@@ -23,7 +23,7 @@ use molrs::core::{DType, ObservableKind, ObservableRecord};
 use molrs::io::mrec::{Compression, MolRec, MrecFile, MrecReader, MrecWriter, SequenceSchema};
 use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyDict, PyList};
+use pyo3::types::{PyAny, PyBytes, PyDict, PyList};
 use section::PyForceFieldSection;
 
 /// Write a record — its ``meta`` document and whichever state sections are
@@ -54,14 +54,18 @@ use section::PyForceFieldSection;
 ///     :class:`~molpy.ff.forcefield.ForceField` through
 ///     :meth:`~molpy.io.mrec.ForceFieldSection.from_forcefield`.
 /// status : Mapping, optional
-///     The lifecycle document (``status/``), written as given.
+///     The lifecycle document (``status/``). ``epoch`` and ``global_step`` are
+///     non-negative integers, ``progress`` maps names to numbers; every other
+///     key is written as given.
 /// method : Mapping, optional
-///     The method document (``method/``), written as given.
+///     The method document (``method/``). A custom ``type``, a stage's included,
+///     must be declared under ``meta["modules"]``.
 /// metrics : Mapping, optional
 ///     The metrics section. ``catalog`` is the group document; ``series``,
 ///     ``steps`` and ``wall_time`` map a logical series name (``train/loss``)
 ///     to a 1-d array (``f64``, ``i64``, string); ``wal`` is the
-///     ``metrics.jsonl`` text. A name is stored under its safe name.
+///     bytes of ``metrics.jsonl``, stored as given. A name is stored under its
+///     safe name.
 /// observables : Mapping, optional
 ///     ``name → {"meta": document, "data": array}``. ``meta`` is the
 ///     observable's document (``kind``, ``description``, ``time_dependent``,
@@ -260,7 +264,7 @@ impl PyMrecFile {
     /// -------
     /// dict | None
     ///     ``catalog``, ``series``, ``steps`` and ``wall_time`` (logical
-    ///     series name → 1-d array), and ``wal`` when the JSONL file is there.
+    ///     series name → 1-d array), and ``wal`` (bytes) when the JSONL file is there.
     fn metrics<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         let Some(metrics) = self.inner.metrics().map_err(io_error_to_pyerr)? else {
             return Ok(None);
@@ -274,7 +278,7 @@ impl PyMrecFile {
         out.set_item("steps", number_series_dict(py, &metrics.steps, "int64")?)?;
         out.set_item("wall_time", string_series_dict(py, &metrics.wall_time)?)?;
         if let Some(wal) = metrics.wal {
-            out.set_item("wal", wal)?;
+            out.set_item("wal", PyBytes::new(py, &wal))?;
         }
         Ok(Some(out))
     }
@@ -985,7 +989,9 @@ fn apply_metrics(record: &mut MolRec, value: &Bound<'_, PyAny>) -> PyResult<()> 
             "steps" => record.metrics_steps = numeric_series(&item, "steps")?,
             "wall_time" => record.metrics_wall_time = text_series(&item)?,
             "wal" if item.is_none() => record.metrics_wal = None,
-            "wal" => record.metrics_wal = Some(item.extract()?),
+            "wal" => {
+                record.metrics_wal = Some(item.cast::<PyBytes>()?.as_bytes().to_vec());
+            }
             other => {
                 return Err(PyValueError::new_err(format!(
                     "metrics has no {other} field"

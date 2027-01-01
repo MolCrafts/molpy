@@ -103,8 +103,9 @@ pub struct MolRec {
     /// the series. Stored at `metrics/wall_time/<safe name>`.
     pub metrics_wall_time: BTreeMap<String, Vec<String>>,
     /// The live JSONL WAL (`metrics/metrics.jsonl`) as stored, when the
-    /// record carries one. The doors keep the bytes; they do not densify.
-    pub metrics_wal: Option<String>,
+    /// record carries one. The doors keep the bytes, a line a crash cut short
+    /// included; they neither decode nor densify them.
+    pub metrics_wal: Option<Vec<u8>>,
     /// System definition — topology and types, without instantaneous state.
     pub system: Option<Frame>,
     /// Instantaneous snapshot.

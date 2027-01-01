@@ -167,6 +167,12 @@ class TestSchema:
 
 
 class TestMrecSurface:
+    def test_the_metrics_log_is_bytes_kept_as_given(self, tmp_path: Path) -> None:
+        wal = '{"k":"能量","v":1}\n'.encode()[:-10]  # cut inside a character
+        status = {"state": "running"}
+        mp.io.write_mrec(tmp_path / "run.mrec", status=status, metrics={"wal": wal})
+        assert mp.io.mrec.MrecFile(tmp_path / "run.mrec").metrics()["wal"] == wal
+
     def test_the_lazy_cursor_is_named_as_in_rust(self) -> None:
         from molpy.io.mrec import MrecReader, MrecWriter
 
