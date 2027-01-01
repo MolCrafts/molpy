@@ -202,8 +202,8 @@ pub struct StoredMetrics {
     pub steps: std::collections::BTreeMap<String, Vec<i64>>,
     /// Logical series name → RFC 3339 times.
     pub wall_time: std::collections::BTreeMap<String, Vec<String>>,
-    /// `metrics/metrics.jsonl`, when the store has the file.
-    pub wal: Option<String>,
+    /// The bytes of `metrics/metrics.jsonl`, when the store has the file.
+    pub wal: Option<Vec<u8>>,
 }
 
 /// One observable as stored: its metadata document and its data column.
@@ -302,17 +302,35 @@ impl MrecFile {
     }
 
     /// The `status` document, or `None` when the record has no status section.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidData`](std::io::ErrorKind::InvalidData) when a counter or a
+    /// progress value is not the number the contract asks for.
     pub fn status(&self) -> std::io::Result<Option<JsonMap<String, JsonValue>>> {
-        self.document_section("status")
+        let status = self.document_section("status")?;
+        if let Some(status) = &status {
+            check_status(status).map_err(io_error)?;
+        }
+        Ok(status)
     }
 
     /// The `method` document, or `None` when the record has no method section.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidData`](std::io::ErrorKind::InvalidData) when a custom method
+    /// type, at any depth, is not declared under `meta/modules`.
     pub fn method(&self) -> std::io::Result<Option<JsonMap<String, JsonValue>>> {
-        self.document_section("method")
+        let method = self.document_section("method")?;
+        if let Some(method) = &method {
+            check_method(method, &self.meta()?).map_err(io_error)?;
+        }
+        Ok(method)
     }
 
     /// The `metrics` section — catalog, dense series, steps, wall times and
-    /// the WAL text — or `None` when the record has none.
+    /// the WAL bytes — or `None` when the record has none.
     pub fn metrics(&self) -> std::io::Result<Option<StoredMetrics>> {
         if !self.sections()?.iter().any(|name| name == "metrics") {
             return Ok(None);
@@ -406,6 +424,8 @@ pub fn write_mrec_storage(
     record: &MolRec,
 ) -> Result<(), MolRsError> {
     record.validate()?;
+    check_status(&record.status)?;
+    check_method(&record.method, &record.meta)?;
     check_absolute_references(record)?;
     for (section, frame) in [("/system", &record.system), ("/frame", &record.frame)] {
         if let Some(frame) = frame {
@@ -591,6 +611,69 @@ fn original_series_name(encoded: &str) -> Result<String, MolRsError> {
         .map_err(|_| MolRsError::zarr(format!("metrics series name '{encoded}' is not UTF-8")))
 }
 
+/// The numbers of a `status` document (molrec `docs/spec/status.md`):
+/// `epoch` and `global_step` are non-negative integers and `progress` maps
+/// names to numbers. An unset key is absent, never null.
+fn check_status(status: &JsonMap<String, JsonValue>) -> Result<(), MolRsError> {
+    for key in ["epoch", "global_step"] {
+        if let Some(value) = status.get(key)
+            && !value.is_u64()
+        {
+            return Err(MolRsError::zarr(format!(
+                "status.{key} must be a non-negative integer, not {value}"
+            )));
+        }
+    }
+    match status.get("progress") {
+        None => Ok(()),
+        Some(JsonValue::Object(progress)) => {
+            match progress.iter().find(|(_, value)| !value.is_number()) {
+                None => Ok(()),
+                Some((name, value)) => Err(MolRsError::zarr(format!(
+                    "status.progress.{name} must be a number, not {value}"
+                ))),
+            }
+        }
+        Some(other) => Err(MolRsError::zarr(format!(
+            "status.progress must be an object of named numbers, not {other}"
+        ))),
+    }
+}
+
+/// Method types whose parse rules the contract itself gives.
+const STANDARD_METHODS: [&str; 4] = ["classical", "ml", "electronic_structure", "workflow"];
+
+/// A custom method `type` names a module that `meta/modules` declares, in the
+/// stages of a workflow too (molrec `docs/spec/method.md`). Under any other
+/// type `stages` is the producer's own key.
+fn check_method(
+    method: &JsonMap<String, JsonValue>,
+    meta: &JsonMap<String, JsonValue>,
+) -> Result<(), MolRsError> {
+    let Some(kind) = method.get("type").and_then(JsonValue::as_str) else {
+        return Ok(());
+    };
+    if kind == "workflow" {
+        let stages = method.get("stages").and_then(JsonValue::as_object);
+        for stage in stages.into_iter().flat_map(JsonMap::values) {
+            if let Some(stage) = stage.as_object() {
+                check_method(stage, meta)?;
+            }
+        }
+    }
+    let declared = || {
+        meta.get("modules")
+            .and_then(JsonValue::as_object)
+            .is_some_and(|modules| modules.contains_key(kind))
+    };
+    if STANDARD_METHODS.contains(&kind) || declared() {
+        return Ok(());
+    }
+    Err(MolRsError::zarr(format!(
+        "method type '{kind}' is not declared under meta/modules"
+    )))
+}
+
 /// A metrics section is present when any of its parts is: the catalog, a
 /// dense series, its steps or times, or the WAL file.
 fn metrics_present(record: &MolRec) -> bool {
@@ -673,7 +756,7 @@ fn write_metrics(
     if let Some(wal) = &record.metrics_wal {
         let key = wal_store_key(prefix)?;
         store
-            .set(&key, wal.as_bytes().to_vec().into())
+            .set(&key, wal.clone().into())
             .map_err(|e| MolRsError::zarr(format!("metrics WAL: {e}")))?;
     }
     Ok(())
@@ -799,20 +882,16 @@ fn read_metrics_body(
     Ok(())
 }
 
-/// The WAL file when the store has one. Absence is `None`; a non-UTF-8 file
-/// is refused.
+/// The WAL file's bytes when the store has one. Absence is `None`.
 fn read_wal(
     store: &ReadableListableStorage,
     metrics_path: &str,
-) -> Result<Option<String>, MolRsError> {
+) -> Result<Option<Vec<u8>>, MolRsError> {
     let key = wal_store_key(metrics_path)?;
-    match store.get(&key) {
-        Ok(Some(bytes)) => String::from_utf8(bytes.to_vec())
-            .map(Some)
-            .map_err(|_| MolRsError::zarr("metrics/metrics.jsonl is not UTF-8".to_string())),
-        Ok(None) => Ok(None),
-        Err(error) => Err(MolRsError::zarr(format!("metrics WAL: {error}"))),
-    }
+    store
+        .get(&key)
+        .map(|bytes| bytes.map(|bytes| bytes.to_vec()))
+        .map_err(|error| MolRsError::zarr(format!("metrics WAL: {error}")))
 }
 
 #[cfg(feature = "zarr")]
@@ -948,6 +1027,8 @@ fn read_record(store: &ReadableListableStorage) -> Result<MolRec, MolRsError> {
         }
     }
 
+    check_status(&record.status)?;
+    check_method(&record.method, &record.meta)?;
     check_absolute_references(&record)?;
     Ok(record)
 }
@@ -1162,7 +1243,7 @@ mod tests {
                 "2026-08-04T00:00:02+00:00".into(),
             ],
         );
-        rec.metrics_wal = Some("{\"t\":\"scalar\"}\n".into());
+        rec.metrics_wal = Some(b"{\"t\":\"scalar\"}\n{\"k\":\"\xe6".to_vec());
         let mut energy = ObservableRecord::new(
             "energy",
             ObservableKind::Scalar,
@@ -1185,11 +1266,14 @@ mod tests {
             metrics.wall_time["train/loss"],
             vec!["2026-08-04T00:00:01+00:00", "2026-08-04T00:00:02+00:00"]
         );
-        assert_eq!(metrics.wal.as_deref(), Some("{\"t\":\"scalar\"}\n"));
+        assert_eq!(
+            metrics.wal, rec.metrics_wal,
+            "a line cut inside a character is kept"
+        );
         assert!(path.join("metrics/series/train%2Floss/zarr.json").is_file());
         assert_eq!(
-            std::fs::read_to_string(path.join("metrics/metrics.jsonl")).unwrap(),
-            "{\"t\":\"scalar\"}\n"
+            std::fs::read(path.join("metrics/metrics.jsonl")).ok(),
+            rec.metrics_wal
         );
         let observables = file.observables().unwrap().unwrap();
         assert_eq!(observables.len(), 1);
@@ -1399,11 +1483,69 @@ mod tests {
         rec.frame = Some(frame_with_atoms(2));
         rec.meta
             .insert("creator".into(), serde_json::json!({"name": "unit-test"}));
+        rec.meta.insert(
+            "modules".into(),
+            serde_json::json!({"static_structure": {}}),
+        );
         rec.method.insert("type".into(), "static_structure".into());
 
         let loaded = write_then_read(&rec);
         assert_eq!(loaded.meta["creator"]["name"], "unit-test");
         assert_eq!(loaded.method["type"], "static_structure");
+    }
+
+    #[test]
+    fn status_numbers_and_custom_methods_are_checked_at_both_doors() {
+        fn object(value: JsonValue) -> JsonMap<String, JsonValue> {
+            value.as_object().expect("a JSON object").clone()
+        }
+        let good = MolRec {
+            meta: object(serde_json::json!({"modules": {"docking": {}}})),
+            status: object(serde_json::json!({
+                "state": "running", "epoch": 0, "global_step": 2,
+                "progress": {"delta": -0.25}, "x_note": null
+            })),
+            method: object(serde_json::json!({
+                "type": "workflow",
+                "stages": {"dock": {"type": "docking", "stages": {"raw": {"type": "opaque"}}}}
+            })),
+            ..MolRec::new()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("run.mrec");
+        write_mrec(path.as_path(), &good).unwrap();
+        let file = MrecFile::open(path.as_path()).unwrap();
+        assert_eq!(file.status().unwrap(), Some(good.status.clone()));
+        assert_eq!(file.method().unwrap(), Some(good.method.clone()));
+
+        let group = path.join("status/zarr.json");
+        let stored: JsonValue = serde_json::from_slice(&std::fs::read(&group).unwrap()).unwrap();
+        for (key, bad) in [
+            ("epoch", serde_json::json!(null)),
+            ("epoch", serde_json::json!(2.0)),
+            ("global_step", serde_json::json!(-1)),
+            ("global_step", serde_json::json!(true)),
+            ("progress", serde_json::json!(null)),
+            ("progress", serde_json::json!({"samples": false})),
+        ] {
+            let mut record = good.clone();
+            record.status.insert(key.into(), bad.clone());
+            assert!(write_mrec(dir.path().join("bad.mrec").as_path(), &record).is_err());
+
+            let mut tampered = stored.clone();
+            tampered["attributes"][key] = bad;
+            std::fs::write(&group, serde_json::to_vec(&tampered).unwrap()).unwrap();
+            let file = MrecFile::open(path.as_path()).unwrap();
+            assert!(file.status().is_err(), "{key}");
+            assert!(file.record().is_err(), "{key}");
+        }
+
+        let undeclared = MolRec {
+            meta: JsonMap::new(),
+            ..good
+        };
+        let error = write_mrec(dir.path().join("bad.mrec").as_path(), &undeclared).unwrap_err();
+        assert!(error.to_string().contains("docking"), "{error}");
     }
 
     #[test]

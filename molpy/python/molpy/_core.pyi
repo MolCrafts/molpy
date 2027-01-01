@@ -3994,7 +3994,7 @@ def write_mrec(
     """Write a record: ``meta`` and whichever sections are given (a
     ``bytearray`` receives the packed record). ``status`` and ``method`` are
     documents. ``metrics`` has ``catalog``, ``series``, ``steps``,
-    ``wall_time`` and ``wal``. ``observables`` maps a name to ``meta`` and
+    ``wall_time`` and ``wal`` (the bytes of the log). ``observables`` maps a name to ``meta`` and
     ``data``."""
 
 @final
