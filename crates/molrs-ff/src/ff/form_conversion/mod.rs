@@ -31,11 +31,17 @@
 //!   expression or a Python style as for a native one — and returns the
 //!   [`FitResidual`] beside the parameters.
 //!
+//! Two more move a field to another non-bonded convention, which no change of
+//! parameters does exactly: [`ForceField::fit_mixing`] (the combining rule)
+//! and [`ForceField::absorb_one_four`] (the 1-4 weights).
+//!
 
+mod convention;
 mod fit;
 #[cfg(test)]
 mod tests;
 
+pub use convention::{MixResidual, MixedType, OneFourResidual, ShiftedParam};
 pub use fit::{FitMetric, FitResidual, TypeResidual};
 
 use crate::ff::forcefield::{DefError, ForceField, Style};

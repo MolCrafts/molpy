@@ -732,6 +732,40 @@ embed, project))`); from then on `canonical`, `to_form` and `fit_form` treat
 it as a built-in. `fit_form` refuses a pair category (its unlike pairs follow
 the style's mixing rule, which a per-row fit cannot hold).
 
+### Another non-bonded convention
+
+Two fields of one functional form still disagree when they are read under
+different conventions: GAFF mixes σ arithmetically and weights 1-4 Coulomb by
+1/1.2, OPLS-AA mixes geometrically and weights it by ½. Neither difference is a
+change of basis, so neither move is exact, and each returns its residual beside
+the field:
+
+- **`ForceField.fit_mixing(rule)`** states `rule` (`arithmetic` or `geometric`)
+  on every pair style with a `mixing`, and refits the self rows' σ by least
+  squares so that the new rule gives the pair σ the old one gave. A pair weighs
+  εᵢεⱼ; a pair with a cross row of its own follows no rule and is left out. ε
+  stays. `rms_before` and `rms_after` are the relative errors of the unlike
+  pairs' σ with the old σ and with the fitted one.
+- **`ForceField.absorb_one_four(frame, reference)`** moves the 1-4 pair energy by
+  which `reference` differs from this field into this field's bonded rows, to
+  first order. Along each dihedral whose ends are a 1-4 pair of `frame`, the
+  cosine coefficients of orders 1 to 4 of the difference go into the
+  `dihedral periodic` row, and its gradient, averaged over the dihedral, shifts
+  the `r0` of the three bonds and the `theta0` of the two angles on the path. The
+  residual says what the series leaves out (`unrepresented_rms`) and how much of
+  the gradient depends on the dihedral (`bond_strain_rms`, `angle_strain_rms`).
+
+```python
+lj = mp.ff.forcefield.ForceField("demo", units="real")
+atoms = lj.def_style("atom", "full")
+pair = lj.def_style("pair", "lj/cut", {"cutoff": 12.0, "mixing": "arithmetic"})
+for name, mass, epsilon, sigma in [("C", 12.011, 0.1, 3.4), ("H", 1.008, 0.02, 2.5)]:
+    pair.def_type(name, atoms.def_type(name, mass=mass), epsilon=epsilon, sigma=sigma)
+
+geometric, residual = lj.fit_mixing("geometric")
+residual["rms_before"], residual["rms_after"]
+```
+
 ## OpenMM XML
 
 `OpenmmXmlReader` (`OpenmmXmlReader().read(source)`) reads OpenMM's
