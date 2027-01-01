@@ -1103,3 +1103,306 @@ fn a_registered_expression_style_takes_part_in_its_family() {
     assert!((k - 1.0).abs() < 1e-8, "the cos 3φ coefficient: k = {k}");
     assert!(!res.types[0].exact && res.rms() > 0.05, "{res:?}");
 }
+
+// ── conventions: the combining rule and the 1-4 weights ─────────────────────
+
+use crate::ff::ir::{CombiningRule, SpecialBonds};
+
+/// Self rows `(type, ε, σ)` under `mixing`.
+fn lj_field(mixing: &str, rows: &[(&str, F, F)]) -> ForceField {
+    let mut ff = ForceField::new("lj");
+    ff.set_units("real");
+    let mut style = Params::new();
+    style.set("cutoff", 12.0);
+    style.set("mixing", mixing);
+    let s = ff.def_style("pair", "lj/cut", style).unwrap();
+    for (name, eps, sigma) in rows {
+        s.def_type(
+            name,
+            &[name],
+            pairs(&[("epsilon", *eps), ("sigma", *sigma)]),
+        )
+        .unwrap();
+    }
+    ff
+}
+
+fn sigma_of(ff: &ForceField, name: &str) -> F {
+    ff.get_style("pair", "lj/cut")
+        .unwrap()
+        .type_params(name)
+        .unwrap()
+        .get("sigma")
+        .unwrap()
+        .as_num()
+        .unwrap()
+}
+
+#[test]
+fn fit_mixing_to_the_rule_a_field_has_changes_nothing() {
+    let ff = lj_field("arithmetic", &[("C", 0.1, 3.4), ("H", 0.02, 2.5)]);
+    let (same, residual) = ff.fit_mixing(CombiningRule::Arithmetic).unwrap();
+    assert_eq!(sigma_of(&same, "C"), 3.4);
+    assert_eq!(sigma_of(&same, "H"), 2.5);
+    assert!(residual.types.is_empty());
+    assert_eq!(residual.rms_after, 0.0);
+}
+
+#[test]
+fn fit_mixing_brings_the_pair_sigma_closer_than_leaving_sigma_alone() {
+    let ff = lj_field(
+        "arithmetic",
+        &[
+            ("C", 0.1, 3.4),
+            ("H", 0.02, 2.5),
+            ("O", 0.2, 3.0),
+            ("H2", 0.02, 2.5),
+        ],
+    );
+    let (fitted, residual) = ff.fit_mixing(CombiningRule::Geometric).unwrap();
+    let style = fitted.get_style("pair", "lj/cut").unwrap();
+    assert_eq!(
+        style.params().get("mixing").and_then(|v| v.as_text()),
+        Some("geometric")
+    );
+    assert!(residual.rms_before > 0.0);
+    assert!(
+        residual.rms_after < residual.rms_before,
+        "{} is not below {}",
+        residual.rms_after,
+        residual.rms_before
+    );
+    // Rows that state one (ε, σ) are one unknown.
+    assert_eq!(sigma_of(&fitted, "H"), sigma_of(&fitted, "H2"));
+    // ε is not the fit's.
+    let eps = style.type_params("O").unwrap().get("epsilon").unwrap();
+    assert_eq!(eps.as_num(), Some(0.2));
+    // The other way round is fitted too.
+    let (back, again) = fitted.fit_mixing(CombiningRule::Arithmetic).unwrap();
+    assert!(again.rms_after < again.rms_before);
+    assert!((sigma_of(&back, "C") - 3.4).abs() < 0.05);
+}
+
+#[test]
+fn fit_mixing_of_one_sigma_is_exact_and_a_zero_epsilon_row_keeps_its_sigma() {
+    let ff = lj_field(
+        "arithmetic",
+        &[("A", 0.1, 3.0), ("B", 0.3, 3.0), ("X", 0.0, 1.0)],
+    );
+    let (fitted, residual) = ff.fit_mixing(CombiningRule::Geometric).unwrap();
+    assert!((sigma_of(&fitted, "A") - 3.0).abs() < 1e-12);
+    assert!((sigma_of(&fitted, "B") - 3.0).abs() < 1e-12);
+    assert_eq!(sigma_of(&fitted, "X"), 1.0);
+    assert!(residual.rms_after < 1e-12);
+}
+
+#[test]
+fn fit_mixing_refuses_the_sixthpower_rule() {
+    let ff = lj_field("arithmetic", &[("C", 0.1, 3.4)]);
+    let err = ff.fit_mixing(CombiningRule::SixthPower).unwrap_err();
+    assert!(err.to_string().contains("sixthpower"), "{err}");
+}
+
+const CHAIN_TYPES: [&str; 4] = ["O", "C1", "C2", "N"];
+const CHAIN_CHARGES: [F; 4] = [-0.5, 0.2, 0.1, -0.4];
+
+/// A four-atom chain `O-C1-C2-N` with charges, one type per row, under
+/// `coul14`.
+fn chain_field(coul14: F) -> ForceField {
+    let mut ff = lj_field(
+        "arithmetic",
+        &[
+            ("O", 0.2, 3.0),
+            ("C1", 0.1, 3.4),
+            ("C2", 0.1, 3.4),
+            ("N", 0.17, 3.25),
+        ],
+    );
+    let mut coul = Params::new();
+    coul.set("cutoff", 12.0);
+    coul.set("coulomb", 332.06371);
+    coul.set("dielectric", 1.0);
+    ff.def_style("pair", "coul/cut", coul).unwrap();
+    ff.set_special_bonds(SpecialBonds {
+        lj: [0.0, 0.0, 0.5],
+        coul: [0.0, 0.0, coul14],
+    });
+    let b = ff.def_style("bond", "harmonic", Params::new()).unwrap();
+    for (name, ends, r0) in [
+        ("O-C1", ["O", "C1"], 1.43),
+        ("C1-C2", ["C1", "C2"], 1.53),
+        ("C2-N", ["C2", "N"], 1.47),
+    ] {
+        b.def_type(name, &ends, pairs(&[("k", 300.0), ("r0", r0)]))
+            .unwrap();
+    }
+    let a = ff.def_style("angle", "harmonic", Params::new()).unwrap();
+    for (name, ends, theta0) in [
+        ("O-C1-C2", ["O", "C1", "C2"], 109.5),
+        ("C1-C2-N", ["C1", "C2", "N"], 111.0),
+    ] {
+        a.def_type(name, &ends, pairs(&[("k", 60.0), ("theta0", theta0)]))
+            .unwrap();
+    }
+    ff.def_style("dihedral", "periodic", Params::new())
+        .unwrap()
+        .def_type(
+            "O-C1-C2-N",
+            &CHAIN_TYPES,
+            pairs(&[
+                ("k1", 0.3),
+                ("periodicity1", 1.0),
+                ("phase1", 0.0),
+                ("k2", 0.4),
+                ("periodicity2", 3.0),
+                ("phase2", 0.0),
+            ]),
+        )
+        .unwrap();
+    ff
+}
+
+/// The chain at bond lengths `r`, angles `theta` (degrees) and dihedral `phi`.
+fn chain_coords(r: [F; 3], theta: [F; 2], phi: F) -> Vec<F> {
+    let (t1, t2) = (theta[0].to_radians(), theta[1].to_radians());
+    vec![
+        r[0] * t1.cos(),
+        r[0] * t1.sin(),
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        r[1],
+        0.0,
+        0.0,
+        r[1] - r[2] * t2.cos(),
+        r[2] * t2.sin() * phi.cos(),
+        r[2] * t2.sin() * phi.sin(),
+    ]
+}
+
+fn chain_frame() -> Frame {
+    let mut atoms = Block::new();
+    let at = chain_coords([1.43, 1.53, 1.47], [109.5, 111.0], 1.0);
+    for (d, key) in ["x", "y", "z"].iter().enumerate() {
+        let col: Vec<F> = at.chunks(3).map(|p| p[d]).collect();
+        atoms
+            .insert(*key, Array1::from_vec(col).into_dyn(), None)
+            .unwrap();
+    }
+    let types: Vec<String> = CHAIN_TYPES.iter().map(|t| (*t).to_owned()).collect();
+    atoms
+        .insert("type", Array1::from_vec(types).into_dyn(), None)
+        .unwrap();
+    atoms
+        .insert(
+            "charge",
+            Array1::from_vec(CHAIN_CHARGES.to_vec()).into_dyn(),
+            None,
+        )
+        .unwrap();
+    let mut f = Frame::new();
+    f.insert("atoms", atoms);
+    for (name, rows) in [
+        (
+            "bonds",
+            vec![
+                (vec![0, 1], "O-C1"),
+                (vec![1, 2], "C1-C2"),
+                (vec![2, 3], "C2-N"),
+            ],
+        ),
+        (
+            "angles",
+            vec![(vec![0, 1, 2], "O-C1-C2"), (vec![1, 2, 3], "C1-C2-N")],
+        ),
+        ("dihedrals", vec![(vec![0, 1, 2, 3], "O-C1-C2-N")]),
+    ] {
+        let rows: Vec<(&[usize], &str)> = rows.iter().map(|(a, t)| (a.as_slice(), *t)).collect();
+        let one = frame(name, &rows);
+        f.insert(name, one.get(name).unwrap().clone());
+    }
+    let pairs = molrs::core::Topology::from_frame(&f).unwrap().pairs_block();
+    f.insert("pairs", pairs);
+    f
+}
+
+fn chain_energy(ff: &ForceField, f: &Frame, x: &[F]) -> F {
+    PotentialCompiler::new(ff).compile(f).unwrap().energy_at(x)
+}
+
+#[test]
+fn absorb_one_four_from_the_field_itself_moves_nothing() {
+    let ff = chain_field(0.5);
+    let (same, residual) = ff.absorb_one_four(&chain_frame(), &ff).unwrap();
+    assert_eq!(residual.folded, 1);
+    assert_eq!(residual.unfolded, 0);
+    assert!(residual.shifts.is_empty(), "{:?}", residual.shifts);
+    let f = chain_frame();
+    let x = chain_coords([1.4, 1.5, 1.5], [105.0, 115.0], 2.0);
+    assert_same(
+        chain_energy(&same, &f, &x),
+        chain_energy(&ff, &f, &x),
+        "energy",
+    );
+}
+
+#[test]
+fn absorb_one_four_holds_the_torsion_profile_and_the_mean_strain() {
+    let (reference, target) = (chain_field(1.0 / 1.2), chain_field(0.5));
+    let f = chain_frame();
+    let (absorbed, residual) = target.absorb_one_four(&f, &reference).unwrap();
+    assert_eq!(residual.folded, 1);
+    assert!(residual.max_shift("series") > 0.0);
+    assert!(residual.max_shift("r0") > 0.0);
+    assert!(residual.max_shift("theta0") > 0.0);
+    assert!(
+        residual.unrepresented_rms < 0.05,
+        "{}",
+        residual.unrepresented_rms
+    );
+
+    // The profile along the dihedral at the reference's equilibrium values:
+    // the spread of the gap, the constant aside.
+    let profile_gap = |ff: &ForceField| {
+        let gaps: Vec<F> = (0..36)
+            .map(|p| {
+                let x = chain_coords([1.43, 1.53, 1.47], [109.5, 111.0], p as F * PI / 18.0);
+                chain_energy(ff, &f, &x) - chain_energy(&reference, &f, &x)
+            })
+            .collect();
+        let mean = gaps.iter().sum::<F>() / gaps.len() as F;
+        (gaps.iter().map(|g| (g - mean).powi(2)).sum::<F>() / gaps.len() as F).sqrt()
+    };
+    let (before, after) = (profile_gap(&target), profile_gap(&absorbed));
+    assert!(before > 0.5, "the conventions differ by {before}");
+    assert!(after < 0.1 * before, "{after} against {before}");
+
+    // The dihedral-averaged force along the middle bond.
+    let mean_bond_gradient = |ff: &ForceField| {
+        let h = 1e-4;
+        (0..36)
+            .map(|p| {
+                let phi = p as F * PI / 18.0;
+                let at = |r: F| {
+                    let x = chain_coords([1.43, r, 1.47], [109.5, 111.0], phi);
+                    chain_energy(ff, &f, &x) - chain_energy(&reference, &f, &x)
+                };
+                (at(1.53 + h) - at(1.53 - h)) / (2.0 * h)
+            })
+            .sum::<F>()
+            / 36.0
+    };
+    let (before, after) = (mean_bond_gradient(&target), mean_bond_gradient(&absorbed));
+    assert!(before.abs() > 0.5, "the mean strain is {before}");
+    assert!(after.abs() < 0.1 * before.abs(), "{after} against {before}");
+}
+
+#[test]
+fn absorb_one_four_names_what_the_frame_lacks() {
+    let ff = chain_field(0.5);
+    let mut f = chain_frame();
+    f.remove("pairs");
+    let err = ff.absorb_one_four(&f, &ff).unwrap_err();
+    assert!(err.to_string().contains("pairs"), "{err}");
+}
